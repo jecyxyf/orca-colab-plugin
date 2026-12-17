@@ -1383,7 +1383,7 @@
             </div>
           </div>
           <div class="btn-row" style="flex:none">
-            <button class="btn btn-secondary btn-sm" type="button" data-action="open-settings" data-i18n="btn-proxy-setup">代理/凭证</button>
+            <button class="btn btn-secondary btn-sm" type="button" data-action="open-settings" data-i18n="btn-oauth-setup">OAuth 凭证</button>
             <button class="btn btn-colab btn-sm" id="btn-signin" type="button" data-i18n="btn-signin">登录 Google</button>
           </div>
         </div>
@@ -1446,9 +1446,9 @@
         </svg>
         <div class="alert-body">
           <div class="alert-title" data-i18n="err-title">无法连接 Colab 服务（示例错误）</div>
-          <div data-i18n="err-desc">请求 colaboratory.googleapis.com 超时，请检查本地代理设置或重新登录授权。</div>
+          <div data-i18n="err-desc">请求 colaboratory.googleapis.com 超时，请检查网络连接或重新登录授权。</div>
           <div class="btn-row">
-            <button class="btn btn-secondary btn-sm" type="button" data-action="open-settings" data-i18n="err-proxy">检查网络设置</button>
+            <button class="btn btn-secondary btn-sm" type="button" data-action="recheck" data-i18n="err-recheck">重新检测</button>
             <button class="btn btn-secondary btn-sm" type="button" data-action="goto-logs" data-i18n="err-doctor">查看体检</button>
           </div>
         </div>
@@ -1515,7 +1515,6 @@
           <div class="card-head">
             <div class="card-title-group">
               <span class="badge ok" id="running-gpu-badge">Tesla T4 · 16 GB</span>
-              <span class="badge" id="running-region">HTTPS</span>
             </div>
             <span class="version-chip" id="running-timer">00:18:42</span>
           </div>
@@ -1692,22 +1691,6 @@
       </div>
 
       <div class="form-group">
-        <div class="card-head">
-          <span class="form-label" data-i18n="set-network">网络与代理</span>
-          <button class="btn btn-secondary btn-sm" type="button" data-toast="toast-net-test" data-i18n="btn-test-net">测试连通性</button>
-        </div>
-        <div class="seg-group" id="proxy-mode-group">
-          <button class="seg-btn" type="button" data-proxy="direct" aria-pressed="false" data-i18n="proxy-direct">直连</button>
-          <button class="seg-btn" type="button" data-proxy="http" aria-pressed="true">HTTP</button>
-          <button class="seg-btn" type="button" data-proxy="socks5" aria-pressed="false">SOCKS5</button>
-        </div>
-        <label class="field">
-          <span data-i18n="set-proxy-url">代理地址</span>
-          <input class="input mono" id="input-proxy-url" type="text" value="http://127.0.0.1:7890" placeholder="http://127.0.0.1:7890">
-        </label>
-      </div>
-
-      <div class="form-group">
         <span class="form-label" data-i18n="set-auth">Google 登录方式</span>
         <div class="seg-group two" id="auth-mode-group">
           <button class="seg-btn" type="button" data-auth="builtin" aria-pressed="true" data-i18n="auth-builtin">内置一键登录</button>
@@ -1777,8 +1760,8 @@
           'tab-files': '文件与端口',
           'tab-logs': '日志与体检',
           'err-title': '无法连接 Colab 服务（示例错误）',
-          'err-desc': '请求 colaboratory.googleapis.com 超时，请检查本地代理设置或重新登录授权。',
-          'err-proxy': '检查网络设置',
+          'err-desc': '请求 colaboratory.googleapis.com 超时，请检查网络连接或重新登录授权。',
+          'err-recheck': '重新检测',
           'err-doctor': '查看体检',
           'top-auth-title': '未连接 Google 账号',
           'top-auth-sub': '登录后可调用 Colab 云端算力',
@@ -1788,7 +1771,7 @@
           'onboard-title': '连接 Google Colab 云端显卡',
           'ws-locked-sub': '请先在上方登录并确认环境正常，随后即可在此选择 GPU/TPU 并运行任务。',
           'btn-signin': '登录 Google',
-          'btn-proxy-setup': '代理/凭证',
+          'btn-oauth-setup': 'OAuth 凭证',
           'btn-signout': '退出',
           'rt-select-title': '选择云端硬件',
           'opt-highram': '高内存模式 (High-RAM)',
@@ -1834,10 +1817,6 @@
           'pv-run': '运行中',
           'pv-err': '报错',
           'settings-title': '插件设置（占位界面）',
-          'set-network': '网络与代理',
-          'btn-test-net': '测试连通性',
-          'proxy-direct': '直连',
-          'set-proxy-url': '代理地址',
           'set-auth': 'Google 登录方式',
           'auth-builtin': '内置一键登录',
           'auth-custom': '自填 OAuth 凭证',
@@ -1850,7 +1829,6 @@
           'toast-push': '界面预览：已模拟将本地代码同步至 /content/workspace',
           'toast-pull': '界面预览：已模拟拉回远端输出目录',
           'toast-refresh-files': '界面预览：已刷新远端目录列表',
-          'toast-net-test': '界面预览：代理连通性正常（模拟 142 ms）',
           'toast-copy-logs': '已复制当前日志内容（演示）',
           'toast-saved': '已保存界面预览设置',
           'toast-recheck': '界面预览：环境体检完成',
@@ -1861,8 +1839,8 @@
           'tab-files': 'Files & Ports',
           'tab-logs': 'Logs & Doctor',
           'err-title': 'Cannot reach Colab API (Demo Error)',
-          'err-desc': 'Timed out reaching colaboratory.googleapis.com. Check proxy settings or sign in again.',
-          'err-proxy': 'Network settings',
+          'err-desc': 'Timed out reaching colaboratory.googleapis.com. Check network connection or sign in again.',
+          'err-recheck': 'Recheck',
           'err-doctor': 'Run doctor',
           'top-auth-title': 'Google account not connected',
           'top-auth-sub': 'Sign in to launch Colab runtimes',
@@ -1872,7 +1850,7 @@
           'onboard-title': 'Connect Google Colab GPUs',
           'ws-locked-sub': 'Sign in and pass the environment check above to launch GPUs and run tasks here.',
           'btn-signin': 'Sign in',
-          'btn-proxy-setup': 'Proxy / Key',
+          'btn-oauth-setup': 'OAuth Key',
           'btn-signout': 'Sign out',
           'rt-select-title': 'Select Hardware',
           'opt-highram': 'High-RAM Runtime',
@@ -1918,10 +1896,6 @@
           'pv-run': 'Running',
           'pv-err': 'Error',
           'settings-title': 'Settings (UI Placeholder)',
-          'set-network': 'Network & Proxy',
-          'btn-test-net': 'Test',
-          'proxy-direct': 'Direct',
-          'set-proxy-url': 'Proxy URL',
           'set-auth': 'Google Sign-in Mode',
           'auth-builtin': 'Built-in Sign-in',
           'auth-custom': 'Custom OAuth Client',
@@ -1934,7 +1908,6 @@
           'toast-push': 'UI preview: simulated workspace push to /content/workspace',
           'toast-pull': 'UI preview: simulated pulling outputs from Colab',
           'toast-refresh-files': 'UI preview: refreshed remote directory view',
-          'toast-net-test': 'UI preview: proxy check passed (mock 142 ms)',
           'toast-copy-logs': 'Logs copied (UI preview)',
           'toast-saved': 'Preview settings updated',
           'toast-recheck': 'UI preview: doctor checks completed',
@@ -1978,7 +1951,6 @@
         highRam: true,
         mountDrive: true,
         respectIgnore: true,
-        proxyMode: 'http',
         authMode: 'builtin',
         currentDir: '/content',
         logFilter: 'all',
@@ -1991,7 +1963,7 @@
           { remote: 7860, local: 7860, label: 'Gradio', active: true }
         ],
         logs: [
-          { time: '11:42:08', cat: 'net', textZh: '代理就绪: http://127.0.0.1:7890 (延迟 142 ms)', textEn: 'Proxy ready: http://127.0.0.1:7890 (142 ms)' },
+          { time: '11:42:08', cat: 'net', textZh: '网络就绪: colab.research.google.com (延迟 142 ms)', textEn: 'Network ready: colab.research.google.com (142 ms)' },
           { time: '11:42:11', cat: 'rt', textZh: '分配实例 colab-t4-01 (Tesla T4, High-RAM)', textEn: 'Assigned runtime colab-t4-01 (Tesla T4, High-RAM)' },
           { time: '11:42:16', cat: 'sync', textZh: '已同步 24 个文件至 /content/workspace (1.2 MB)', textEn: 'Synced 24 files to /content/workspace (1.2 MB)' },
           { time: '11:42:22', cat: 'rt', textZh: '启动任务: python train.py --epochs 3', textEn: 'Started task: python train.py --epochs 3' }
@@ -2040,7 +2012,6 @@
         $('card-quick-run').hidden = isOut;
 
         $('running-gpu-badge').textContent = hwObj.full;
-        $('running-region').textContent = state.proxyMode === 'direct' ? 'HTTPS' : state.proxyMode.toUpperCase();
         $('chip-highram').hidden = !state.highRam;
         $('chip-drive').hidden = !state.mountDrive;
 
@@ -2185,13 +2156,13 @@
         const isOut = state.preview === 'signed-out';
         return state.lang === 'zh'
           ? [
-              { shortName: '网络与代理', name: '网络与代理连通', detail: isErr ? '代理或网络超时 (模拟)' : `${state.proxyMode.toUpperCase()} 模式就绪`, cls: isErr ? 'danger' : 'ok', status: isErr ? '失败' : '正常' },
+              { shortName: '网络连通', name: 'Google 网络连通', detail: isErr ? '网络请求超时 (模拟)' : '网络连通正常', cls: isErr ? 'danger' : 'ok', status: isErr ? '失败' : '正常' },
               { shortName: 'Google 授权', name: 'Google OAuth 授权', detail: isOut ? '尚未登录 Google 账号' : '已持有本地令牌占位', cls: isOut ? 'warn' : 'ok', status: isOut ? '待登录' : '就绪' },
               { shortName: 'Colab API', name: 'Colab API 接口探测', detail: 'colaboratory.googleapis.com / v1beta', cls: isErr ? 'danger' : 'ok', status: isErr ? '受阻' : '可达' },
               { shortName: '本地工具', name: 'Windows 本地打包工具', detail: '内置 tar / bsdtar 路径检查占位', cls: 'ok', status: '就绪' }
             ]
           : [
-              { shortName: 'Network', name: 'Network & Proxy', detail: isErr ? 'Proxy or network timed out (demo)' : `${state.proxyMode.toUpperCase()} mode ready`, cls: isErr ? 'danger' : 'ok', status: isErr ? 'Failed' : 'OK' },
+              { shortName: 'Network', name: 'Network Reachability', detail: isErr ? 'Network request timed out (demo)' : 'Connection ready', cls: isErr ? 'danger' : 'ok', status: isErr ? 'Failed' : 'OK' },
               { shortName: 'OAuth', name: 'Google OAuth Sign-in', detail: isOut ? 'Not signed in yet' : 'Local token placeholder ready', cls: isOut ? 'warn' : 'ok', status: isOut ? 'Pending' : 'OK' },
               { shortName: 'Colab API', name: 'Colab API Reachability', detail: 'colaboratory.googleapis.com / v1beta', cls: isErr ? 'danger' : 'ok', status: isErr ? 'Blocked' : 'OK' },
               { shortName: 'Archive', name: 'Windows Archive Tool', detail: 'tar / bsdtar path check placeholder', cls: 'ok', status: 'OK' }
@@ -2323,17 +2294,7 @@
         if (e.key === 'Escape' && !$('settings-dialog').hidden) closeSettings();
       });
 
-      // Proxy & Auth mode toggles in settings
-      qsa('#proxy-mode-group .seg-btn').forEach(btn => {
-        btn.addEventListener('click', () => {
-          state.proxyMode = btn.dataset.proxy;
-          qsa('#proxy-mode-group .seg-btn').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
-          $('input-proxy-url').disabled = state.proxyMode === 'direct';
-          renderStatusAndCards();
-          renderDoctor();
-        });
-      });
-
+      // Auth mode toggle in settings
       qsa('#auth-mode-group .seg-btn').forEach(btn => {
         btn.addEventListener('click', () => {
           state.authMode = btn.dataset.auth;
@@ -2443,6 +2404,7 @@
 
       // Generic action & toast bindings
       qsa('[data-action="open-settings"]').forEach(btn => btn.addEventListener('click', openSettings));
+      qsa('[data-action="recheck"]').forEach(btn => btn.addEventListener('click', runDoctorRecheck));
       qsa('[data-action="goto-logs"]').forEach(btn => btn.addEventListener('click', () => switchTab('logs')));
       qsa('[data-toast]').forEach(btn => btn.addEventListener('click', () => showToast(t(btn.dataset.toast))));
       $('toast-close').addEventListener('click', () => { $('toast').hidden = true; });
