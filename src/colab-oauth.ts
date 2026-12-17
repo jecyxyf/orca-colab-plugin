@@ -27,11 +27,15 @@ export type ConnectivityResult = {
   error?: string;
 };
 
-export type ColabAccountInfo = {
+export type ColabCcuInfo = {
   cuBalance: number | null;
   eligibleModels: string[] | null;
+  consumptionRateHourly: number | null;
+  assignmentsCount: number | null;
   error?: string;
 };
+
+export type ColabAccountInfo = ColabCcuInfo;
 
 // Public desktop OAuth client used by googlecolab/google-colab-cli (Apache-2.0).
 export const BUILTIN_OAUTH_CONFIG: OAuthClientConfig = {
@@ -44,7 +48,7 @@ const GOOGLE_TOKEN_URI = 'https://oauth2.googleapis.com/token';
 const GOOGLE_USERINFO_URI = 'https://www.googleapis.com/oauth2/v2/userinfo';
 const COLAB_WEB_URL = 'https://colab.research.google.com/';
 const COLAB_CCU_INFO_URL = 'https://colab.research.google.com/tun/m/ccu-info?authuser=0';
-const COLAB_CLIENT_AGENT = 'colab-cli';
+export const COLAB_CLIENT_AGENT = 'colab-cli';
 
 export const BASE_COLAB_SCOPES = [
   'openid',
@@ -229,8 +233,10 @@ export async function exchangeCodeForTokens(params: {
   code: string;
   codeVerifier: string;
   redirectUri: string;
+  nowFn?: () => number;
 }): Promise<TokenPayload> {
   const fetchFn = params.fetchFn ?? fetch;
+  const nowFn = params.nowFn ?? Date.now;
   const body = new URLSearchParams({
     client_id: params.config.clientId,
     client_secret: params.config.clientSecret,
@@ -255,8 +261,8 @@ export async function exchangeCodeForTokens(params: {
   const expiresInSec = typeof json.expires_in === 'number' ? json.expires_in : 3600;
   return {
     accessToken: json.access_token,
-    refreshToken: typeof json.refresh_token === 'string' ? json.refresh_token : undefined,
-    expiresAt: Date.now() + expiresInSec * 1000,
+    ...(typeof json.refresh_token === 'string' && json.refresh_token ? { refreshToken: json.refresh_token } : {}),
+    expiresAt: nowFn() + expiresInSec * 1000,
     scope: typeof json.scope === 'string' ? json.scope : '',
     authMode: params.authMode,
     clientId: params.config.clientId,
@@ -267,11 +273,13 @@ export async function refreshOAuthToken(params: {
   fetchFn?: FetchLike;
   config: OAuthClientConfig;
   current: TokenPayload;
+  nowFn?: () => number;
 }): Promise<TokenPayload> {
   if (!params.current.refreshToken) {
     throw new Error('Missing refresh token');
   }
   const fetchFn = params.fetchFn ?? fetch;
+  const nowFn = params.nowFn ?? Date.now;
   const body = new URLSearchParams({
     client_id: params.config.clientId,
     client_secret: params.config.clientSecret,
@@ -296,10 +304,14 @@ export async function refreshOAuthToken(params: {
   }
 
   const expiresInSec = typeof json.expires_in === 'number' ? json.expires_in : 3600;
+  const refreshToken = typeof json.refresh_token === 'string' && json.refresh_token
+    ? json.refresh_token
+    : params.current.refreshToken;
   return {
     ...params.current,
     accessToken: json.access_token,
-    expiresAt: Date.now() + expiresInSec * 1000,
+    refreshToken,
+    expiresAt: nowFn() + expiresInSec * 1000,
     scope: typeof json.scope === 'string' ? json.scope : params.current.scope,
   };
 }
@@ -339,7 +351,7 @@ export async function probeColabConnectivity(params: {
     await webRes.body?.cancel().catch(() => {});
 
     const pingMs = Math.max(1, Math.round(performance.now() - startedAt));
-    const ok = webRes.status >= 200 && webRes.status < 500;
+    const ok = webRes.status >= 200 && webRes.status < 400;
     return {
       ok,
       pingMs,
@@ -358,7 +370,7 @@ export function stripXssiPrefix(text: string): string {
   return text.replace(/^\)\]\}'[,\s]*/, '');
 }
 
-async function parseColabJsonSafe(res: Response): Promise<Record<string, unknown> | null> {
+export async function parseColabJsonSafe(res: Response): Promise<Record<string, unknown> | null> {
   try {
     const raw = await res.text();
     const cleaned = stripXssiPrefix(raw).trim();
@@ -370,7 +382,7 @@ async function parseColabJsonSafe(res: Response): Promise<Record<string, unknown
   }
 }
 
-function normalizeAcceleratorModel(raw: unknown): string | null {
+export function normalizeAcceleratorModel(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   let norm = raw.trim().toUpperCase();
   if (!norm) return null;
@@ -394,16 +406,16 @@ function collectModelArrays(...inputs: unknown[]): string[] | null {
   return sawArray ? Array.from(seen) : null;
 }
 
-function readFiniteNumber(value: unknown): number | null {
+export function readFiniteNumber(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
-/** Query Google Colab CU balance and eligible accelerators via ccu-info. */
+/** Query Google Colab CU balance, burn rate, and eligible accelerators via ccu-info. */
 export async function fetchColabAccountInfo(params: {
   fetchFn?: FetchLike;
   accessToken: string;
   timeoutMs?: number;
-}): Promise<ColabAccountInfo> {
+}): Promise<ColabCcuInfo> {
   const fetchFn = params.fetchFn ?? fetch;
   const timeoutMs = params.timeoutMs ?? 8_000;
 
@@ -418,20 +430,36 @@ export async function fetchColabAccountInfo(params: {
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok) {
-      return { cuBalance: null, eligibleModels: null, error: `HTTP ${res.status}` };
+      return {
+        cuBalance: null,
+        eligibleModels: null,
+        consumptionRateHourly: null,
+        assignmentsCount: null,
+        error: `HTTP ${res.status}`,
+      };
     }
     const json = await parseColabJsonSafe(res);
     if (!json) {
-      return { cuBalance: null, eligibleModels: null, error: 'Invalid JSON' };
+      return {
+        cuBalance: null,
+        eligibleModels: null,
+        consumptionRateHourly: null,
+        assignmentsCount: null,
+        error: 'Invalid JSON',
+      };
     }
     return {
       cuBalance: readFiniteNumber(json.currentBalance),
       eligibleModels: collectModelArrays(json.eligibleGpus, json.eligibleTpus),
+      consumptionRateHourly: readFiniteNumber(json.consumptionRateHourly),
+      assignmentsCount: readFiniteNumber(json.assignmentsCount),
     };
   } catch (err) {
     return {
       cuBalance: null,
       eligibleModels: null,
+      consumptionRateHourly: null,
+      assignmentsCount: null,
       error: err instanceof Error ? err.message : String(err),
     };
   }
