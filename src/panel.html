@@ -500,6 +500,128 @@
       height: 22px;
     }
 
+    /* Dedicated Top Auth & Environment Check Section (above tabs) */
+    .top-auth-env {
+      flex: none;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg);
+    }
+
+    .auth-env-box {
+      min-width: 0;
+      padding: 10px;
+      border: 1px solid var(--border);
+      border-radius: calc(var(--radius) + 2px);
+      background: var(--card);
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .auth-env-box.is-highlight {
+      border-color: var(--colab-border);
+      background: linear-gradient(180deg, var(--colab-soft), transparent 62%), var(--card);
+    }
+
+    .auth-out-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      min-width: 0;
+    }
+
+    .auth-out-info {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+
+    .auth-out-text {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    .auth-out-title {
+      font-size: 12px;
+      font-weight: 700;
+      line-height: 1.25;
+    }
+
+    .auth-out-sub {
+      font-size: 10.5px;
+      color: var(--muted);
+    }
+
+    .group-divider {
+      border-top: 1px solid var(--border);
+      padding-top: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .env-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 5px;
+    }
+
+    .env-cell {
+      padding: 5px 8px;
+      border-radius: 7px;
+      background: var(--secondary);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .env-cell-main {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .env-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      flex: none;
+      background: var(--muted);
+    }
+
+    .env-dot.ok { background: var(--ok); }
+    .env-dot.warn { background: var(--warn); }
+    .env-dot.danger { background: var(--danger); }
+
+    .env-label {
+      font-size: 11px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .env-status {
+      font-size: 10px;
+      font-weight: 650;
+      flex: none;
+      white-space: nowrap;
+    }
+
+    .env-status.ok { color: var(--ok); }
+    .env-status.warn { color: var(--warn); }
+    .env-status.danger { color: var(--danger); }
+
     .chip-list {
       display: flex;
       flex-wrap: wrap;
@@ -1211,6 +1333,7 @@
     /* Responsive tweaks for ultra-narrow sidebars (< 330px) */
     @media (max-width: 330px) {
       .hw-grid { grid-template-columns: 1fr; }
+      .env-grid { grid-template-columns: 1fr; }
       .stat-grid { grid-template-columns: 1fr; }
       .form-grid-2 { grid-template-columns: 1fr; }
       .port-inputs { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
@@ -1246,6 +1369,53 @@
         </button>
       </div>
     </header>
+
+    <!-- Dedicated Area Above Workspace Tabs: Sign-in & Environment Check -->
+    <section class="top-auth-env" aria-label="Sign-in and environment check">
+      <div class="auth-env-box is-highlight" id="card-auth-env">
+        <!-- Signed-out block -->
+        <div class="auth-out-row" id="ws-auth-out">
+          <div class="auth-out-info">
+            <span class="env-dot warn" aria-hidden="true"></span>
+            <div class="auth-out-text">
+              <span class="auth-out-title" data-i18n="top-auth-title">未连接 Google 账号</span>
+              <span class="auth-out-sub" data-i18n="top-auth-sub">登录后可调用 Colab 云端算力</span>
+            </div>
+          </div>
+          <div class="btn-row" style="flex:none">
+            <button class="btn btn-secondary btn-sm" type="button" data-action="open-settings" data-i18n="btn-proxy-setup">代理/凭证</button>
+            <button class="btn btn-colab btn-sm" id="btn-signin" type="button" data-i18n="btn-signin">登录 Google</button>
+          </div>
+        </div>
+
+        <!-- Signed-in block -->
+        <div class="account-row" id="ws-auth-in" hidden>
+          <div class="account-user">
+            <div class="avatar" aria-hidden="true">J</div>
+            <div class="account-meta">
+              <div class="account-email">jecy.demo@gmail.com</div>
+              <div class="account-sub">Colab Pro · 84.5 / 100 CU</div>
+            </div>
+          </div>
+          <button class="btn btn-secondary btn-sm" id="btn-signout" type="button" data-i18n="btn-signout">退出</button>
+        </div>
+
+        <!-- Environment check block -->
+        <div class="group-divider">
+          <div class="card-head">
+            <div class="card-title-group">
+              <span class="form-label" data-i18n="ws-env-title">环境检测</span>
+              <span class="badge warn" id="env-summary-badge">待登录</span>
+            </div>
+            <div class="btn-row" style="flex:none">
+              <button class="btn btn-secondary btn-sm" id="btn-ws-recheck" type="button" data-i18n="btn-check">检测</button>
+              <button class="btn btn-secondary btn-sm" type="button" data-action="goto-logs" data-i18n="btn-view-details">详情</button>
+            </div>
+          </div>
+          <div class="env-grid" id="ws-env-grid"></div>
+        </div>
+      </div>
+    </section>
 
     <nav class="tabs" role="tablist" aria-label="Colab views">
       <button class="tab-btn" type="button" role="tab" id="tab-workspace" aria-selected="true" aria-controls="view-workspace" data-tab="workspace">
@@ -1286,8 +1456,8 @@
 
       <!-- TAB 1: WORKSPACE -->
       <section class="view" id="view-workspace" role="tabpanel" aria-labelledby="tab-workspace">
-        <!-- Signed-out Card -->
-        <article class="card card-highlight hero" id="card-signed-out">
+        <!-- Workspace Locked Hint when signed out -->
+        <article class="card hero" id="card-ws-locked">
           <div class="hero-head">
             <div class="hero-icon">
               <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -1300,7 +1470,7 @@
             </div>
             <div>
               <h2 class="card-title" data-i18n="onboard-title">连接 Google Colab 云端显卡</h2>
-              <p class="card-sub" data-i18n="onboard-sub">在 Orca 侧边栏直接开关 GPU/TPU、同步工作区与看日志。</p>
+              <p class="card-sub" data-i18n="ws-locked-sub">请先在上方登录并确认环境正常，随后即可在此选择 GPU/TPU 并运行任务。</p>
             </div>
           </div>
           <div class="chip-list">
@@ -1309,35 +1479,6 @@
             <span class="chip">A100 · 40/80 GB</span>
             <span class="chip">TPU v2-8</span>
             <span class="chip">Drive</span>
-          </div>
-          <button class="btn btn-colab btn-full" id="btn-signin" type="button" data-i18n="btn-signin">登录 Google 账号</button>
-          <div class="btn-row">
-            <button class="btn btn-secondary btn-sm" type="button" data-action="open-settings" data-i18n="btn-proxy-setup">代理与网络</button>
-            <button class="btn btn-secondary btn-sm" type="button" data-action="open-settings" data-i18n="btn-oauth-custom">自定义 OAuth 凭证</button>
-          </div>
-        </article>
-
-        <!-- Account Summary Card (signed in) -->
-        <article class="card" id="card-account" hidden>
-          <div class="account-row">
-            <div class="account-user">
-              <div class="avatar" aria-hidden="true">J</div>
-              <div class="account-meta">
-                <div class="account-email">jecy.demo@gmail.com</div>
-                <div class="account-sub" data-i18n="account-auth-mode">OAuth · 本地凭证已就绪</div>
-              </div>
-            </div>
-            <div class="btn-row" style="flex:none">
-              <span class="badge amber">Colab Pro</span>
-              <button class="btn btn-secondary btn-sm" id="btn-signout" type="button" data-i18n="btn-signout">退出</button>
-            </div>
-          </div>
-          <div class="meter-wrap">
-            <div class="meter-head">
-              <span class="meter-label" data-i18n="cu-balance">算力单元余额</span>
-              <span class="meter-val">84.5 / 100.0 CU · ~1.96 CU/h</span>
-            </div>
-            <div class="meter-track"><div class="meter-fill" style="width: 84.5%"></div></div>
           </div>
         </article>
 
@@ -1639,14 +1780,16 @@
           'err-desc': '请求 colaboratory.googleapis.com 超时，请检查本地代理设置或重新登录授权。',
           'err-proxy': '检查网络设置',
           'err-doctor': '查看体检',
+          'top-auth-title': '未连接 Google 账号',
+          'top-auth-sub': '登录后可调用 Colab 云端算力',
+          'btn-check': '检测',
+          'ws-env-title': '环境检测',
+          'btn-view-details': '详情',
           'onboard-title': '连接 Google Colab 云端显卡',
-          'onboard-sub': '在 Orca 侧边栏直接开关 GPU/TPU、同步工作区与看日志。',
-          'btn-signin': '登录 Google 账号',
-          'btn-proxy-setup': '代理与网络',
-          'btn-oauth-custom': '自定义 OAuth 凭证',
-          'account-auth-mode': 'OAuth · 本地凭证已就绪',
+          'ws-locked-sub': '请先在上方登录并确认环境正常，随后即可在此选择 GPU/TPU 并运行任务。',
+          'btn-signin': '登录 Google',
+          'btn-proxy-setup': '代理/凭证',
           'btn-signout': '退出',
-          'cu-balance': '算力单元余额',
           'rt-select-title': '选择云端硬件',
           'opt-highram': '高内存模式 (High-RAM)',
           'opt-highram-desc': '为大模型微调或数据预处理分配更大内存',
@@ -1721,14 +1864,16 @@
           'err-desc': 'Timed out reaching colaboratory.googleapis.com. Check proxy settings or sign in again.',
           'err-proxy': 'Network settings',
           'err-doctor': 'Run doctor',
+          'top-auth-title': 'Google account not connected',
+          'top-auth-sub': 'Sign in to launch Colab runtimes',
+          'btn-check': 'Check',
+          'ws-env-title': 'Environment Check',
+          'btn-view-details': 'Details',
           'onboard-title': 'Connect Google Colab GPUs',
-          'onboard-sub': 'Start GPU/TPU runtimes, sync workspaces, and stream logs inside Orca.',
-          'btn-signin': 'Sign in with Google',
-          'btn-proxy-setup': 'Proxy & Network',
-          'btn-oauth-custom': 'Custom OAuth Client',
-          'account-auth-mode': 'OAuth · Local credentials ready',
+          'ws-locked-sub': 'Sign in and pass the environment check above to launch GPUs and run tasks here.',
+          'btn-signin': 'Sign in',
+          'btn-proxy-setup': 'Proxy / Key',
           'btn-signout': 'Sign out',
-          'cu-balance': 'Compute Units',
           'rt-select-title': 'Select Hardware',
           'opt-highram': 'High-RAM Runtime',
           'opt-highram-desc': 'Allocate extra system memory for larger datasets and models',
@@ -1886,8 +2031,10 @@
         const isOut = state.preview === 'signed-out';
         const isRunning = state.preview === 'running';
         $('error-banner').hidden = state.preview !== 'error';
-        $('card-signed-out').hidden = !isOut;
-        $('card-account').hidden = isOut;
+        $('card-auth-env').classList.toggle('is-highlight', isOut);
+        $('ws-auth-out').hidden = !isOut;
+        $('ws-auth-in').hidden = isOut;
+        $('card-ws-locked').hidden = !isOut;
         $('card-launcher').hidden = isOut || isRunning;
         $('card-running').hidden = !isRunning;
         $('card-quick-run').hidden = isOut;
@@ -2033,22 +2180,53 @@
         });
       }
 
-      function renderDoctor() {
+      function getDoctorItems() {
         const isErr = state.preview === 'error';
         const isOut = state.preview === 'signed-out';
-        const items = state.lang === 'zh'
+        return state.lang === 'zh'
           ? [
-              { name: '网络与代理连通', detail: isErr ? '代理或网络超时 (模拟)' : `${state.proxyMode.toUpperCase()} 模式就绪`, cls: isErr ? 'danger' : 'ok', status: isErr ? '失败' : '正常' },
-              { name: 'Google OAuth 授权', detail: isOut ? '尚未登录 Google 账号' : '已持有本地令牌占位', cls: isOut ? 'warn' : 'ok', status: isOut ? '待登录' : '就绪' },
-              { name: 'Colab API 接口探测', detail: 'colaboratory.googleapis.com / v1beta', cls: isErr ? 'danger' : 'ok', status: isErr ? '受阻' : '可达' },
-              { name: 'Windows 本地打包工具', detail: '内置 tar / bsdtar 路径检查占位', cls: 'ok', status: '就绪' }
+              { shortName: '网络与代理', name: '网络与代理连通', detail: isErr ? '代理或网络超时 (模拟)' : `${state.proxyMode.toUpperCase()} 模式就绪`, cls: isErr ? 'danger' : 'ok', status: isErr ? '失败' : '正常' },
+              { shortName: 'Google 授权', name: 'Google OAuth 授权', detail: isOut ? '尚未登录 Google 账号' : '已持有本地令牌占位', cls: isOut ? 'warn' : 'ok', status: isOut ? '待登录' : '就绪' },
+              { shortName: 'Colab API', name: 'Colab API 接口探测', detail: 'colaboratory.googleapis.com / v1beta', cls: isErr ? 'danger' : 'ok', status: isErr ? '受阻' : '可达' },
+              { shortName: '本地工具', name: 'Windows 本地打包工具', detail: '内置 tar / bsdtar 路径检查占位', cls: 'ok', status: '就绪' }
             ]
           : [
-              { name: 'Network & Proxy', detail: isErr ? 'Proxy or network timed out (demo)' : `${state.proxyMode.toUpperCase()} mode ready`, cls: isErr ? 'danger' : 'ok', status: isErr ? 'Failed' : 'OK' },
-              { name: 'Google OAuth Sign-in', detail: isOut ? 'Not signed in yet' : 'Local token placeholder ready', cls: isOut ? 'warn' : 'ok', status: isOut ? 'Pending' : 'OK' },
-              { name: 'Colab API Reachability', detail: 'colaboratory.googleapis.com / v1beta', cls: isErr ? 'danger' : 'ok', status: isErr ? 'Blocked' : 'OK' },
-              { name: 'Windows Archive Tool', detail: 'tar / bsdtar path check placeholder', cls: 'ok', status: 'OK' }
+              { shortName: 'Network', name: 'Network & Proxy', detail: isErr ? 'Proxy or network timed out (demo)' : `${state.proxyMode.toUpperCase()} mode ready`, cls: isErr ? 'danger' : 'ok', status: isErr ? 'Failed' : 'OK' },
+              { shortName: 'OAuth', name: 'Google OAuth Sign-in', detail: isOut ? 'Not signed in yet' : 'Local token placeholder ready', cls: isOut ? 'warn' : 'ok', status: isOut ? 'Pending' : 'OK' },
+              { shortName: 'Colab API', name: 'Colab API Reachability', detail: 'colaboratory.googleapis.com / v1beta', cls: isErr ? 'danger' : 'ok', status: isErr ? 'Blocked' : 'OK' },
+              { shortName: 'Archive', name: 'Windows Archive Tool', detail: 'tar / bsdtar path check placeholder', cls: 'ok', status: 'OK' }
             ];
+      }
+
+      function renderDoctor() {
+        const items = getDoctorItems();
+        const isErr = state.preview === 'error';
+        const isOut = state.preview === 'signed-out';
+
+        const summary = $('env-summary-badge');
+        summary.className = `badge ${isErr ? 'danger' : (isOut ? 'warn' : 'ok')}`;
+        summary.textContent = isErr
+          ? (state.lang === 'zh' ? '异常' : 'Issue')
+          : (isOut ? (state.lang === 'zh' ? '待登录' : 'Sign in') : (state.lang === 'zh' ? '环境正常' : 'Ready'));
+
+        const envGrid = $('ws-env-grid');
+        envGrid.innerHTML = '';
+        for (const item of items) {
+          const cell = document.createElement('div');
+          cell.className = 'env-cell';
+          cell.title = item.detail;
+          cell.innerHTML = `
+            <span class="env-cell-main">
+              <span class="env-dot ${item.cls}" aria-hidden="true"></span>
+              <span class="env-label"></span>
+            </span>
+            <span class="env-status ${item.cls}"></span>
+          `;
+          cell.querySelector('.env-label').textContent = item.shortName;
+          cell.querySelector('.env-status').textContent = item.status;
+          envGrid.appendChild(cell);
+        }
+
         const list = $('doctor-list');
         list.innerHTML = '';
         for (const item of items) {
@@ -2242,10 +2420,12 @@
       });
 
       // Doctor & Logs actions
-      $('btn-doctor-recheck').addEventListener('click', () => {
+      const runDoctorRecheck = () => {
         renderDoctor();
         showToast(t('toast-recheck'));
-      });
+      };
+      $('btn-ws-recheck').addEventListener('click', runDoctorRecheck);
+      $('btn-doctor-recheck').addEventListener('click', runDoctorRecheck);
       qsa('#log-filters .filter-pill').forEach(btn => {
         btn.addEventListener('click', () => {
           state.logFilter = btn.dataset.filter;
