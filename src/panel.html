@@ -422,7 +422,57 @@
     .auth-out-row {
       display: flex;
       align-items: center;
-      justify-content: flex-start;
+      justify-content: space-between;
+      gap: 8px 10px;
+      flex-wrap: wrap;
+      min-width: 0;
+    }
+
+    .auth-out-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex: none;
+    }
+
+    .auth-drive-check {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--fg);
+      cursor: pointer;
+      user-select: none;
+      min-width: 0;
+    }
+
+    .auth-drive-check input[type="checkbox"] {
+      width: 15px;
+      height: 15px;
+      margin: 0;
+      accent-color: var(--colab-orange);
+      cursor: pointer;
+      flex: none;
+    }
+
+    .auth-drive-check.is-disabled {
+      opacity: .62;
+      cursor: not-allowed;
+    }
+
+    .auth-drive-check input[type="checkbox"]:disabled {
+      cursor: not-allowed;
+    }
+
+    .auth-in-drive-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
       min-width: 0;
     }
 
@@ -494,29 +544,6 @@
       flex-direction: column;
       gap: 4px;
       min-width: 0;
-    }
-
-    .tier-pills {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 4px;
-    }
-
-    .tier-pill {
-      padding: 1px 7px;
-      border-radius: 999px;
-      border: 1px solid var(--border);
-      background: var(--secondary);
-      color: var(--muted);
-      font-size: 11px;
-      font-weight: 650;
-      line-height: 1.45;
-    }
-
-    .tier-pill[aria-pressed="true"] {
-      border-color: var(--colab-border);
-      background: var(--colab-soft);
-      color: var(--colab-ink);
     }
 
     .avatar {
@@ -1062,8 +1089,8 @@
           <circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/>
         </svg>
         <div class="alert-body">
-          <div class="alert-title" data-i18n="err-title">无法连接 Colab 服务（示例错误）</div>
-          <div data-i18n="err-desc">请求 colaboratory.googleapis.com 超时，请检查网络连接或重新登录授权。</div>
+          <div class="alert-title" id="error-title" data-i18n="err-title">无法连接 Colab 服务</div>
+          <div id="error-desc" data-i18n="err-desc">请求 Colab 服务失败，请检查网络连接或重试。</div>
           <div class="btn-row">
             <button class="btn btn-secondary btn-sm" type="button" data-action="recheck" data-i18n="err-recheck">重新检测</button>
           </div>
@@ -1076,24 +1103,33 @@
         <article class="card card-highlight" id="card-auth-env">
           <!-- Signed-out block -->
           <div class="auth-out-row" id="ws-auth-out">
-            <button class="btn btn-colab btn-sm" id="btn-signin" type="button" data-i18n="btn-signin">登录 Google</button>
+            <div class="auth-out-actions">
+              <button class="btn btn-colab btn-sm" id="btn-signin" type="button" data-i18n="btn-signin">登录 Google</button>
+              <button class="btn btn-secondary btn-sm" id="btn-auth-cancel" type="button" data-i18n="btn-cancel" hidden>取消</button>
+            </div>
+            <label class="auth-drive-check" id="row-drive-check">
+              <input type="checkbox" id="chk-drive" checked>
+              <span id="opt-drive-label" data-i18n="opt-drive">自动挂载 Google Drive</span>
+            </label>
           </div>
 
           <!-- Signed-in block -->
           <div id="ws-auth-in" hidden>
             <div class="account-row">
               <div class="account-user">
-                <div class="avatar" aria-hidden="true">J</div>
+                <div class="avatar" id="account-avatar" aria-hidden="true">J</div>
                 <div class="account-meta">
-                  <div class="account-email">jecy.demo@gmail.com</div>
-                  <div class="tier-pills" id="account-tier-pills" role="group" aria-label="Account tier preview">
-                    <button class="tier-pill" type="button" data-tier="free" aria-pressed="false">Free</button>
-                    <button class="tier-pill" type="button" data-tier="pro" aria-pressed="true">Pro</button>
-                    <button class="tier-pill" type="button" data-tier="pro_plus" aria-pressed="false">Pro+</button>
-                  </div>
+                  <div class="account-email" id="account-email">jecy.demo@gmail.com</div>
                 </div>
               </div>
               <button class="btn btn-secondary btn-sm" id="btn-signout" type="button" data-i18n="btn-signout">退出</button>
+            </div>
+            <div class="auth-in-drive-row">
+              <label class="auth-drive-check" id="row-drive-check-in">
+                <input type="checkbox" id="chk-drive-in" checked>
+                <span data-i18n="opt-drive">自动挂载 Google Drive</span>
+              </label>
+              <span class="badge ok ping-badge" id="drive-scope-badge">已授权</span>
             </div>
           </div>
 
@@ -1132,13 +1168,6 @@
                   <span class="switch-desc" id="opt-highram-desc" data-i18n="opt-highram-desc">为大模型微调或数据预处理分配更大内存</span>
                 </div>
                 <button class="switch" id="sw-highram" type="button" role="switch" aria-checked="true" aria-labelledby="opt-highram-label"></button>
-              </div>
-              <div class="switch-row">
-                <div class="switch-text">
-                  <span class="switch-title" id="opt-drive-label" data-i18n="opt-drive">自动挂载 Google Drive</span>
-                  <span class="switch-desc" data-i18n="opt-drive-desc">开机后自动连接到 /content/drive/MyDrive</span>
-                </div>
-                <button class="switch" id="sw-drive" type="button" role="switch" aria-checked="true" aria-labelledby="opt-drive-label"></button>
               </div>
             </div>
             <button class="btn btn-colab btn-full" id="btn-start-runtime" type="button" data-i18n="btn-start-rt">启动 Colab 运行时</button>
@@ -1188,11 +1217,11 @@
           <div class="option-list">
             <label class="field">
               <span>Client ID</span>
-              <input class="input mono" type="text" placeholder="xxx.apps.googleusercontent.com">
+              <input class="input mono" id="input-oauth-client-id" type="text" placeholder="xxx.apps.googleusercontent.com">
             </label>
             <label class="field">
               <span>Client Secret</span>
-              <input class="input mono" type="password" placeholder="GOCSPX-...">
+              <input class="input mono" id="input-oauth-client-secret" type="password" placeholder="GOCSPX-...">
             </label>
           </div>
         </div>
@@ -1213,11 +1242,11 @@
         <div class="form-grid-2">
           <label class="field">
             <span data-i18n="set-cu-cap">月度 CU 上限</span>
-            <input class="input mono" type="number" value="100">
+            <input class="input mono" id="input-cu-cap" type="number" value="100">
           </label>
           <label class="field">
             <span data-i18n="set-idle-min">空闲释放提醒 (分钟)</span>
-            <input class="input mono" type="number" value="30">
+            <input class="input mono" id="input-idle-min" type="number" value="30">
           </label>
         </div>
       </div>
@@ -1247,12 +1276,14 @@
 
       const I18N = {
         zh: {
-          'err-title': '无法连接 Colab 服务（示例错误）',
-          'err-desc': '请求 colaboratory.googleapis.com 超时，请检查网络连接或重新登录授权。',
+          'err-title': '无法连接 Colab 服务',
+          'err-desc': '请求 Colab 服务失败，请检查网络连接或重试。',
           'err-recheck': '重新检测',
           'btn-check': '检测',
           'colab-conn': 'Colab 连通性',
           'btn-signin': '登录 Google',
+          'btn-signin-open': '前往浏览器授权',
+          'btn-cancel': '取消',
           'btn-signout': '退出',
           'containers-title': '容器列表',
           'containers-active': '当前已开容器',
@@ -1267,15 +1298,18 @@
           'rt-select-title': '选择云端硬件',
           'opt-highram': '高内存模式 (High-RAM)',
           'opt-highram-desc': '为大模型微调或数据预处理分配更大内存',
-          'opt-highram-free': '免费订阅不支持高内存，需 Colab Pro / Pro+ 与算力余额',
+          'opt-highram-free': '当前无可用付费算力，暂不支持高内存模式',
           'opt-highram-fixed': '该机型为单形态固定内存配置，不支持单独切换',
+          'hw-unavailable': '不可订阅',
           'opt-drive': '自动挂载 Google Drive',
           'opt-drive-desc': '开机后自动连接到 /content/drive/MyDrive',
+          'drive-authorized': '已授权',
+          'drive-unauthorized': '未授权（需勾选重登）',
           'btn-start-rt': '启动 Colab 运行时',
           'btn-terminal': '终端',
           'btn-restart': '重启',
           'btn-release': '释放',
-          'settings-title': '插件设置（占位界面）',
+          'settings-title': '插件设置',
           'set-auth': 'Google 登录方式',
           'auth-builtin': '内置一键登录',
           'auth-custom': '自填 OAuth 凭证',
@@ -1283,16 +1317,24 @@
           'set-cu-cap': '月度 CU 上限',
           'set-idle-min': '空闲释放提醒 (分钟)',
           'btn-done': '完成',
-          'toast-saved': '已保存界面预览设置',
-          'toast-recheck': '界面预览：Colab 连通性检测完成'
+          'toast-saved': '已保存插件设置',
+          'toast-recheck-fail': 'Colab 连通性检测失败',
+          'toast-signed-in': '已完成 Google 登录',
+          'toast-signed-out': '已退出 Google 账号',
+          'toast-oauth-missing': '请先在设置中填写自定义 Client ID 与 Client Secret',
+          'toast-browser-open': '请在浏览器中完成 Google 授权',
+          'toast-browser-blocked': '未能自动打开浏览器，请再点一次“前往浏览器授权”',
+          'toast-keyring-warn': '系统密钥链不可用，本次登录仅在当前会话有效'
         },
         en: {
-          'err-title': 'Cannot reach Colab API (Demo Error)',
-          'err-desc': 'Timed out reaching colaboratory.googleapis.com. Check network connection or sign in again.',
+          'err-title': 'Cannot reach Colab API',
+          'err-desc': 'Failed to reach Colab service. Check network connection and try again.',
           'err-recheck': 'Recheck',
           'btn-check': 'Check',
           'colab-conn': 'Colab Connectivity',
           'btn-signin': 'Sign in',
+          'btn-signin-open': 'Open browser sign-in',
+          'btn-cancel': 'Cancel',
           'btn-signout': 'Sign out',
           'containers-title': 'Containers',
           'containers-active': 'Running Containers',
@@ -1307,15 +1349,18 @@
           'rt-select-title': 'Select Hardware',
           'opt-highram': 'High-RAM Runtime',
           'opt-highram-desc': 'Allocate extra system memory for larger datasets and models',
-          'opt-highram-free': 'High-RAM requires Colab Pro or Pro+ with compute units',
+          'opt-highram-free': 'High-RAM requires available compute units or paid accelerator access',
           'opt-highram-fixed': 'This accelerator uses a fixed single memory shape',
+          'hw-unavailable': 'Unavailable',
           'opt-drive': 'Auto-mount Google Drive',
           'opt-drive-desc': 'Mount Drive at /content/drive/MyDrive on startup',
+          'drive-authorized': 'Granted',
+          'drive-unauthorized': 'Not granted · Re-sign in',
           'btn-start-rt': 'Launch Colab Runtime',
           'btn-terminal': 'Terminal',
           'btn-restart': 'Restart',
           'btn-release': 'Release',
-          'settings-title': 'Settings (UI Placeholder)',
+          'settings-title': 'Plugin Settings',
           'set-auth': 'Google Sign-in Mode',
           'auth-builtin': 'Built-in Sign-in',
           'auth-custom': 'Custom OAuth Client',
@@ -1323,16 +1368,15 @@
           'set-cu-cap': 'Monthly CU Cap',
           'set-idle-min': 'Idle Release Alert (min)',
           'btn-done': 'Done',
-          'toast-saved': 'Preview settings updated',
-          'toast-recheck': 'UI preview: Colab connectivity check completed'
+          'toast-saved': 'Plugin settings saved',
+          'toast-recheck-fail': 'Colab connectivity check failed',
+          'toast-signed-in': 'Signed in to Google',
+          'toast-signed-out': 'Signed out of Google',
+          'toast-oauth-missing': 'Enter custom OAuth Client ID and Secret in Settings first',
+          'toast-browser-open': 'Complete Google sign-in in your browser',
+          'toast-browser-blocked': 'Click "Open browser sign-in" again to launch the browser',
+          'toast-keyring-warn': 'OS keyring unavailable; sign-in stays active for this session only'
         }
-      };
-
-      const TIER_RANK = { free: 0, pro: 1, pro_plus: 2 };
-      const TIER_LABELS = {
-        free: { zh: '免费版', en: 'Free' },
-        pro: { zh: '需 Pro', en: 'Pro' },
-        pro_plus: { zh: '需 Pro+', en: 'Pro+' }
       };
 
       const HARDWARE = [
@@ -1340,7 +1384,6 @@
           id: 'NONE',
           variant: 'DEFAULT',
           name: 'CPU',
-          minTier: 'free',
           supportsHighRam: true,
           rateStdNum: 0.07,
           rateHiNum: 0.14,
@@ -1360,7 +1403,6 @@
           id: 'T4',
           variant: 'GPU',
           name: 'T4 GPU',
-          minTier: 'free',
           supportsHighRam: true,
           rateStdNum: 1.19,
           rateHiNum: 1.27,
@@ -1382,7 +1424,6 @@
           id: 'L4',
           variant: 'GPU',
           name: 'L4 GPU',
-          minTier: 'pro',
           supportsHighRam: false,
           rateStdNum: 1.54,
           rateHiNum: 1.54,
@@ -1402,7 +1443,6 @@
           id: 'A100',
           variant: 'GPU',
           name: 'A100 GPU',
-          minTier: 'pro',
           supportsHighRam: true,
           rateStdNum: 5.37,
           rateHiNum: 6.77,
@@ -1424,7 +1464,6 @@
           id: 'G4',
           variant: 'GPU',
           name: 'G4 GPU',
-          minTier: 'pro_plus',
           supportsHighRam: false,
           rateStdNum: 8.90,
           rateHiNum: 8.90,
@@ -1444,7 +1483,6 @@
           id: 'H100',
           variant: 'GPU',
           name: 'H100 GPU',
-          minTier: 'pro_plus',
           supportsHighRam: false,
           rateStdNum: 18.05,
           rateHiNum: 18.05,
@@ -1464,7 +1502,6 @@
           id: 'V5E1',
           variant: 'TPU',
           name: 'v5e-1 TPU',
-          minTier: 'free',
           supportsHighRam: false,
           rateStdNum: 2.92,
           rateHiNum: 2.92,
@@ -1484,7 +1521,6 @@
           id: 'V6E1',
           variant: 'TPU',
           name: 'v6e-1 TPU',
-          minTier: 'pro',
           supportsHighRam: false,
           rateStdNum: 4.08,
           rateHiNum: 4.08,
@@ -1502,15 +1538,28 @@
         }
       ];
 
+      const hasWorkerBridge = typeof orca?.plugin?.request === 'function';
+      const DRIVE_FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+      const PAID_ACCEL_IDS = new Set(['L4', 'A100', 'G4', 'H100', 'V6E1']);
+
       const state = {
         lang: String(orca?.locale || navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en',
         preview: 'signed-out', // 'signed-out' | 'idle' | 'running' | 'error'
-        accountTier: 'pro', // 'free' | 'pro' | 'pro_plus'
+        accountError: null,
+        eligibleModels: hasWorkerBridge ? null : ['NONE', 'T4', 'L4', 'A100', 'V5E1'],
+        ineligibleModels: null,
+        userEmail: 'jecy.demo@gmail.com',
+        authPending: false,
+        pendingAuthUrl: null,
+        driveAuthorized: !hasWorkerBridge,
+        connectivityOk: true,
+        connectivityChecking: false,
+        errorDetail: null,
         hw: 'T4',
         highRam: true,
         mountDrive: true,
         pingMs: 142,
-        cuRemaining: 84.5,
+        cuRemaining: hasWorkerBridge ? null : 84.5,
         nextContainerSeq: 2,
         containers: [
           {
@@ -1528,7 +1577,12 @@
             accel: 64
           }
         ],
-        authMode: 'builtin'
+        authMode: 'builtin',
+        customClientId: '',
+        hasCustomSecret: false,
+        allowedGpus: ['NONE', 'T4', 'L4', 'V5E1'],
+        cuCap: 100,
+        idleMinutes: 30
       };
 
       const formatRate = num => `~${Number(num).toFixed(2)} CU/h`;
@@ -1565,33 +1619,108 @@
         qsa('[data-i18n]').forEach(el => {
           el.textContent = t(el.dataset.i18n);
         });
+        $('row-drive-check').title = t('opt-drive-desc');
       }
 
       function renderStatusAndCards() {
         const isOut = state.preview === 'signed-out';
-        $('error-banner').hidden = state.preview !== 'error';
+        const showError = Boolean(state.errorDetail) || state.preview === 'error';
+        $('error-banner').hidden = !showError;
+        $('error-title').textContent = t('err-title');
+        $('error-desc').textContent = state.errorDetail || t('err-desc');
         $('ws-auth-out').hidden = !isOut;
         $('ws-auth-in').hidden = isOut;
         $('card-containers').hidden = isOut;
         $('card-active-containers').hidden = isOut;
+        renderAuthControls();
+      }
+
+      function renderAuthControls() {
+        const email = state.userEmail || 'jecy.demo@gmail.com';
+        $('account-email').textContent = email;
+        $('account-avatar').textContent = (email.trim()[0] || 'G').toUpperCase();
+        $('btn-signin').textContent = state.authPending ? t('btn-signin-open') : t('btn-signin');
+        $('btn-auth-cancel').hidden = !state.authPending;
+        $('chk-drive').checked = Boolean(state.mountDrive);
+        const driveIn = $('chk-drive-in');
+        const driveInWrap = $('row-drive-check-in');
+        const driveBadge = $('drive-scope-badge');
+        driveInWrap.title = t('opt-drive-desc');
+        if (state.driveAuthorized) {
+          driveIn.disabled = false;
+          driveIn.checked = Boolean(state.mountDrive);
+          driveInWrap.classList.remove('is-disabled');
+          driveBadge.className = 'badge ok ping-badge';
+          driveBadge.textContent = t('drive-authorized');
+        } else {
+          driveIn.disabled = true;
+          driveIn.checked = false;
+          driveInWrap.classList.add('is-disabled');
+          driveBadge.className = 'badge warn ping-badge';
+          driveBadge.textContent = t('drive-unauthorized');
+        }
+      }
+
+      function applyAuthScopes(scopes) {
+        state.driveAuthorized = Array.isArray(scopes) && scopes.includes(DRIVE_FILE_SCOPE);
+      }
+
+      function applyAccountInfo(account) {
+        if (!hasWorkerBridge) return;
+        if (!account || typeof account !== 'object') {
+          state.accountError = null;
+          state.cuRemaining = null;
+          state.eligibleModels = null;
+          state.ineligibleModels = null;
+          return;
+        }
+        state.cuRemaining = typeof account.cuBalance === 'number' && Number.isFinite(account.cuBalance)
+          ? account.cuBalance
+          : null;
+        state.eligibleModels = Array.isArray(account.eligibleModels) ? account.eligibleModels : null;
+        state.ineligibleModels = Array.isArray(account.ineligibleModels) ? account.ineligibleModels : null;
+        state.accountError = typeof account.error === 'string' ? account.error : null;
+      }
+
+      function renderSettingsForm() {
+        qsa('#auth-mode-group .seg-btn').forEach(b => {
+          b.setAttribute('aria-pressed', String(b.dataset.auth === state.authMode));
+        });
+        $('custom-oauth-fields').hidden = state.authMode !== 'custom';
+        $('input-oauth-client-id').value = state.customClientId || '';
+        const secretEl = $('input-oauth-client-secret');
+        secretEl.value = '';
+        secretEl.placeholder = state.hasCustomSecret
+          ? (state.lang === 'zh' ? '已保存（留空保持不变）' : 'Saved (leave blank to keep)')
+          : 'GOCSPX-...';
+        qsa('#allowed-gpu-chips .check-chip').forEach(btn => {
+          btn.setAttribute('aria-pressed', String(state.allowedGpus.includes(btn.dataset.allow)));
+        });
+        $('input-cu-cap').value = String(state.cuCap);
+        $('input-idle-min').value = String(state.idleMinutes);
+        $('chk-drive').checked = Boolean(state.mountDrive);
+      }
+
+      function hasPaidQuotaAccess() {
+        if (typeof state.cuRemaining === 'number' && state.cuRemaining > 0) return true;
+        return Array.isArray(state.eligibleModels) && state.eligibleModels.some(id => PAID_ACCEL_IDS.has(id));
       }
 
       function isHardwareEligible(hwObj) {
-        return TIER_RANK[state.accountTier] >= TIER_RANK[hwObj.minTier];
+        if (!hwObj) return false;
+        if (hwObj.id === 'NONE') return true;
+        if (Array.isArray(state.eligibleModels)) {
+          return state.eligibleModels.includes(hwObj.id);
+        }
+        return !hasWorkerBridge;
       }
 
       function isHighRamAllowed(hwObj) {
-        return state.accountTier !== 'free' && Boolean(hwObj?.supportsHighRam);
+        return Boolean(hwObj?.supportsHighRam) && hasPaidQuotaAccess();
       }
 
       function effectiveHighRam(hwObj) {
         return isHighRamAllowed(hwObj) && state.highRam;
-      }
-
-      function renderAccountTier() {
-        qsa('#account-tier-pills .tier-pill').forEach(btn => {
-          btn.setAttribute('aria-pressed', String(btn.dataset.tier === state.accountTier));
-        });
       }
 
       function renderHighRamControl(hwObj) {
@@ -1602,10 +1731,10 @@
         sw.disabled = !allowed;
         row.classList.toggle('is-disabled', !allowed);
         sw.setAttribute('aria-checked', String(allowed && state.highRam));
-        if (state.accountTier === 'free') {
-          desc.textContent = t('opt-highram-free');
-        } else if (!hwObj?.supportsHighRam) {
+        if (!hwObj?.supportsHighRam) {
           desc.textContent = t('opt-highram-fixed');
+        } else if (!allowed) {
+          desc.textContent = t('opt-highram-free');
         } else {
           desc.textContent = t('opt-highram-desc');
         }
@@ -1622,9 +1751,10 @@
 
         const grid = $('hw-grid');
         grid.innerHTML = '';
+        const paidAccess = hasPaidQuotaAccess();
         for (const item of HARDWARE) {
           const eligible = isHardwareEligible(item);
-          const useHi = state.accountTier !== 'free' && item.supportsHighRam && state.highRam;
+          const useHi = paidAccess && item.supportsHighRam && state.highRam;
           const rate = formatRate(useHi ? item.rateHiNum : item.rateStdNum);
           const spec = useHi
             ? (state.lang === 'zh' ? item.specHiZh : item.specHiEn)
@@ -1636,8 +1766,8 @@
           btn.disabled = !eligible;
           btn.setAttribute('aria-pressed', String(eligible && state.hw === item.id));
           if (!eligible) {
-            const lockText = TIER_LABELS[item.minTier]?.[state.lang] || item.minTier;
-            btn.title = state.lang === 'zh' ? `当前账号等级不可用 (${lockText})` : `Unavailable on current tier (${lockText})`;
+            const lockText = t('hw-unavailable');
+            btn.title = state.lang === 'zh' ? '当前账号不可订阅该机型' : 'Unavailable for current account';
             btn.innerHTML = `
               <div class="hw-top">
                 <span class="hw-name">${item.name}</span>
@@ -1707,14 +1837,14 @@
 
       function renderContainers() {
         const cuBadge = $('containers-cu-badge');
-        if (state.accountTier === 'free') {
-          cuBadge.className = 'badge ping-badge';
-          cuBadge.textContent = state.lang === 'zh' ? '免费配额' : 'Free tier';
-        } else {
-          cuBadge.className = 'badge amber ping-badge';
+        if (typeof state.cuRemaining === 'number') {
+          cuBadge.className = state.cuRemaining > 0 ? 'badge amber ping-badge' : 'badge ping-badge';
           cuBadge.textContent = state.lang === 'zh'
             ? `剩余算力 ${state.cuRemaining.toFixed(1)} CU`
             : `${state.cuRemaining.toFixed(1)} CU left`;
+        } else {
+          cuBadge.className = 'badge ping-badge';
+          cuBadge.textContent = state.lang === 'zh' ? '未获取算力' : 'CU N/A';
         }
 
         const countBadge = $('active-container-count');
@@ -1742,7 +1872,7 @@
           const hwObj = HARDWARE.find(h => h.id === c.hwId);
           const rateNum = c.rateHourly ?? (c.highRam ? hwObj?.rateHiNum : hwObj?.rateStdNum);
           const rateText = c.freeTier
-            ? (state.lang === 'zh' ? '免费配额' : 'Free tier')
+            ? '0.00 CU/h'
             : (rateNum != null ? formatRate(rateNum) : '');
           const memKind = c.memKind ?? hwObj?.memKind;
           const durationText = formatDuration(nowMs - (c.startedAt ?? nowMs));
@@ -1826,12 +1956,22 @@
       }
 
       function renderConnectivity() {
-        const isErr = state.preview === 'error';
         const dot = $('colab-ping-dot');
-        dot.className = `env-dot ${isErr ? 'danger' : 'ok'}`;
         const badge = $('colab-ping-badge');
+        if (state.connectivityChecking) {
+          dot.className = 'env-dot warn';
+          badge.className = 'badge warn ping-badge';
+          badge.textContent = state.lang === 'zh' ? '检测中...' : 'Checking...';
+          return;
+        }
+        const isErr = !state.connectivityOk || state.preview === 'error';
+        dot.className = `env-dot ${isErr ? 'danger' : 'ok'}`;
         badge.className = `badge ping-badge ${isErr ? 'danger' : 'ok'}`;
-        badge.textContent = isErr ? (state.lang === 'zh' ? '超时' : 'Timeout') : `${state.pingMs} ms`;
+        if (isErr) {
+          badge.textContent = state.lang === 'zh' ? '不可达' : 'Unreachable';
+        } else {
+          badge.textContent = state.pingMs != null ? `${state.pingMs} ms` : (state.lang === 'zh' ? '正常' : 'OK');
+        }
       }
 
       function setPreview(mode) {
@@ -1842,25 +1982,86 @@
 
       function renderAll() {
         renderI18n();
-        renderAccountTier();
         renderStatusAndCards();
         renderContainers();
         renderHardware();
         renderConnectivity();
+        renderSettingsForm();
+      }
+
+      function persistUiSettings() {
+        if (!hasWorkerBridge) return;
+        void orca.plugin.request('colab.settings.save', {
+          authMode: state.authMode,
+          customClientId: state.customClientId,
+          allowedGpus: state.allowedGpus,
+          cuCap: state.cuCap,
+          idleMinutes: state.idleMinutes,
+          mountDrive: state.mountDrive,
+          highRam: state.highRam,
+          hw: state.hw,
+          lang: state.lang
+        }).catch(() => {});
+      }
+
+      function applySavedSettings(settings) {
+        if (!settings || typeof settings !== 'object') return;
+        if (settings.authMode === 'custom' || settings.authMode === 'builtin') state.authMode = settings.authMode;
+        if (typeof settings.customClientId === 'string') state.customClientId = settings.customClientId;
+        state.hasCustomSecret = Boolean(settings.hasCustomSecret);
+        if (Array.isArray(settings.allowedGpus)) state.allowedGpus = settings.allowedGpus;
+        if (typeof settings.cuCap === 'number') state.cuCap = settings.cuCap;
+        if (typeof settings.idleMinutes === 'number') state.idleMinutes = settings.idleMinutes;
+        if (typeof settings.mountDrive === 'boolean') state.mountDrive = settings.mountDrive;
+        if (typeof settings.highRam === 'boolean') state.highRam = settings.highRam;
+        if (typeof settings.hw === 'string') state.hw = settings.hw;
+        if (settings.lang === 'zh' || settings.lang === 'en') state.lang = settings.lang;
       }
 
       // Language toggle
       $('btn-lang').addEventListener('click', () => {
         state.lang = state.lang === 'zh' ? 'en' : 'zh';
         renderAll();
+        persistUiSettings();
       });
 
       // Settings dialog
-      const openSettings = () => { $('settings-dialog').hidden = false; };
+      const openSettings = () => {
+        renderSettingsForm();
+        $('settings-dialog').hidden = false;
+      };
       const closeSettings = () => { $('settings-dialog').hidden = true; };
       $('btn-settings').addEventListener('click', openSettings);
       $('btn-close-settings').addEventListener('click', closeSettings);
-      $('btn-save-settings').addEventListener('click', () => {
+      $('btn-save-settings').addEventListener('click', async () => {
+        state.customClientId = $('input-oauth-client-id').value.trim();
+        const secretVal = $('input-oauth-client-secret').value.trim();
+        state.allowedGpus = qsa('#allowed-gpu-chips .check-chip[aria-pressed="true"]').map(b => b.dataset.allow);
+        const cuVal = Number($('input-cu-cap').value);
+        const idleVal = Number($('input-idle-min').value);
+        if (Number.isFinite(cuVal) && cuVal > 0) state.cuCap = cuVal;
+        if (Number.isFinite(idleVal) && idleVal > 0) state.idleMinutes = idleVal;
+
+        if (hasWorkerBridge) {
+          try {
+            const payload = {
+              authMode: state.authMode,
+              customClientId: state.customClientId,
+              allowedGpus: state.allowedGpus,
+              cuCap: state.cuCap,
+              idleMinutes: state.idleMinutes
+            };
+            if (secretVal) payload.customClientSecret = secretVal;
+            const res = await orca.plugin.request('colab.settings.save', payload);
+            applySavedSettings(res?.settings);
+            if (secretVal && res?.secretSaved === false) {
+              showToast(t('toast-keyring-warn'));
+            }
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : String(err));
+            return;
+          }
+        }
         closeSettings();
         showToast(t('toast-saved'));
       });
@@ -1886,25 +2087,81 @@
         });
       });
 
-      // Account tier preview switcher & Runtime transitions (pure UI)
-      qsa('#account-tier-pills .tier-pill').forEach(btn => {
-        btn.addEventListener('click', () => {
-          state.accountTier = btn.dataset.tier;
-          renderAccountTier();
-          renderContainers();
-          renderHardware();
-        });
+      async function openPendingAuthInBrowser(url) {
+        if (!orca?.shell?.openExternal) return false;
+        try {
+          const res = await orca.shell.openExternal(url);
+          if (res?.opened) {
+            showToast(t('toast-browser-open'));
+            return true;
+          }
+        } catch {
+          // Fall through to prompt the user to click again.
+        }
+        showToast(t('toast-browser-blocked'));
+        return false;
+      }
+
+      $('btn-signin').addEventListener('click', async () => {
+        if (!hasWorkerBridge) {
+          setPreview('idle');
+          return;
+        }
+        if (state.authPending && state.pendingAuthUrl) {
+          await openPendingAuthInBrowser(state.pendingAuthUrl);
+          return;
+        }
+        try {
+          const res = await orca.plugin.request('colab.auth.start', {
+            includeDrive: state.mountDrive,
+            lang: state.lang
+          });
+          state.errorDetail = null;
+          state.authPending = true;
+          state.pendingAuthUrl = res.authUrl;
+          renderStatusAndCards();
+          await openPendingAuthInBrowser(res.authUrl);
+        } catch (err) {
+          const code = err?.code;
+          if (code === 'invalid_params') {
+            openSettings();
+            showToast(t('toast-oauth-missing'));
+            return;
+          }
+          state.errorDetail = err instanceof Error ? err.message : String(err);
+          renderStatusAndCards();
+          showToast(state.errorDetail);
+        }
       });
 
-      $('btn-signin').addEventListener('click', () => {
-        setPreview('idle');
+      $('btn-auth-cancel').addEventListener('click', async () => {
+        state.authPending = false;
+        state.pendingAuthUrl = null;
+        renderAuthControls();
+        if (hasWorkerBridge) {
+          await orca.plugin.request('colab.auth.cancel').catch(() => {});
+        }
       });
-      $('btn-signout').addEventListener('click', () => setPreview('signed-out'));
+
+      $('btn-signout').addEventListener('click', async () => {
+        if (!hasWorkerBridge) {
+          setPreview('signed-out');
+          return;
+        }
+        await orca.plugin.request('colab.auth.signout').catch(() => {});
+        state.userEmail = '';
+        state.authPending = false;
+        state.pendingAuthUrl = null;
+        state.driveAuthorized = !hasWorkerBridge;
+        applyAccountInfo(null);
+        setPreview('signed-out');
+        showToast(t('toast-signed-out'));
+      });
       $('btn-start-runtime').addEventListener('click', () => {
         const hwObj = HARDWARE.find(h => h.id === state.hw) || HARDWARE[0];
         if (!isHardwareEligible(hwObj)) return;
         const hi = effectiveHighRam(hwObj);
-        const isFree = state.accountTier === 'free';
+        const isFree = !hasPaidQuotaAccess();
         const rateHourly = isFree ? 0 : (hi ? hwObj.rateHiNum : hwObj.rateStdNum);
         const seq = String(state.nextContainerSeq++).padStart(2, '0');
         const newId = `colab-${hwObj.id.toLowerCase()}-${seq}`;
@@ -1934,29 +2191,120 @@
         state.highRam = !state.highRam;
         renderHardware();
         renderStatusAndCards();
+        persistUiSettings();
       });
-      $('sw-drive').addEventListener('click', e => {
-        state.mountDrive = !state.mountDrive;
-        e.currentTarget.setAttribute('aria-checked', String(state.mountDrive));
-        renderStatusAndCards();
-      });
+      async function setDriveMount(nextValue) {
+        state.mountDrive = Boolean(nextValue);
+        if (state.authPending) {
+          state.authPending = false;
+          state.pendingAuthUrl = null;
+          if (hasWorkerBridge) {
+            await orca.plugin.request('colab.auth.cancel').catch(() => {});
+          }
+        }
+        renderAuthControls();
+        persistUiSettings();
+      }
+      $('chk-drive').addEventListener('change', e => { void setDriveMount(e.currentTarget.checked); });
+      $('chk-drive-in').addEventListener('change', e => { void setDriveMount(e.currentTarget.checked); });
 
       // Connectivity check
-      const runConnectivityRecheck = () => {
-        if (state.preview !== 'error') {
-          state.pingMs = 115 + ((state.pingMs - 115 + 17) % 45);
+      async function runConnectivityRecheck(options = {}) {
+        const silent = Boolean(options?.silent);
+        if (!hasWorkerBridge) {
+          if (state.preview !== 'error') {
+            state.pingMs = 115 + ((state.pingMs - 115 + 17) % 45);
+          }
+          renderConnectivity();
+          return;
         }
+        if (state.connectivityChecking) return;
+        state.connectivityChecking = true;
         renderConnectivity();
-        showToast(t('toast-recheck'));
-      };
-      $('btn-ws-recheck').addEventListener('click', runConnectivityRecheck);
+        try {
+          const res = await orca.plugin.request('colab.connectivity.check');
+          state.connectivityOk = Boolean(res?.ok);
+          state.pingMs = typeof res?.pingMs === 'number' ? res.pingMs : null;
+          state.errorDetail = res?.ok ? null : (res?.error || t('err-desc'));
+        } catch (err) {
+          state.connectivityOk = false;
+          state.pingMs = null;
+          state.errorDetail = err instanceof Error ? err.message : String(err);
+        } finally {
+          state.connectivityChecking = false;
+          renderStatusAndCards();
+          renderConnectivity();
+          if (!silent && !state.connectivityOk) showToast(t('toast-recheck-fail'));
+        }
+      }
+      $('btn-ws-recheck').addEventListener('click', () => { void runConnectivityRecheck(); });
 
       // Generic action & toast bindings
       qsa('[data-action="open-settings"]').forEach(btn => btn.addEventListener('click', openSettings));
-      qsa('[data-action="recheck"]').forEach(btn => btn.addEventListener('click', runConnectivityRecheck));
+      qsa('[data-action="recheck"]').forEach(btn => btn.addEventListener('click', () => { void runConnectivityRecheck(); }));
       $('toast-close').addEventListener('click', () => { $('toast').hidden = true; });
 
+      async function initWorkerBridge() {
+        if (!hasWorkerBridge) return;
+        if (typeof orca.plugin.on === 'function') {
+          orca.plugin.on('colab.auth.changed', payload => {
+            if (!payload || typeof payload !== 'object') return;
+            state.authPending = false;
+            state.pendingAuthUrl = null;
+            if (payload.signedIn && payload.profile?.email) {
+              state.userEmail = payload.profile.email;
+              applyAuthScopes(payload.profile.scopes);
+              applyAccountInfo(payload.account);
+              state.errorDetail = null;
+              setPreview(state.containers.length ? 'running' : 'idle');
+              renderAll();
+              showToast(payload.persisted === false ? t('toast-keyring-warn') : t('toast-signed-in'));
+            } else {
+              state.userEmail = '';
+              state.driveAuthorized = !hasWorkerBridge;
+              applyAccountInfo(null);
+              state.errorDetail = typeof payload.error === 'string' ? payload.error : null;
+              setPreview('signed-out');
+              if (state.errorDetail) showToast(state.errorDetail);
+            }
+          });
+        }
+
+        try {
+          const boot = await orca.plugin.request('colab.bootstrap');
+          applySavedSettings(boot?.settings);
+          if (boot?.pendingAuthUrl) {
+            state.authPending = true;
+            state.pendingAuthUrl = boot.pendingAuthUrl;
+          }
+          if (boot?.signedIn && boot?.profile?.email) {
+            state.userEmail = boot.profile.email;
+            applyAuthScopes(boot.profile.scopes);
+            applyAccountInfo(boot.account);
+            state.preview = state.containers.length ? 'running' : 'idle';
+          } else {
+            state.driveAuthorized = false;
+            applyAccountInfo(null);
+            state.preview = 'signed-out';
+          }
+          if (boot?.authError) state.errorDetail = boot.authError;
+          if (boot?.lastConnectivity) {
+            state.connectivityOk = Boolean(boot.lastConnectivity.ok);
+            state.pingMs = typeof boot.lastConnectivity.pingMs === 'number' ? boot.lastConnectivity.pingMs : null;
+            if (!boot.lastConnectivity.ok) state.errorDetail = boot.lastConnectivity.error || t('err-desc');
+          }
+          renderAll();
+          if (!boot?.lastConnectivity) {
+            void runConnectivityRecheck({ silent: true });
+          }
+        } catch (err) {
+          state.errorDetail = err instanceof Error ? err.message : String(err);
+          renderStatusAndCards();
+        }
+      }
+
       renderAll();
+      void initWorkerBridge();
       setInterval(updateSessionStats, 1000);
     })();
   </script>

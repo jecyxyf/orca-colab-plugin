@@ -16,8 +16,9 @@
   "engines": {
     "orca": ">=1.4.274"
   },
-  "execution": "sandboxed-ui",
+  "execution": "trusted-worker",
   "pluginApi": 1,
+  "main": "src/worker.ts",
   "contributes": {
     "panels": [
       {
@@ -33,5 +34,15 @@
       }
     ]
   },
-  "capabilities": []
+  "capabilities": [
+    {
+      "kind": "secrets:own"
+    },
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "settings:own"
+    }
+  ]
 }
