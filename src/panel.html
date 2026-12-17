@@ -640,25 +640,6 @@
       text-overflow: ellipsis;
     }
 
-    .info-note {
-      display: flex;
-      align-items: flex-start;
-      gap: 6px;
-      padding: 7px 9px;
-      border-radius: 8px;
-      background: var(--info-soft);
-      color: var(--info);
-      font-size: 12px;
-      line-height: 1.4;
-    }
-
-    .info-note svg {
-      width: 14px;
-      height: 14px;
-      flex: none;
-      margin-top: 1px;
-    }
-
     /* Switch rows */
     .option-list {
       display: flex;
@@ -799,6 +780,41 @@
     .container-actions .btn {
       min-width: 0;
       padding-inline: 4px;
+    }
+
+    .container-session-stats {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px;
+    }
+
+    .session-stat {
+      padding: 5px 8px;
+      border-radius: 7px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .session-stat-label {
+      font-size: 12px;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    .session-stat-val {
+      font-size: 12.5px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .session-stat-val.cu {
+      color: var(--colab-ink);
     }
 
     .container-metrics {
@@ -1005,6 +1021,7 @@
     /* Responsive tweaks for ultra-narrow sidebars (< 330px) */
     @media (max-width: 330px) {
       .hw-grid { grid-template-columns: 1fr; }
+      .container-session-stats { grid-template-columns: 1fr; }
       .form-grid-2 { grid-template-columns: 1fr; }
     }
   </style>
@@ -1108,12 +1125,6 @@
               <span class="badge" id="selected-hw-badge">T4 GPU</span>
             </div>
             <div class="hw-grid" id="hw-grid"></div>
-            <div class="info-note" id="hw-eligibility-note">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>
-              </svg>
-              <span data-i18n="hw-eligibility-note">部分高阶机型需 Pro / Pro+ 权限或受区域配额限制；高内存开关仅支持 CPU、T4 与 A100。</span>
-            </div>
             <div class="option-list">
               <div class="switch-row" id="row-highram">
                 <div class="switch-text">
@@ -1250,9 +1261,10 @@
           'stat-disk-usage': '硬盘',
           'stat-gpu': 'GPU',
           'stat-hbm': 'HBM',
+          'stat-runtime': '运行时长',
+          'stat-session-cu': '单次消耗',
           'containers-empty': '暂无已开启容器，可从上方开启',
           'rt-select-title': '选择云端硬件',
-          'hw-eligibility-note': '部分高阶机型需 Pro / Pro+ 权限或受区域配额限制；高内存开关仅支持 CPU、T4 与 A100。',
           'opt-highram': '高内存模式 (High-RAM)',
           'opt-highram-desc': '为大模型微调或数据预处理分配更大内存',
           'opt-highram-free': '免费订阅不支持高内存，需 Colab Pro / Pro+ 与算力余额',
@@ -1289,9 +1301,10 @@
           'stat-disk-usage': 'Disk',
           'stat-gpu': 'GPU',
           'stat-hbm': 'HBM',
+          'stat-runtime': 'Duration',
+          'stat-session-cu': 'Session CU',
           'containers-empty': 'No running containers yet',
           'rt-select-title': 'Select Hardware',
-          'hw-eligibility-note': 'Accelerator availability depends on plan tier, CU balance, and regional capacity. High-RAM toggle applies to CPU, T4, and A100 only.',
           'opt-highram': 'High-RAM Runtime',
           'opt-highram-desc': 'Allocate extra system memory for larger datasets and models',
           'opt-highram-free': 'High-RAM requires Colab Pro or Pro+ with compute units',
@@ -1329,8 +1342,8 @@
           name: 'CPU',
           minTier: 'free',
           supportsHighRam: true,
-          rateStd: '~0.07 CU/h',
-          rateHi: '~0.14 CU/h',
+          rateStdNum: 0.07,
+          rateHiNum: 0.14,
           specStdZh: '2 核 · 12.7G 内存',
           specStdEn: '2 vCPU · 12.7G RAM',
           specHiZh: '8 核 · 51G 内存',
@@ -1349,8 +1362,8 @@
           name: 'T4 GPU',
           minTier: 'free',
           supportsHighRam: true,
-          rateStd: '~1.19 CU/h',
-          rateHi: '~1.27 CU/h',
+          rateStdNum: 1.19,
+          rateHiNum: 1.27,
           specStdZh: '16G 显存 · 12.7G 内存',
           specStdEn: '16G VRAM · 12.7G RAM',
           specHiZh: '16G 显存 · 51G 内存',
@@ -1371,8 +1384,8 @@
           name: 'L4 GPU',
           minTier: 'pro',
           supportsHighRam: false,
-          rateStd: '~1.54 CU/h',
-          rateHi: '~1.54 CU/h',
+          rateStdNum: 1.54,
+          rateHiNum: 1.54,
           specStdZh: '24G 显存 · 53G 内存',
           specStdEn: '24G VRAM · 53G RAM',
           vcpuStd: 12,
@@ -1391,8 +1404,8 @@
           name: 'A100 GPU',
           minTier: 'pro',
           supportsHighRam: true,
-          rateStd: '~5.37 CU/h',
-          rateHi: '~6.77 CU/h',
+          rateStdNum: 5.37,
+          rateHiNum: 6.77,
           specStdZh: '40G 显存 · 83.5G 内存',
           specStdEn: '40G VRAM · 83.5G RAM',
           specHiZh: '80G 显存 · 167G 内存',
@@ -1413,8 +1426,8 @@
           name: 'G4 GPU',
           minTier: 'pro_plus',
           supportsHighRam: false,
-          rateStd: '~8.90 CU/h',
-          rateHi: '~8.90 CU/h',
+          rateStdNum: 8.90,
+          rateHiNum: 8.90,
           specStdZh: '96G 显存 · ~176G 内存',
           specStdEn: '96G VRAM · ~176G RAM',
           vcpuStd: null,
@@ -1433,8 +1446,8 @@
           name: 'H100 GPU',
           minTier: 'pro_plus',
           supportsHighRam: false,
-          rateStd: '~18.05 CU/h',
-          rateHi: '~18.05 CU/h',
+          rateStdNum: 18.05,
+          rateHiNum: 18.05,
           specStdZh: '80G HBM3 · 83.5G 内存',
           specStdEn: '80G HBM3 · 83.5G RAM',
           vcpuStd: 12,
@@ -1453,8 +1466,8 @@
           name: 'v5e-1 TPU',
           minTier: 'free',
           supportsHighRam: false,
-          rateStd: '~2.92 CU/h',
-          rateHi: '~2.92 CU/h',
+          rateStdNum: 2.92,
+          rateHiNum: 2.92,
           specStdZh: '16G HBM · 单芯片 TPU',
           specStdEn: '16G HBM · 1-chip TPU',
           vcpuStd: null,
@@ -1473,8 +1486,8 @@
           name: 'v6e-1 TPU',
           minTier: 'pro',
           supportsHighRam: false,
-          rateStd: '~4.08 CU/h',
-          rateHi: '~4.08 CU/h',
+          rateStdNum: 4.08,
+          rateHiNum: 4.08,
           specStdZh: '32G HBM · Trillium',
           specStdEn: '32G HBM · Trillium',
           vcpuStd: null,
@@ -1505,7 +1518,9 @@
             hwId: 'T4',
             hwName: 'T4 GPU',
             highRam: true,
-            rate: '~1.27 CU/h',
+            rateHourly: 1.27,
+            freeTier: false,
+            startedAt: Date.now() - ((42 * 60 + 15) * 1000),
             memKind: 'gpu',
             cpu: 32,
             mem: 46,
@@ -1515,6 +1530,23 @@
         ],
         authMode: 'builtin'
       };
+
+      const formatRate = num => `~${Number(num).toFixed(2)} CU/h`;
+
+      function formatDuration(ms) {
+        const totalSec = Math.max(0, Math.floor(ms / 1000));
+        const h = String(Math.floor(totalSec / 3600)).padStart(2, '0');
+        const m = String(Math.floor((totalSec % 3600) / 60)).padStart(2, '0');
+        const s = String(totalSec % 60).padStart(2, '0');
+        return `${h}:${m}:${s}`;
+      }
+
+      function formatSessionCost(c, nowMs) {
+        if (c.freeTier) return '0.00 CU';
+        const elapsedHours = Math.max(0, (nowMs - (c.startedAt ?? nowMs)) / 3600000);
+        const spent = (Number(c.rateHourly) || 0) * elapsedHours;
+        return `~${spent.toFixed(2)} CU`;
+      }
 
       const t = key => (I18N[state.lang] && I18N[state.lang][key]) || I18N.zh[key] || key;
 
@@ -1593,7 +1625,7 @@
         for (const item of HARDWARE) {
           const eligible = isHardwareEligible(item);
           const useHi = state.accountTier !== 'free' && item.supportsHighRam && state.highRam;
-          const rate = useHi ? item.rateHi : item.rateStd;
+          const rate = formatRate(useHi ? item.rateHiNum : item.rateStdNum);
           const spec = useHi
             ? (state.lang === 'zh' ? item.specHiZh : item.specHiEn)
             : (state.lang === 'zh' ? item.specStdZh : item.specStdEn);
@@ -1701,13 +1733,20 @@
           return;
         }
 
+        const nowMs = Date.now();
         for (const c of state.containers) {
           const card = document.createElement('div');
           card.className = 'container-card';
+          card.dataset.containerId = c.id;
 
           const hwObj = HARDWARE.find(h => h.id === c.hwId);
-          const rate = c.rate || (c.highRam ? hwObj?.rateHi : hwObj?.rateStd) || '';
+          const rateNum = c.rateHourly ?? (c.highRam ? hwObj?.rateHiNum : hwObj?.rateStdNum);
+          const rateText = c.freeTier
+            ? (state.lang === 'zh' ? '免费配额' : 'Free tier')
+            : (rateNum != null ? formatRate(rateNum) : '');
           const memKind = c.memKind ?? hwObj?.memKind;
+          const durationText = formatDuration(nowMs - (c.startedAt ?? nowMs));
+          const sessionCostText = formatSessionCost(c, nowMs);
           const metrics = CONTAINER_METRICS.filter(m => m.key !== 'accel' || (memKind != null && c.accel != null));
           const metricsHtml = metrics.map(m => {
             const pct = Math.max(0, Math.min(100, Number(c[m.key]) || 0));
@@ -1732,7 +1771,17 @@
                 <span class="container-name"></span>
                 <span class="badge ok">${c.hwName}</span>
               </div>
-              ${rate ? `<span class="hw-rate">${rate}</span>` : ''}
+              ${rateText ? `<span class="hw-rate">${rateText}</span>` : ''}
+            </div>
+            <div class="container-session-stats">
+              <div class="session-stat">
+                <span class="session-stat-label">${t('stat-runtime')}</span>
+                <span class="session-stat-val" data-role="runtime">${durationText}</span>
+              </div>
+              <div class="session-stat">
+                <span class="session-stat-label">${t('stat-session-cu')}</span>
+                <span class="session-stat-val cu" data-role="cost">${sessionCostText}</span>
+              </div>
             </div>
             <div class="container-metrics">${metricsHtml}</div>
             <div class="container-actions" role="group">
@@ -1760,6 +1809,19 @@
             report(`界面预览：已释放 ${c.id}`, `UI preview: released ${c.id}`);
           });
           activeList.appendChild(card);
+        }
+      }
+
+      function updateSessionStats() {
+        if (state.preview === 'signed-out' || !state.containers.length) return;
+        const nowMs = Date.now();
+        for (const c of state.containers) {
+          const card = document.querySelector(`[data-container-id="${CSS.escape(c.id)}"]`);
+          if (!card) continue;
+          const rtEl = card.querySelector('[data-role="runtime"]');
+          const costEl = card.querySelector('[data-role="cost"]');
+          if (rtEl) rtEl.textContent = formatDuration(nowMs - (c.startedAt ?? nowMs));
+          if (costEl) costEl.textContent = formatSessionCost(c, nowMs);
         }
       }
 
@@ -1842,6 +1904,8 @@
         const hwObj = HARDWARE.find(h => h.id === state.hw) || HARDWARE[0];
         if (!isHardwareEligible(hwObj)) return;
         const hi = effectiveHighRam(hwObj);
+        const isFree = state.accountTier === 'free';
+        const rateHourly = isFree ? 0 : (hi ? hwObj.rateHiNum : hwObj.rateStdNum);
         const seq = String(state.nextContainerSeq++).padStart(2, '0');
         const newId = `colab-${hwObj.id.toLowerCase()}-${seq}`;
         state.containers.unshift({
@@ -1849,7 +1913,9 @@
           hwId: hwObj.id,
           hwName: hwObj.name,
           highRam: hi,
-          rate: hi ? hwObj.rateHi : hwObj.rateStd,
+          rateHourly,
+          freeTier: isFree,
+          startedAt: Date.now(),
           memKind: hwObj.memKind,
           cpu: hwObj.id === 'NONE' ? 38 : 26,
           mem: hwObj.id === 'NONE' ? 42 : 39,
@@ -1891,6 +1957,7 @@
       $('toast-close').addEventListener('click', () => { $('toast').hidden = true; });
 
       renderAll();
+      setInterval(updateSessionStats, 1000);
     })();
   </script>
 </body>
