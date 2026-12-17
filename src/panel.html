@@ -1,0 +1,2337 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>orca-colab-plugin</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: var(--orca-background, #f4f5f7);
+      --fg: var(--orca-foreground, #18181b);
+      --card: var(--orca-card, #ffffff);
+      --card-fg: var(--orca-card-foreground, var(--fg));
+      --popover: var(--orca-popover, #ffffff);
+      --secondary: var(--orca-secondary, #eceef2);
+      --secondary-fg: var(--orca-secondary-foreground, var(--fg));
+      --muted-bg: var(--orca-muted, #eceef2);
+      --muted: var(--orca-muted-foreground, #646a78);
+      --border: var(--orca-border, #dfe3ea);
+      --input-border: var(--orca-input, var(--border));
+      --primary: var(--orca-primary, #18181b);
+      --primary-fg: var(--orca-primary-foreground, #ffffff);
+      --accent: var(--orca-accent, #e7eaf0);
+      --accent-fg: var(--orca-accent-foreground, var(--fg));
+      --danger: var(--orca-destructive, #dc2626);
+      --danger-fg: var(--orca-destructive-foreground, #ffffff);
+      --ring: var(--orca-ring, #d97706);
+      --radius: var(--orca-radius, 10px);
+      --font-sans: var(--orca-font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif);
+      --font-mono: var(--orca-font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+
+      /* Colab brand & semantic colors calibrated for light mode contrast */
+      --colab-amber: #f9ab00;
+      --colab-orange: #e37400;
+      --colab-ink: #b45309;
+      --colab-soft: rgb(249 171 0 / 15%);
+      --colab-border: rgb(217 119 6 / 38%);
+      --ok: #15803d;
+      --ok-soft: rgb(22 163 74 / 13%);
+      --warn: #b45309;
+      --warn-soft: rgb(217 119 6 / 14%);
+      --danger-soft: rgb(220 38 38 / 12%);
+      --info: #0369a1;
+      --info-soft: rgb(2 132 199 / 12%);
+      --term-bg: #16181d;
+      --term-fg: #e5e7eb;
+      --term-muted: #9ca3af;
+      --shadow: 0 2px 10px rgb(15 23 42 / 5%);
+    }
+
+    html.dark {
+      color-scheme: dark;
+      --bg: var(--orca-background, #14161a);
+      --fg: var(--orca-foreground, #f1f3f5);
+      --card: var(--orca-card, #1c1f26);
+      --card-fg: var(--orca-card-foreground, var(--fg));
+      --popover: var(--orca-popover, #222630);
+      --secondary: var(--orca-secondary, #252932);
+      --secondary-fg: var(--orca-secondary-foreground, var(--fg));
+      --muted-bg: var(--orca-muted, #252932);
+      --muted: var(--orca-muted-foreground, #98a1b2);
+      --border: var(--orca-border, #2e3340);
+      --input-border: var(--orca-input, #383e4d);
+      --primary: var(--orca-primary, #f1f3f5);
+      --primary-fg: var(--orca-primary-foreground, #14161a);
+      --accent: var(--orca-accent, #2c313d);
+      --accent-fg: var(--orca-accent-foreground, var(--fg));
+      --danger: var(--orca-destructive, #f87171);
+      --danger-fg: var(--orca-destructive-foreground, #1f0a0a);
+      --ring: var(--orca-ring, #f9ab00);
+
+      --colab-ink: #fbbf24;
+      --colab-soft: rgb(249 171 0 / 16%);
+      --colab-border: rgb(249 171 0 / 42%);
+      --ok: #4ade80;
+      --ok-soft: rgb(74 222 128 / 14%);
+      --warn: #fbbf24;
+      --warn-soft: rgb(251 191 36 / 15%);
+      --danger-soft: rgb(248 113 113 / 16%);
+      --info: #38bdf8;
+      --info-soft: rgb(56 189 248 / 15%);
+      --term-bg: #0f1116;
+      --term-fg: #e5e7eb;
+      --term-muted: #8b94a5;
+      --shadow: 0 4px 14px rgb(0 0 0 / 24%);
+    }
+
+    * {
+      box-sizing: border-box;
+      scrollbar-width: thin;
+      scrollbar-color: color-mix(in srgb, var(--fg) 18%, transparent) transparent;
+    }
+
+    [hidden] { display: none !important; }
+
+    html, body {
+      margin: 0;
+      min-width: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: var(--font-sans);
+      font-size: 12.5px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    button, input, select {
+      font: inherit;
+      color: inherit;
+    }
+
+    button {
+      cursor: pointer;
+      border: 0;
+      background: transparent;
+    }
+
+    button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focus-visible {
+      outline: 2px solid var(--ring);
+      outline-offset: 2px;
+    }
+
+    .app {
+      display: flex;
+      flex-direction: column;
+      height: 100dvh;
+      min-width: 0;
+    }
+
+    /* Header */
+    .topbar {
+      flex: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 10px 12px 8px;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .brand-logo {
+      width: 24px;
+      height: 24px;
+      flex: none;
+    }
+
+    .brand-text {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    .brand-title-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .brand-title {
+      margin: 0;
+      font-size: 13px;
+      font-weight: 700;
+      line-height: 1.25;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .version-chip {
+      flex: none;
+      padding: 1px 5px;
+      border-radius: 999px;
+      background: var(--secondary);
+      color: var(--muted);
+      font-size: 10px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex: none;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      background: var(--secondary);
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    .status-pill[data-tone="ok"] { background: var(--ok-soft); color: var(--ok); }
+    .status-pill[data-tone="warn"] { background: var(--colab-soft); color: var(--colab-ink); }
+    .status-pill[data-tone="danger"] { background: var(--danger-soft); color: var(--danger); }
+
+    .status-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: currentColor;
+      flex: none;
+    }
+
+    .status-pill[data-tone="ok"] .status-dot {
+      animation: pulse-dot 2s ease-in-out infinite;
+    }
+
+    @keyframes pulse-dot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: .45; transform: scale(.85); }
+    }
+
+    .icon-btn {
+      display: inline-grid;
+      place-items: center;
+      min-width: 28px;
+      height: 28px;
+      padding: 0 6px;
+      border-radius: 7px;
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 650;
+      transition: background-color .15s ease, color .15s ease;
+    }
+
+    .icon-btn:hover {
+      background: var(--accent);
+      color: var(--fg);
+    }
+
+    .icon-btn svg {
+      width: 15px;
+      height: 15px;
+    }
+
+    /* Tabs */
+    .tabs {
+      flex: none;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      padding: 0 12px;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg);
+    }
+
+    .tab-btn {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      min-width: 0;
+      padding: 8px 4px;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 600;
+      border-bottom: 2px solid transparent;
+      transition: color .15s ease, border-color .15s ease;
+    }
+
+    .tab-btn:hover {
+      color: var(--fg);
+    }
+
+    .tab-btn[aria-selected="true"] {
+      color: var(--colab-ink);
+      border-bottom-color: var(--colab-amber);
+    }
+
+    .tab-btn svg {
+      width: 13px;
+      height: 13px;
+      flex: none;
+    }
+
+    .tab-label {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    /* Scrollable content */
+    .content {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .view {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    /* Cards */
+    .card {
+      min-width: 0;
+      padding: 12px;
+      border: 1px solid var(--border);
+      border-radius: calc(var(--radius) + 2px);
+      background: var(--card);
+      color: var(--card-fg);
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .card-highlight {
+      border-color: var(--colab-border);
+      background: linear-gradient(180deg, var(--colab-soft), transparent 58%), var(--card);
+    }
+
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .card-title-group {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+
+    .card-title {
+      margin: 0;
+      font-size: 12.5px;
+      font-weight: 700;
+      line-height: 1.3;
+      overflow-wrap: anywhere;
+    }
+
+    .card-sub {
+      margin: 0;
+      font-size: 11.5px;
+      color: var(--muted);
+      overflow-wrap: anywhere;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 650;
+      white-space: nowrap;
+      background: var(--secondary);
+      color: var(--muted);
+    }
+
+    .badge.amber { background: var(--colab-soft); color: var(--colab-ink); }
+    .badge.ok { background: var(--ok-soft); color: var(--ok); }
+    .badge.warn { background: var(--warn-soft); color: var(--warn); }
+    .badge.danger { background: var(--danger-soft); color: var(--danger); }
+    .badge.info { background: var(--info-soft); color: var(--info); }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      min-height: 32px;
+      padding: 6px 11px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 650;
+      border: 1px solid transparent;
+      transition: filter .14s ease, background-color .14s ease, border-color .14s ease, transform .08s ease;
+      white-space: nowrap;
+    }
+
+    .btn:active:not(:disabled) { transform: translateY(1px); }
+    .btn:disabled { opacity: .5; cursor: not-allowed; }
+    .btn svg { width: 14px; height: 14px; flex: none; }
+
+    .btn-colab {
+      background: linear-gradient(135deg, var(--colab-amber), var(--colab-orange));
+      color: #1c1406;
+      box-shadow: 0 2px 8px rgb(227 116 0 / 24%);
+    }
+
+    .btn-colab:hover:not(:disabled) { filter: brightness(1.06); }
+
+    .btn-primary {
+      background: var(--primary);
+      color: var(--primary-fg);
+    }
+
+    .btn-primary:hover:not(:disabled) { filter: brightness(1.08); }
+
+    .btn-secondary {
+      background: var(--secondary);
+      color: var(--secondary-fg);
+      border-color: var(--border);
+    }
+
+    .btn-secondary:hover:not(:disabled) { background: var(--accent); }
+
+    .btn-danger {
+      background: var(--danger-soft);
+      color: var(--danger);
+      border-color: color-mix(in srgb, var(--danger) 30%, transparent);
+    }
+
+    .btn-danger:hover:not(:disabled) { filter: brightness(1.05); }
+
+    .btn-sm {
+      min-height: 26px;
+      padding: 4px 8px;
+      font-size: 11px;
+      border-radius: 6px;
+    }
+
+    .btn-full { width: 100%; }
+
+    .btn-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .btn-row > .btn {
+      flex: 1 1 auto;
+    }
+
+    /* Alert Banner */
+    .alert {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      padding: 10px 11px;
+      border-radius: var(--radius);
+      border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
+      background: var(--danger-soft);
+      color: var(--fg);
+      font-size: 11.5px;
+    }
+
+    .alert-icon {
+      color: var(--danger);
+      flex: none;
+      margin-top: 1px;
+    }
+
+    .alert-body {
+      flex: 1 1 auto;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .alert-title {
+      font-weight: 700;
+      color: var(--danger);
+    }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      left: 12px;
+      right: 12px;
+      bottom: 42px;
+      z-index: 40;
+      padding: 8px 11px;
+      border-radius: 8px;
+      background: var(--popover);
+      color: var(--fg);
+      border: 1px solid var(--colab-border);
+      box-shadow: 0 8px 24px rgb(0 0 0 / 26%);
+      font-size: 11.5px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    /* Onboarding */
+    .hero {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .hero-head {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .hero-icon {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      background: var(--colab-soft);
+      border: 1px solid var(--colab-border);
+      display: grid;
+      place-items: center;
+      flex: none;
+    }
+
+    .hero-icon svg {
+      width: 22px;
+      height: 22px;
+    }
+
+    .chip-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+
+    .chip {
+      padding: 2px 7px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--secondary);
+      color: var(--muted);
+      font-size: 10.5px;
+      font-weight: 600;
+    }
+
+    /* Account summary */
+    .account-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .account-user {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .avatar {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, var(--colab-amber), var(--colab-orange));
+      color: #1c1406;
+      font-size: 12px;
+      font-weight: 800;
+      display: grid;
+      place-items: center;
+      flex: none;
+    }
+
+    .account-meta {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    .account-email {
+      font-size: 12px;
+      font-weight: 650;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .account-sub {
+      font-size: 10.5px;
+      color: var(--muted);
+    }
+
+    .meter-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .meter-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11px;
+    }
+
+    .meter-label { color: var(--muted); }
+    .meter-val { font-weight: 650; font-variant-numeric: tabular-nums; }
+
+    .meter-track {
+      height: 6px;
+      border-radius: 999px;
+      background: var(--secondary);
+      overflow: hidden;
+    }
+
+    .meter-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, var(--colab-amber), var(--colab-orange));
+      transition: width .25s ease;
+    }
+
+    .meter-fill.ok { background: var(--ok); }
+    .meter-fill.info { background: var(--info); }
+
+    /* Hardware Grid */
+    .hw-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px;
+    }
+
+    .hw-card {
+      text-align: left;
+      padding: 8px 9px;
+      border-radius: 8px;
+      border: 1.5px solid var(--border);
+      background: var(--secondary);
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      min-width: 0;
+      transition: border-color .14s ease, background-color .14s ease;
+    }
+
+    .hw-card:hover {
+      border-color: var(--colab-border);
+      background: var(--accent);
+    }
+
+    .hw-card[aria-pressed="true"] {
+      border-color: var(--colab-amber);
+      background: var(--colab-soft);
+    }
+
+    .hw-card:last-child:nth-child(odd) {
+      grid-column: 1 / -1;
+    }
+
+    .hw-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+    }
+
+    .hw-name {
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    .hw-rate {
+      font-size: 10px;
+      font-weight: 650;
+      color: var(--colab-ink);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .hw-spec {
+      font-size: 10.5px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* Switch rows */
+    .option-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .switch-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 7px 9px;
+      border-radius: 8px;
+      background: var(--secondary);
+    }
+
+    .switch-text {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    .switch-title {
+      font-size: 11.5px;
+      font-weight: 600;
+    }
+
+    .switch-desc {
+      font-size: 10.5px;
+      color: var(--muted);
+    }
+
+    .switch {
+      position: relative;
+      flex: none;
+      width: 34px;
+      height: 19px;
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--muted) 42%, transparent);
+      transition: background-color .16s ease;
+    }
+
+    .switch::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 15px;
+      height: 15px;
+      border-radius: 50%;
+      background: #ffffff;
+      box-shadow: 0 1px 3px rgb(0 0 0 / 28%);
+      transition: transform .16s ease;
+    }
+
+    .switch[aria-checked="true"] {
+      background: var(--colab-orange);
+    }
+
+    .switch[aria-checked="true"]::after {
+      transform: translateX(15px);
+    }
+
+    /* Running stats */
+    .stat-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 6px;
+    }
+
+    .stat-box {
+      padding: 7px 8px;
+      border-radius: 8px;
+      background: var(--secondary);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 0;
+    }
+
+    .stat-label {
+      font-size: 10px;
+      color: var(--muted);
+    }
+
+    .stat-value {
+      font-size: 11.5px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* Quick Run & Inputs */
+    .path-pill {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 8px;
+      border-radius: 7px;
+      background: var(--secondary);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--muted);
+      min-width: 0;
+    }
+
+    .path-pill span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .input-row {
+      display: flex;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .input {
+      flex: 1 1 auto;
+      min-width: 0;
+      height: 32px;
+      padding: 0 9px;
+      border-radius: 8px;
+      border: 1px solid var(--input-border);
+      background: var(--bg);
+      color: var(--fg);
+      font-size: 12px;
+    }
+
+    .input.mono {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+    }
+
+    /* Tasks / Lists */
+    .item-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .list-row {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px 9px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--secondary);
+      min-width: 0;
+    }
+
+    .list-row-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .list-row-title {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      font-weight: 600;
+      font-size: 11.5px;
+    }
+
+    .list-row-title code {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .list-row-meta {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex: none;
+      font-size: 10.5px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .task-output {
+      padding: 6px 8px;
+      border-radius: 6px;
+      background: var(--term-bg);
+      color: var(--term-fg);
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      line-height: 1.4;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
+    /* Files & Ports */
+    .sync-route {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+      align-items: center;
+      gap: 6px;
+    }
+
+    .sync-node {
+      padding: 6px 8px;
+      border-radius: 7px;
+      background: var(--secondary);
+      border: 1px solid var(--border);
+      min-width: 0;
+    }
+
+    .sync-node-label {
+      font-size: 10px;
+      color: var(--muted);
+    }
+
+    .sync-node-path {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .breadcrumbs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+
+    .crumb {
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: var(--secondary);
+      color: var(--muted);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      border: 1px solid var(--border);
+    }
+
+    .crumb[aria-pressed="true"] {
+      background: var(--colab-soft);
+      color: var(--colab-ink);
+      border-color: var(--colab-border);
+      font-weight: 650;
+    }
+
+    .file-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 9px;
+      border-radius: 8px;
+      background: var(--secondary);
+      min-width: 0;
+    }
+
+    .file-main {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+
+    .file-name {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .file-meta {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex: none;
+      font-size: 10.5px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .port-inputs {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 6px;
+    }
+
+    /* Doctor & Logs */
+    .doctor-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 9px;
+      border-radius: 8px;
+      background: var(--secondary);
+      min-width: 0;
+    }
+
+    .doctor-left {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    .doctor-name {
+      font-size: 11.5px;
+      font-weight: 650;
+    }
+
+    .doctor-detail {
+      font-size: 10.5px;
+      color: var(--muted);
+      overflow-wrap: anywhere;
+    }
+
+    .filter-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+
+    .filter-pill {
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: var(--secondary);
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 600;
+    }
+
+    .filter-pill[aria-pressed="true"] {
+      background: var(--colab-soft);
+      color: var(--colab-ink);
+    }
+
+    .log-box {
+      padding: 9px 10px;
+      border-radius: 8px;
+      background: var(--term-bg);
+      color: var(--term-fg);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      line-height: 1.5;
+      max-height: 250px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .log-line {
+      display: flex;
+      gap: 6px;
+      overflow-wrap: anywhere;
+    }
+
+    .log-time { color: var(--term-muted); flex: none; }
+    .log-tag { flex: none; font-weight: 700; }
+    .log-tag.rt { color: #fbbf24; }
+    .log-tag.sync { color: #38bdf8; }
+    .log-tag.net { color: #4ade80; }
+    .log-tag.err { color: #f87171; }
+
+    /* Settings Sheet */
+    .sheet-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 30;
+      background: rgb(0 0 0 / 48%);
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      padding: 12px;
+      backdrop-filter: blur(2px);
+    }
+
+    .sheet {
+      width: 100%;
+      max-height: calc(100dvh - 24px);
+      overflow-y: auto;
+      padding: 12px;
+      border-radius: 14px;
+      border: 1px solid var(--border);
+      background: var(--popover);
+      color: var(--fg);
+      box-shadow: 0 16px 40px rgb(0 0 0 / 35%);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .sheet-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .sheet-title {
+      margin: 0;
+      font-size: 13.5px;
+      font-weight: 700;
+    }
+
+    .form-group {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 10px;
+      border-radius: 10px;
+      background: var(--secondary);
+      border: 1px solid var(--border);
+    }
+
+    .form-label {
+      font-size: 11.5px;
+      font-weight: 700;
+    }
+
+    .seg-group {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 4px;
+      padding: 3px;
+      border-radius: 8px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+    }
+
+    .seg-group.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .seg-group.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+
+    .seg-btn {
+      padding: 5px 4px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--muted);
+      text-align: center;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .seg-btn[aria-pressed="true"] {
+      background: var(--colab-soft);
+      color: var(--colab-ink);
+    }
+
+    .form-grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 0;
+    }
+
+    .field span {
+      font-size: 10.5px;
+      color: var(--muted);
+    }
+
+    .check-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+
+    .check-chip {
+      padding: 4px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 650;
+    }
+
+    .check-chip[aria-pressed="true"] {
+      border-color: var(--colab-border);
+      background: var(--colab-soft);
+      color: var(--colab-ink);
+    }
+
+    /* Preview Footer Bar (0.0.1 UI-only preview helper) */
+    .preview-bar {
+      flex: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 6px 10px;
+      border-top: 1px solid var(--border);
+      background: var(--card);
+      font-size: 10.5px;
+    }
+
+    .preview-label {
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .preview-pills {
+      display: flex;
+      align-items: center;
+      gap: 3px;
+      flex: none;
+    }
+
+    .preview-pill {
+      padding: 2px 6px;
+      border-radius: 999px;
+      background: var(--secondary);
+      color: var(--muted);
+      font-size: 10px;
+      font-weight: 650;
+    }
+
+    .preview-pill[aria-pressed="true"] {
+      background: var(--colab-soft);
+      color: var(--colab-ink);
+    }
+
+    /* Responsive tweaks for ultra-narrow sidebars (< 330px) */
+    @media (max-width: 330px) {
+      .hw-grid { grid-template-columns: 1fr; }
+      .stat-grid { grid-template-columns: 1fr; }
+      .form-grid-2 { grid-template-columns: 1fr; }
+      .port-inputs { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+      .preview-bar { flex-wrap: wrap; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <svg class="brand-logo" viewBox="0 0 24 24" role="img" aria-label="Google Colab">
+          <path fill="#F9AB00" d="M16.9414 4.9757a7.033 7.033 0 0 0-4.9308 2.0646 7.033 7.033 0 0 0-.1232 9.8068l2.395-2.395a3.6455 3.6455 0 0 1 5.1497-5.1478l2.397-2.3989a7.033 7.033 0 0 0-4.8877-1.9297z"/>
+          <path fill="#F9AB00" d="M7.07 4.9855a7.033 7.033 0 0 0-4.8878 1.9316l2.3911 2.3911a3.6434 3.6434 0 0 1 5.0227.1271l1.7341-2.9737-.0997-.0802A7.033 7.033 0 0 0 7.07 4.9855z"/>
+          <path fill="#E37400" d="M22.0793 7.1576l-2.3892 2.3911a3.6455 3.6455 0 0 1-5.1497 5.1497l-2.4067 2.4068a7.0362 7.0362 0 0 0 9.9456-9.9476z"/>
+          <path fill="#E37400" d="M1.932 7.1674a7.033 7.033 0 0 0-.002 9.6816l2.397-2.397a3.6434 3.6434 0 0 1-.004-4.8916z"/>
+          <path fill="#F9AB00" d="M9.596 14.5909c-1.38 1.3816-3.5863 1.411-5.0168.1134l-2.397 2.395c2.4693 2.3328 6.263 2.5753 9.0072.5455l.1368-.1115z"/>
+        </svg>
+        <div class="brand-text">
+          <div class="brand-title-row">
+            <h1 class="brand-title">orca-colab-plugin</h1>
+            <span class="version-chip">v0.0.1</span>
+          </div>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <span class="status-pill" id="top-status" data-tone="neutral">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="top-status-text">未登录</span>
+        </span>
+        <button class="icon-btn" id="btn-lang" type="button" title="Switch language">EN</button>
+        <button class="icon-btn" id="btn-settings" type="button" aria-haspopup="dialog" aria-controls="settings-dialog">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <nav class="tabs" role="tablist" aria-label="Colab views">
+      <button class="tab-btn" type="button" role="tab" id="tab-workspace" aria-selected="true" aria-controls="view-workspace" data-tab="workspace">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="4" y="4" width="16" height="16" rx="2"/><path d="M9 9h6v6H9z"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/>
+        </svg>
+        <span class="tab-label" data-i18n="tab-workspace">工作台</span>
+      </button>
+      <button class="tab-btn" type="button" role="tab" id="tab-files" aria-selected="false" aria-controls="view-files" data-tab="files">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>
+        </svg>
+        <span class="tab-label" data-i18n="tab-files">文件与端口</span>
+      </button>
+      <button class="tab-btn" type="button" role="tab" id="tab-logs" aria-selected="false" aria-controls="view-logs" data-tab="logs">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="m4 17 6-6-6-6M12 19h8"/>
+        </svg>
+        <span class="tab-label" data-i18n="tab-logs">日志与体检</span>
+      </button>
+    </nav>
+
+    <main class="content">
+      <!-- Error Banner (shown in error preview state) -->
+      <div class="alert" id="error-banner" role="alert" hidden>
+        <svg class="alert-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/>
+        </svg>
+        <div class="alert-body">
+          <div class="alert-title" data-i18n="err-title">无法连接 Colab 服务（示例错误）</div>
+          <div data-i18n="err-desc">请求 colaboratory.googleapis.com 超时，请检查本地代理设置或重新登录授权。</div>
+          <div class="btn-row">
+            <button class="btn btn-secondary btn-sm" type="button" data-action="open-settings" data-i18n="err-proxy">检查网络设置</button>
+            <button class="btn btn-secondary btn-sm" type="button" data-action="goto-logs" data-i18n="err-doctor">查看体检</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 1: WORKSPACE -->
+      <section class="view" id="view-workspace" role="tabpanel" aria-labelledby="tab-workspace">
+        <!-- Signed-out Card -->
+        <article class="card card-highlight hero" id="card-signed-out">
+          <div class="hero-head">
+            <div class="hero-icon">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path fill="#F9AB00" d="M16.9414 4.9757a7.033 7.033 0 0 0-4.9308 2.0646 7.033 7.033 0 0 0-.1232 9.8068l2.395-2.395a3.6455 3.6455 0 0 1 5.1497-5.1478l2.397-2.3989a7.033 7.033 0 0 0-4.8877-1.9297z"/>
+                <path fill="#F9AB00" d="M7.07 4.9855a7.033 7.033 0 0 0-4.8878 1.9316l2.3911 2.3911a3.6434 3.6434 0 0 1 5.0227.1271l1.7341-2.9737-.0997-.0802A7.033 7.033 0 0 0 7.07 4.9855z"/>
+                <path fill="#E37400" d="M22.0793 7.1576l-2.3892 2.3911a3.6455 3.6455 0 0 1-5.1497 5.1497l-2.4067 2.4068a7.0362 7.0362 0 0 0 9.9456-9.9476z"/>
+                <path fill="#E37400" d="M1.932 7.1674a7.033 7.033 0 0 0-.002 9.6816l2.397-2.397a3.6434 3.6434 0 0 1-.004-4.8916z"/>
+                <path fill="#F9AB00" d="M9.596 14.5909c-1.38 1.3816-3.5863 1.411-5.0168.1134l-2.397 2.395c2.4693 2.3328 6.263 2.5753 9.0072.5455l.1368-.1115z"/>
+              </svg>
+            </div>
+            <div>
+              <h2 class="card-title" data-i18n="onboard-title">连接 Google Colab 云端显卡</h2>
+              <p class="card-sub" data-i18n="onboard-sub">在 Orca 侧边栏直接开关 GPU/TPU、同步工作区与看日志。</p>
+            </div>
+          </div>
+          <div class="chip-list">
+            <span class="chip">T4 · 16 GB</span>
+            <span class="chip">L4 · 24 GB</span>
+            <span class="chip">A100 · 40/80 GB</span>
+            <span class="chip">TPU v2-8</span>
+            <span class="chip">Drive</span>
+          </div>
+          <button class="btn btn-colab btn-full" id="btn-signin" type="button" data-i18n="btn-signin">登录 Google 账号</button>
+          <div class="btn-row">
+            <button class="btn btn-secondary btn-sm" type="button" data-action="open-settings" data-i18n="btn-proxy-setup">代理与网络</button>
+            <button class="btn btn-secondary btn-sm" type="button" data-action="open-settings" data-i18n="btn-oauth-custom">自定义 OAuth 凭证</button>
+          </div>
+        </article>
+
+        <!-- Account Summary Card (signed in) -->
+        <article class="card" id="card-account" hidden>
+          <div class="account-row">
+            <div class="account-user">
+              <div class="avatar" aria-hidden="true">J</div>
+              <div class="account-meta">
+                <div class="account-email">jecy.demo@gmail.com</div>
+                <div class="account-sub" data-i18n="account-auth-mode">OAuth · 本地凭证已就绪</div>
+              </div>
+            </div>
+            <div class="btn-row" style="flex:none">
+              <span class="badge amber">Colab Pro</span>
+              <button class="btn btn-secondary btn-sm" id="btn-signout" type="button" data-i18n="btn-signout">退出</button>
+            </div>
+          </div>
+          <div class="meter-wrap">
+            <div class="meter-head">
+              <span class="meter-label" data-i18n="cu-balance">算力单元余额</span>
+              <span class="meter-val">84.5 / 100.0 CU · ~1.96 CU/h</span>
+            </div>
+            <div class="meter-track"><div class="meter-fill" style="width: 84.5%"></div></div>
+          </div>
+        </article>
+
+        <!-- Runtime Launcher Card (idle / error) -->
+        <article class="card" id="card-launcher" hidden>
+          <div class="card-head">
+            <div class="card-title-group">
+              <h2 class="card-title" data-i18n="rt-select-title">选择云端硬件</h2>
+            </div>
+            <span class="badge" id="selected-hw-badge">T4 GPU</span>
+          </div>
+          <div class="hw-grid" id="hw-grid"></div>
+          <div class="option-list">
+            <div class="switch-row">
+              <div class="switch-text">
+                <span class="switch-title" id="opt-highram-label" data-i18n="opt-highram">高内存模式 (High-RAM)</span>
+                <span class="switch-desc" data-i18n="opt-highram-desc">为大模型微调或数据预处理分配更大内存</span>
+              </div>
+              <button class="switch" id="sw-highram" type="button" role="switch" aria-checked="true" aria-labelledby="opt-highram-label"></button>
+            </div>
+            <div class="switch-row">
+              <div class="switch-text">
+                <span class="switch-title" id="opt-drive-label" data-i18n="opt-drive">自动挂载 Google Drive</span>
+                <span class="switch-desc" data-i18n="opt-drive-desc">开机后自动连接到 /content/drive/MyDrive</span>
+              </div>
+              <button class="switch" id="sw-drive" type="button" role="switch" aria-checked="true" aria-labelledby="opt-drive-label"></button>
+            </div>
+          </div>
+          <button class="btn btn-colab btn-full" id="btn-start-runtime" type="button" data-i18n="btn-start-rt">启动 Colab 运行时</button>
+        </article>
+
+        <!-- Running Runtime Card -->
+        <article class="card card-highlight" id="card-running" hidden>
+          <div class="card-head">
+            <div class="card-title-group">
+              <span class="badge ok" id="running-gpu-badge">Tesla T4 · 16 GB</span>
+              <span class="badge" id="running-region">HTTPS</span>
+            </div>
+            <span class="version-chip" id="running-timer">00:18:42</span>
+          </div>
+          <div class="chip-list">
+            <span class="chip" id="running-name">colab-t4-01</span>
+            <span class="chip" id="chip-highram" data-i18n="chip-highram">High-RAM</span>
+            <span class="chip" id="chip-drive" data-i18n="chip-drive">Drive 已挂载</span>
+          </div>
+          <div class="stat-grid">
+            <div class="stat-box">
+              <span class="stat-label" data-i18n="stat-vram">GPU 显存</span>
+              <span class="stat-value">4.2 / 15.0 GB</span>
+              <div class="meter-track"><div class="meter-fill" style="width: 28%"></div></div>
+            </div>
+            <div class="stat-box">
+              <span class="stat-label" data-i18n="stat-ram">系统内存</span>
+              <span class="stat-value">11.8 / 51.0 GB</span>
+              <div class="meter-track"><div class="meter-fill ok" style="width: 23%"></div></div>
+            </div>
+            <div class="stat-box">
+              <span class="stat-label" data-i18n="stat-disk">磁盘空间</span>
+              <span class="stat-value">34 / 112 GB</span>
+              <div class="meter-track"><div class="meter-fill info" style="width: 30%"></div></div>
+            </div>
+          </div>
+          <div class="btn-row">
+            <button class="btn btn-secondary btn-sm" type="button" data-toast="toast-terminal" data-i18n="btn-terminal">打开终端</button>
+            <button class="btn btn-secondary btn-sm" type="button" data-toast="toast-restart" data-i18n="btn-restart">重启内核</button>
+            <button class="btn btn-danger btn-sm" id="btn-stop-runtime" type="button" data-i18n="btn-stop-rt">释放机器</button>
+          </div>
+        </article>
+
+        <!-- Quick Run & Recent Tasks Card -->
+        <article class="card" id="card-quick-run" hidden>
+          <div class="card-head">
+            <h2 class="card-title" data-i18n="quick-run-title">快速运行</h2>
+            <span class="badge ok" data-i18n="ws-synced">工作区已对齐</span>
+          </div>
+          <div class="path-pill" title="D:\orca\workspaces\orca-colab-plugin">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>
+            </svg>
+            <span>D:\orca\workspaces\orca-colab-plugin</span>
+          </div>
+          <div class="input-row">
+            <input class="input mono" id="quick-cmd-input" type="text" value="python train.py --epochs 3" aria-label="Command">
+            <button class="btn btn-primary btn-sm" id="btn-run-cmd" type="button" data-i18n="btn-run-cmd">运行</button>
+          </div>
+          <ul class="item-list" id="task-list"></ul>
+        </article>
+      </section>
+
+      <!-- TAB 2: FILES & PORTS -->
+      <section class="view" id="view-files" role="tabpanel" aria-labelledby="tab-files" hidden>
+        <article class="card">
+          <div class="card-head">
+            <h2 class="card-title" data-i18n="sync-title">工作区代码同步</h2>
+            <span class="badge" id="sync-status-badge" data-i18n="sync-last">上次同步：刚刚</span>
+          </div>
+          <div class="sync-route">
+            <div class="sync-node">
+              <div class="sync-node-label" data-i18n="sync-local">本地工作区</div>
+              <div class="sync-node-path">orca-colab-plugin</div>
+            </div>
+            <span style="color:var(--muted);font-weight:700" aria-hidden="true">⇄</span>
+            <div class="sync-node">
+              <div class="sync-node-label" data-i18n="sync-remote">Colab 远端</div>
+              <div class="sync-node-path">/content/workspace</div>
+            </div>
+          </div>
+          <div class="switch-row">
+            <div class="switch-text">
+              <span class="switch-title" id="sync-ignore-label" data-i18n="sync-ignore">遵循 .gitignore / .colabignore</span>
+              <span class="switch-desc" data-i18n="sync-ignore-desc">跳过 node_modules、.git 与超大权重文件</span>
+            </div>
+            <button class="switch" id="sw-ignore" type="button" role="switch" aria-checked="true" aria-labelledby="sync-ignore-label"></button>
+          </div>
+          <div class="btn-row">
+            <button class="btn btn-primary btn-sm" type="button" data-toast="toast-push" data-i18n="btn-push">推送代码到 Colab</button>
+            <button class="btn btn-secondary btn-sm" type="button" data-toast="toast-pull" data-i18n="btn-pull">拉回输出产物</button>
+          </div>
+        </article>
+
+        <article class="card">
+          <div class="card-head">
+            <h2 class="card-title" data-i18n="remote-files-title">远端目录预览</h2>
+            <button class="btn btn-secondary btn-sm" type="button" data-toast="toast-refresh-files" data-i18n="btn-refresh">刷新</button>
+          </div>
+          <div class="breadcrumbs" id="file-crumbs">
+            <button class="crumb" type="button" data-dir="/content" aria-pressed="true">/content</button>
+            <button class="crumb" type="button" data-dir="/content/workspace" aria-pressed="false">/workspace</button>
+            <button class="crumb" type="button" data-dir="/content/drive/MyDrive" aria-pressed="false">MyDrive</button>
+          </div>
+          <div class="item-list" id="remote-file-list"></div>
+        </article>
+
+        <article class="card">
+          <div class="card-head">
+            <h2 class="card-title" data-i18n="ports-title">端口转发</h2>
+            <span class="badge info" id="ports-count-badge">1 活跃</span>
+          </div>
+          <div class="chip-list">
+            <button class="check-chip" type="button" data-preset-port="6006" data-preset-name="TensorBoard">+ 6006 TensorBoard</button>
+            <button class="check-chip" type="button" data-preset-port="7860" data-preset-name="Gradio">+ 7860 Gradio</button>
+            <button class="check-chip" type="button" data-preset-port="8888" data-preset-name="Jupyter">+ 8888 Jupyter</button>
+          </div>
+          <div class="port-inputs">
+            <input class="input mono" id="port-remote" type="number" placeholder="7860" value="6006" aria-label="Remote port">
+            <span style="color:var(--muted);text-align:center" aria-hidden="true">→</span>
+            <input class="input mono" id="port-local" type="number" placeholder="7860" value="6006" aria-label="Local port">
+            <button class="btn btn-primary btn-sm" id="btn-add-port" type="button" data-i18n="btn-add">添加</button>
+          </div>
+          <div class="item-list" id="port-list"></div>
+        </article>
+      </section>
+
+      <!-- TAB 3: LOGS & DOCTOR -->
+      <section class="view" id="view-logs" role="tabpanel" aria-labelledby="tab-logs" hidden>
+        <article class="card">
+          <div class="card-head">
+            <h2 class="card-title" data-i18n="doctor-title">环境体检 (Doctor)</h2>
+            <button class="btn btn-secondary btn-sm" id="btn-doctor-recheck" type="button" data-i18n="btn-recheck">重新检查</button>
+          </div>
+          <div class="item-list" id="doctor-list"></div>
+        </article>
+
+        <article class="card">
+          <div class="card-head">
+            <h2 class="card-title" data-i18n="logs-title">运行与通信日志</h2>
+            <div class="btn-row" style="flex:none">
+              <button class="btn btn-secondary btn-sm" id="btn-copy-logs" type="button" data-i18n="btn-copy">复制</button>
+              <button class="btn btn-secondary btn-sm" id="btn-clear-logs" type="button" data-i18n="btn-clear">清空</button>
+            </div>
+          </div>
+          <div class="filter-pills" id="log-filters">
+            <button class="filter-pill" type="button" data-filter="all" aria-pressed="true" data-i18n="filter-all">全部</button>
+            <button class="filter-pill" type="button" data-filter="rt" aria-pressed="false" data-i18n="filter-rt">运行时</button>
+            <button class="filter-pill" type="button" data-filter="sync" aria-pressed="false" data-i18n="filter-sync">同步</button>
+            <button class="filter-pill" type="button" data-filter="net" aria-pressed="false" data-i18n="filter-net">网络</button>
+          </div>
+          <div class="log-box" id="log-box" role="log" aria-live="polite"></div>
+        </article>
+      </section>
+    </main>
+
+    <!-- Pure UI Preview Switcher Bar for 0.0.1 -->
+    <footer class="preview-bar">
+      <span class="preview-label" data-i18n="preview-hint">0.0.1 纯界面预览：</span>
+      <div class="preview-pills" role="group" aria-label="Preview states">
+        <button class="preview-pill" type="button" data-preview="signed-out" aria-pressed="true" data-i18n="pv-out">未登录</button>
+        <button class="preview-pill" type="button" data-preview="idle" aria-pressed="false" data-i18n="pv-idle">空闲</button>
+        <button class="preview-pill" type="button" data-preview="running" aria-pressed="false" data-i18n="pv-run">运行中</button>
+        <button class="preview-pill" type="button" data-preview="error" aria-pressed="false" data-i18n="pv-err">报错</button>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Toast feedback -->
+  <div class="toast" id="toast" role="status" hidden>
+    <span id="toast-text"></span>
+    <button class="icon-btn" id="toast-close" type="button" aria-label="Close">×</button>
+  </div>
+
+  <!-- Settings Modal Sheet -->
+  <div class="sheet-backdrop" id="settings-dialog" role="dialog" aria-modal="true" aria-labelledby="settings-title" hidden>
+    <div class="sheet">
+      <div class="sheet-head">
+        <h2 class="sheet-title" id="settings-title" data-i18n="settings-title">插件设置（占位界面）</h2>
+        <button class="icon-btn" id="btn-close-settings" type="button" aria-label="Close">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <path d="M18 6 6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="form-group">
+        <div class="card-head">
+          <span class="form-label" data-i18n="set-network">网络与代理</span>
+          <button class="btn btn-secondary btn-sm" type="button" data-toast="toast-net-test" data-i18n="btn-test-net">测试连通性</button>
+        </div>
+        <div class="seg-group" id="proxy-mode-group">
+          <button class="seg-btn" type="button" data-proxy="direct" aria-pressed="false" data-i18n="proxy-direct">直连</button>
+          <button class="seg-btn" type="button" data-proxy="http" aria-pressed="true">HTTP</button>
+          <button class="seg-btn" type="button" data-proxy="socks5" aria-pressed="false">SOCKS5</button>
+        </div>
+        <label class="field">
+          <span data-i18n="set-proxy-url">代理地址</span>
+          <input class="input mono" id="input-proxy-url" type="text" value="http://127.0.0.1:7890" placeholder="http://127.0.0.1:7890">
+        </label>
+      </div>
+
+      <div class="form-group">
+        <span class="form-label" data-i18n="set-auth">Google 登录方式</span>
+        <div class="seg-group two" id="auth-mode-group">
+          <button class="seg-btn" type="button" data-auth="builtin" aria-pressed="true" data-i18n="auth-builtin">内置一键登录</button>
+          <button class="seg-btn" type="button" data-auth="custom" aria-pressed="false" data-i18n="auth-custom">自填 OAuth 凭证</button>
+        </div>
+        <div id="custom-oauth-fields" hidden>
+          <div class="option-list">
+            <label class="field">
+              <span>Client ID</span>
+              <input class="input mono" type="text" placeholder="xxx.apps.googleusercontent.com">
+            </label>
+            <label class="field">
+              <span>Client Secret</span>
+              <input class="input mono" type="password" placeholder="GOCSPX-...">
+            </label>
+          </div>
+        </div>
+      </div>
+
+      <div class="form-group">
+        <span class="form-label" data-i18n="set-guardrails">算力护栏（安全上限）</span>
+        <div class="check-chips" id="allowed-gpu-chips">
+          <button class="check-chip" type="button" data-allow="CPU" aria-pressed="true">CPU</button>
+          <button class="check-chip" type="button" data-allow="T4" aria-pressed="true">T4</button>
+          <button class="check-chip" type="button" data-allow="L4" aria-pressed="true">L4</button>
+          <button class="check-chip" type="button" data-allow="A100" aria-pressed="false">A100</button>
+          <button class="check-chip" type="button" data-allow="TPU" aria-pressed="false">TPU</button>
+        </div>
+        <div class="form-grid-2">
+          <label class="field">
+            <span data-i18n="set-cu-cap">月度 CU 上限</span>
+            <input class="input mono" type="number" value="100">
+          </label>
+          <label class="field">
+            <span data-i18n="set-idle-min">空闲释放提醒 (分钟)</span>
+            <input class="input mono" type="number" value="30">
+          </label>
+        </div>
+      </div>
+
+      <button class="btn btn-primary btn-full" id="btn-save-settings" type="button" data-i18n="btn-done">完成</button>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      const orca = window.orca;
+      const $ = id => document.getElementById(id);
+      const qsa = sel => Array.from(document.querySelectorAll(sel));
+
+      // Sync theme with Orca host (desktop & fallback).
+      function applyColorScheme(scheme) {
+        if (scheme !== 'light' && scheme !== 'dark') return;
+        document.documentElement.classList.remove('light', 'dark');
+        document.documentElement.classList.add(scheme);
+      }
+      if (!document.documentElement.classList.contains('dark') && !document.documentElement.classList.contains('light')) {
+        applyColorScheme(window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+      }
+      if (typeof orca?.on === 'function') {
+        orca.on('theme', theme => applyColorScheme(theme?.colorScheme));
+      }
+
+      const I18N = {
+        zh: {
+          'tab-workspace': '工作台',
+          'tab-files': '文件与端口',
+          'tab-logs': '日志与体检',
+          'err-title': '无法连接 Colab 服务（示例错误）',
+          'err-desc': '请求 colaboratory.googleapis.com 超时，请检查本地代理设置或重新登录授权。',
+          'err-proxy': '检查网络设置',
+          'err-doctor': '查看体检',
+          'onboard-title': '连接 Google Colab 云端显卡',
+          'onboard-sub': '在 Orca 侧边栏直接开关 GPU/TPU、同步工作区与看日志。',
+          'btn-signin': '登录 Google 账号',
+          'btn-proxy-setup': '代理与网络',
+          'btn-oauth-custom': '自定义 OAuth 凭证',
+          'account-auth-mode': 'OAuth · 本地凭证已就绪',
+          'btn-signout': '退出',
+          'cu-balance': '算力单元余额',
+          'rt-select-title': '选择云端硬件',
+          'opt-highram': '高内存模式 (High-RAM)',
+          'opt-highram-desc': '为大模型微调或数据预处理分配更大内存',
+          'opt-drive': '自动挂载 Google Drive',
+          'opt-drive-desc': '开机后自动连接到 /content/drive/MyDrive',
+          'btn-start-rt': '启动 Colab 运行时',
+          'chip-highram': 'High-RAM',
+          'chip-drive': 'Drive 已挂载',
+          'stat-vram': 'GPU 显存',
+          'stat-ram': '系统内存',
+          'stat-disk': '磁盘空间',
+          'btn-terminal': '打开终端',
+          'btn-restart': '重启内核',
+          'btn-stop-rt': '释放机器',
+          'quick-run-title': '快速运行',
+          'ws-synced': '工作区已对齐',
+          'btn-run-cmd': '运行',
+          'sync-title': '工作区代码同步',
+          'sync-last': '上次同步：刚刚',
+          'sync-local': '本地工作区',
+          'sync-remote': 'Colab 远端',
+          'sync-ignore': '遵循 .gitignore / .colabignore',
+          'sync-ignore-desc': '跳过 node_modules、.git 与超大权重文件',
+          'btn-push': '推送代码到 Colab',
+          'btn-pull': '拉回输出产物',
+          'remote-files-title': '远端目录预览',
+          'btn-refresh': '刷新',
+          'ports-title': '端口转发',
+          'btn-add': '添加',
+          'doctor-title': '环境体检 (Doctor)',
+          'btn-recheck': '重新检查',
+          'logs-title': '运行与通信日志',
+          'btn-copy': '复制',
+          'btn-clear': '清空',
+          'filter-all': '全部',
+          'filter-rt': '运行时',
+          'filter-sync': '同步',
+          'filter-net': '网络',
+          'preview-hint': '0.0.1 纯界面预览：',
+          'pv-out': '未登录',
+          'pv-idle': '空闲',
+          'pv-run': '运行中',
+          'pv-err': '报错',
+          'settings-title': '插件设置（占位界面）',
+          'set-network': '网络与代理',
+          'btn-test-net': '测试连通性',
+          'proxy-direct': '直连',
+          'set-proxy-url': '代理地址',
+          'set-auth': 'Google 登录方式',
+          'auth-builtin': '内置一键登录',
+          'auth-custom': '自填 OAuth 凭证',
+          'set-guardrails': '算力护栏（安全上限）',
+          'set-cu-cap': '月度 CU 上限',
+          'set-idle-min': '空闲释放提醒 (分钟)',
+          'btn-done': '完成',
+          'status-out': '未登录',
+          'status-idle': '已就绪',
+          'status-run': '运行中',
+          'status-err': '连接受阻',
+          'toast-terminal': '界面预览：将在后续版本打开 Colab 交互终端',
+          'toast-restart': '界面预览：已模拟重启远端内核',
+          'toast-push': '界面预览：已模拟将本地代码同步至 /content/workspace',
+          'toast-pull': '界面预览：已模拟拉回远端输出目录',
+          'toast-refresh-files': '界面预览：已刷新远端目录列表',
+          'toast-net-test': '界面预览：代理连通性正常（模拟 142 ms）',
+          'toast-copy-logs': '已复制当前日志内容（演示）',
+          'toast-saved': '已保存界面预览设置',
+          'toast-recheck': '界面预览：环境体检完成',
+          'toast-need-runtime': '提示：当前无运行中实例，命令已加入模拟队列'
+        },
+        en: {
+          'tab-workspace': 'Compute',
+          'tab-files': 'Files & Ports',
+          'tab-logs': 'Logs & Doctor',
+          'err-title': 'Cannot reach Colab API (Demo Error)',
+          'err-desc': 'Timed out reaching colaboratory.googleapis.com. Check proxy settings or sign in again.',
+          'err-proxy': 'Network settings',
+          'err-doctor': 'Run doctor',
+          'onboard-title': 'Connect Google Colab GPUs',
+          'onboard-sub': 'Start GPU/TPU runtimes, sync workspaces, and stream logs inside Orca.',
+          'btn-signin': 'Sign in with Google',
+          'btn-proxy-setup': 'Proxy & Network',
+          'btn-oauth-custom': 'Custom OAuth Client',
+          'account-auth-mode': 'OAuth · Local credentials ready',
+          'btn-signout': 'Sign out',
+          'cu-balance': 'Compute Units',
+          'rt-select-title': 'Select Hardware',
+          'opt-highram': 'High-RAM Runtime',
+          'opt-highram-desc': 'Allocate extra system memory for larger datasets and models',
+          'opt-drive': 'Auto-mount Google Drive',
+          'opt-drive-desc': 'Mount Drive at /content/drive/MyDrive on startup',
+          'btn-start-rt': 'Launch Colab Runtime',
+          'chip-highram': 'High-RAM',
+          'chip-drive': 'Drive Mounted',
+          'stat-vram': 'GPU VRAM',
+          'stat-ram': 'System RAM',
+          'stat-disk': 'Disk',
+          'btn-terminal': 'Terminal',
+          'btn-restart': 'Restart',
+          'btn-stop-rt': 'Release',
+          'quick-run-title': 'Quick Run',
+          'ws-synced': 'Workspace synced',
+          'btn-run-cmd': 'Run',
+          'sync-title': 'Workspace Sync',
+          'sync-last': 'Last sync: just now',
+          'sync-local': 'Local Workspace',
+          'sync-remote': 'Colab Remote',
+          'sync-ignore': 'Respect .gitignore / .colabignore',
+          'sync-ignore-desc': 'Skip node_modules, .git, and oversized checkpoints',
+          'btn-push': 'Push to Colab',
+          'btn-pull': 'Pull Outputs',
+          'remote-files-title': 'Remote Files Preview',
+          'btn-refresh': 'Refresh',
+          'ports-title': 'Port Forwarding',
+          'btn-add': 'Add',
+          'doctor-title': 'Environment Doctor',
+          'btn-recheck': 'Recheck',
+          'logs-title': 'Runtime & Network Logs',
+          'btn-copy': 'Copy',
+          'btn-clear': 'Clear',
+          'filter-all': 'All',
+          'filter-rt': 'Runtime',
+          'filter-sync': 'Sync',
+          'filter-net': 'Network',
+          'preview-hint': '0.0.1 UI Preview:',
+          'pv-out': 'Signed out',
+          'pv-idle': 'Idle',
+          'pv-run': 'Running',
+          'pv-err': 'Error',
+          'settings-title': 'Settings (UI Placeholder)',
+          'set-network': 'Network & Proxy',
+          'btn-test-net': 'Test',
+          'proxy-direct': 'Direct',
+          'set-proxy-url': 'Proxy URL',
+          'set-auth': 'Google Sign-in Mode',
+          'auth-builtin': 'Built-in Sign-in',
+          'auth-custom': 'Custom OAuth Client',
+          'set-guardrails': 'Compute Guardrails',
+          'set-cu-cap': 'Monthly CU Cap',
+          'set-idle-min': 'Idle Release Alert (min)',
+          'btn-done': 'Done',
+          'status-out': 'Signed out',
+          'status-idle': 'Ready',
+          'status-run': 'Running',
+          'status-err': 'Blocked',
+          'toast-terminal': 'UI preview: interactive Colab terminal will open here later',
+          'toast-restart': 'UI preview: simulated remote kernel restart',
+          'toast-push': 'UI preview: simulated workspace push to /content/workspace',
+          'toast-pull': 'UI preview: simulated pulling outputs from Colab',
+          'toast-refresh-files': 'UI preview: refreshed remote directory view',
+          'toast-net-test': 'UI preview: proxy check passed (mock 142 ms)',
+          'toast-copy-logs': 'Logs copied (UI preview)',
+          'toast-saved': 'Preview settings updated',
+          'toast-recheck': 'UI preview: doctor checks completed',
+          'toast-need-runtime': 'Preview: no running runtime; queued mock task'
+        }
+      };
+
+      const HARDWARE = [
+        { id: 'T4', name: 'T4 GPU', full: 'Tesla T4 · 16 GB', rate: '~1.96 CU/h', specZh: '16 GB 显存 · 性价比首选', specEn: '16 GB VRAM · Everyday training' },
+        { id: 'L4', name: 'L4 GPU', full: 'NVIDIA L4 · 24 GB', rate: '~4.82 CU/h', specZh: '24 GB 显存 · 推理/微调', specEn: '24 GB VRAM · Inference & tuning' },
+        { id: 'A100', name: 'A100 GPU', full: 'A100 · 40/80 GB', rate: '~13.08 CU/h', specZh: '40/80 GB · 大模型训练', specEn: '40/80 GB · Heavy training' },
+        { id: 'TPU', name: 'TPU v2-8', full: 'TPU v2-8 · 64 GB', rate: '~1.76 CU/h', specZh: '64 GB HBM · JAX/PyTorch', specEn: '64 GB HBM · JAX/PyTorch' },
+        { id: 'CPU', name: 'CPU', full: 'Standard CPU', rate: '0.07 CU/h', specZh: '轻量调试与环境配置', specEn: 'Light setup & debugging' }
+      ];
+
+      const REMOTE_DIRS = {
+        '/content': [
+          { name: 'workspace/', kind: 'dir', size: '14 items' },
+          { name: 'drive/MyDrive/', kind: 'dir', size: 'Mounted' },
+          { name: 'sample_data/', kind: 'dir', size: '6 items' },
+          { name: 'quickstart.ipynb', kind: 'nb', size: '42 KB' }
+        ],
+        '/content/workspace': [
+          { name: 'train.py', kind: 'file', size: '6.4 KB' },
+          { name: 'eval.ipynb', kind: 'nb', size: '118 KB' },
+          { name: 'requirements.txt', kind: 'file', size: '840 B' },
+          { name: 'outputs/best.pt', kind: 'file', size: '428 MB' }
+        ],
+        '/content/drive/MyDrive': [
+          { name: 'Colab Notebooks/', kind: 'dir', size: '8 items' },
+          { name: 'datasets/', kind: 'dir', size: '4.2 GB' },
+          { name: 'checkpoints/', kind: 'dir', size: '1.8 GB' }
+        ]
+      };
+
+      const state = {
+        lang: String(orca?.locale || navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en',
+        tab: 'workspace',
+        preview: 'signed-out', // 'signed-out' | 'idle' | 'running' | 'error'
+        hw: 'T4',
+        highRam: true,
+        mountDrive: true,
+        respectIgnore: true,
+        proxyMode: 'http',
+        authMode: 'builtin',
+        currentDir: '/content',
+        logFilter: 'all',
+        expandedTask: 0,
+        tasks: [
+          { cmd: 'python train.py --epochs 3', status: 'running', duration: '00:02:14', output: 'Epoch 2/3 - loss: 0.1482 - val_acc: 0.9410 [Tesla T4]' },
+          { cmd: 'pip install -r requirements.txt', status: 'done', duration: '00:00:19', output: 'Successfully installed torch-2.5.1 transformers-4.46.0' }
+        ],
+        ports: [
+          { remote: 7860, local: 7860, label: 'Gradio', active: true }
+        ],
+        logs: [
+          { time: '11:42:08', cat: 'net', textZh: '代理就绪: http://127.0.0.1:7890 (延迟 142 ms)', textEn: 'Proxy ready: http://127.0.0.1:7890 (142 ms)' },
+          { time: '11:42:11', cat: 'rt', textZh: '分配实例 colab-t4-01 (Tesla T4, High-RAM)', textEn: 'Assigned runtime colab-t4-01 (Tesla T4, High-RAM)' },
+          { time: '11:42:16', cat: 'sync', textZh: '已同步 24 个文件至 /content/workspace (1.2 MB)', textEn: 'Synced 24 files to /content/workspace (1.2 MB)' },
+          { time: '11:42:22', cat: 'rt', textZh: '启动任务: python train.py --epochs 3', textEn: 'Started task: python train.py --epochs 3' }
+        ]
+      };
+
+      const t = key => (I18N[state.lang] && I18N[state.lang][key]) || I18N.zh[key] || key;
+
+      let toastTimer = null;
+      function showToast(msg) {
+        const toast = $('toast');
+        $('toast-text').textContent = msg;
+        toast.hidden = false;
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => { toast.hidden = true; }, 2800);
+      }
+
+      function addMockLog(cat, textZh, textEn) {
+        const now = new Date();
+        const hh = String(now.getHours()).padStart(2, '0');
+        const mm = String(now.getMinutes()).padStart(2, '0');
+        const ss = String(now.getSeconds()).padStart(2, '0');
+        state.logs.unshift({ time: `${hh}:${mm}:${ss}`, cat, textZh, textEn });
+        renderLogs();
+      }
+
+      function renderI18n() {
+        document.documentElement.lang = state.lang === 'zh' ? 'zh-CN' : 'en';
+        $('btn-lang').textContent = state.lang === 'zh' ? 'EN' : '中';
+        qsa('[data-i18n]').forEach(el => {
+          el.textContent = t(el.dataset.i18n);
+        });
+      }
+
+      function renderStatusAndCards() {
+        const pill = $('top-status');
+        const statusText = $('top-status-text');
+        const hwObj = HARDWARE.find(h => h.id === state.hw) || HARDWARE[0];
+
+        if (state.preview === 'signed-out') {
+          pill.dataset.tone = 'neutral';
+          statusText.textContent = t('status-out');
+        } else if (state.preview === 'idle') {
+          pill.dataset.tone = 'warn';
+          statusText.textContent = t('status-idle');
+        } else if (state.preview === 'running') {
+          pill.dataset.tone = 'ok';
+          statusText.textContent = `${hwObj.id} · ${t('status-run')}`;
+        } else {
+          pill.dataset.tone = 'danger';
+          statusText.textContent = t('status-err');
+        }
+
+        const isOut = state.preview === 'signed-out';
+        const isRunning = state.preview === 'running';
+        $('error-banner').hidden = state.preview !== 'error';
+        $('card-signed-out').hidden = !isOut;
+        $('card-account').hidden = isOut;
+        $('card-launcher').hidden = isOut || isRunning;
+        $('card-running').hidden = !isRunning;
+        $('card-quick-run').hidden = isOut;
+
+        $('running-gpu-badge').textContent = hwObj.full;
+        $('running-region').textContent = state.proxyMode === 'direct' ? 'HTTPS' : state.proxyMode.toUpperCase();
+        $('chip-highram').hidden = !state.highRam;
+        $('chip-drive').hidden = !state.mountDrive;
+
+        qsa('.preview-pill').forEach(btn => {
+          btn.setAttribute('aria-pressed', String(btn.dataset.preview === state.preview));
+        });
+      }
+
+      function renderHardware() {
+        const grid = $('hw-grid');
+        grid.innerHTML = '';
+        for (const item of HARDWARE) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'hw-card';
+          btn.setAttribute('aria-pressed', String(state.hw === item.id));
+          btn.innerHTML = `
+            <div class="hw-top">
+              <span class="hw-name">${item.name}</span>
+              <span class="hw-rate">${item.rate}</span>
+            </div>
+            <span class="hw-spec">${state.lang === 'zh' ? item.specZh : item.specEn}</span>
+          `;
+          btn.addEventListener('click', () => {
+            state.hw = item.id;
+            $('selected-hw-badge').textContent = item.name;
+            renderHardware();
+            renderStatusAndCards();
+          });
+          grid.appendChild(btn);
+        }
+        $('selected-hw-badge').textContent = (HARDWARE.find(h => h.id === state.hw) || HARDWARE[0]).name;
+      }
+
+      function renderTasks() {
+        const list = $('task-list');
+        list.innerHTML = '';
+        state.tasks.forEach((task, idx) => {
+          const li = document.createElement('li');
+          li.className = 'list-row';
+          const badgeCls = task.status === 'running' ? 'amber' : 'ok';
+          const badgeTxt = task.status === 'running'
+            ? (state.lang === 'zh' ? '运行中' : 'Running')
+            : (state.lang === 'zh' ? '已完成' : 'Done');
+          const expanded = state.expandedTask === idx;
+          li.innerHTML = `
+            <div class="list-row-top">
+              <div class="list-row-title">
+                <span class="badge ${badgeCls}">${badgeTxt}</span>
+                <code></code>
+              </div>
+              <div class="list-row-meta">
+                <span>${task.duration}</span>
+                <button class="btn btn-secondary btn-sm" type="button">${expanded ? (state.lang === 'zh' ? '收起' : 'Hide') : (state.lang === 'zh' ? '日志' : 'Log')}</button>
+              </div>
+            </div>
+          `;
+          li.querySelector('code').textContent = task.cmd;
+          li.querySelector('button').addEventListener('click', () => {
+            state.expandedTask = expanded ? -1 : idx;
+            renderTasks();
+          });
+          if (expanded) {
+            const pre = document.createElement('div');
+            pre.className = 'task-output';
+            pre.textContent = task.output;
+            li.appendChild(pre);
+          }
+          list.appendChild(li);
+        });
+      }
+
+      function renderRemoteFiles() {
+        const items = REMOTE_DIRS[state.currentDir] || [];
+        const list = $('remote-file-list');
+        list.innerHTML = '';
+        qsa('#file-crumbs .crumb').forEach(btn => {
+          btn.setAttribute('aria-pressed', String(btn.dataset.dir === state.currentDir));
+        });
+        for (const f of items) {
+          const row = document.createElement('div');
+          row.className = 'file-row';
+          const tag = f.kind === 'dir' ? 'DIR' : (f.kind === 'nb' ? 'IPYNB' : 'FILE');
+          const tagCls = f.kind === 'nb' ? 'amber' : (f.kind === 'dir' ? 'info' : '');
+          row.innerHTML = `
+            <div class="file-main">
+              <span class="badge ${tagCls}">${tag}</span>
+              <span class="file-name"></span>
+            </div>
+            <div class="file-meta">
+              <span>${f.size}</span>
+              <button class="btn btn-secondary btn-sm" type="button">${f.kind === 'dir' ? (state.lang === 'zh' ? '进入' : 'Open') : (state.lang === 'zh' ? '下载' : 'Pull')}</button>
+            </div>
+          `;
+          row.querySelector('.file-name').textContent = f.name;
+          row.querySelector('button').addEventListener('click', () => {
+            if (f.kind === 'dir') {
+              const next = `${state.currentDir}/${f.name.replace(/\/$/, '')}`;
+              if (REMOTE_DIRS[next]) {
+                state.currentDir = next;
+                renderRemoteFiles();
+                return;
+              }
+            }
+            showToast(state.lang === 'zh' ? `界面预览：选中 ${f.name}` : `UI preview: selected ${f.name}`);
+          });
+          list.appendChild(row);
+        }
+      }
+
+      function renderPorts() {
+        const list = $('port-list');
+        list.innerHTML = '';
+        const activeCount = state.ports.filter(p => p.active).length;
+        $('ports-count-badge').textContent = state.lang === 'zh' ? `${activeCount} 活跃` : `${activeCount} active`;
+        state.ports.forEach((p, idx) => {
+          const row = document.createElement('div');
+          row.className = 'file-row';
+          row.innerHTML = `
+            <div class="file-main">
+              <span class="badge ${p.active ? 'ok' : ''}">${p.label || 'HTTP'}</span>
+              <span class="file-name">:${p.remote} → localhost:${p.local}</span>
+            </div>
+            <div class="file-meta">
+              <button class="btn btn-secondary btn-sm" type="button" data-op="open">${state.lang === 'zh' ? '打开' : 'Open'}</button>
+              <button class="btn btn-danger btn-sm" type="button" data-op="rm">×</button>
+            </div>
+          `;
+          row.querySelector('[data-op="open"]').addEventListener('click', () => {
+            showToast(state.lang === 'zh' ? `界面预览：打开 http://localhost:${p.local}` : `UI preview: open http://localhost:${p.local}`);
+          });
+          row.querySelector('[data-op="rm"]').addEventListener('click', () => {
+            state.ports.splice(idx, 1);
+            renderPorts();
+          });
+          list.appendChild(row);
+        });
+      }
+
+      function renderDoctor() {
+        const isErr = state.preview === 'error';
+        const isOut = state.preview === 'signed-out';
+        const items = state.lang === 'zh'
+          ? [
+              { name: '网络与代理连通', detail: isErr ? '代理或网络超时 (模拟)' : `${state.proxyMode.toUpperCase()} 模式就绪`, cls: isErr ? 'danger' : 'ok', status: isErr ? '失败' : '正常' },
+              { name: 'Google OAuth 授权', detail: isOut ? '尚未登录 Google 账号' : '已持有本地令牌占位', cls: isOut ? 'warn' : 'ok', status: isOut ? '待登录' : '就绪' },
+              { name: 'Colab API 接口探测', detail: 'colaboratory.googleapis.com / v1beta', cls: isErr ? 'danger' : 'ok', status: isErr ? '受阻' : '可达' },
+              { name: 'Windows 本地打包工具', detail: '内置 tar / bsdtar 路径检查占位', cls: 'ok', status: '就绪' }
+            ]
+          : [
+              { name: 'Network & Proxy', detail: isErr ? 'Proxy or network timed out (demo)' : `${state.proxyMode.toUpperCase()} mode ready`, cls: isErr ? 'danger' : 'ok', status: isErr ? 'Failed' : 'OK' },
+              { name: 'Google OAuth Sign-in', detail: isOut ? 'Not signed in yet' : 'Local token placeholder ready', cls: isOut ? 'warn' : 'ok', status: isOut ? 'Pending' : 'OK' },
+              { name: 'Colab API Reachability', detail: 'colaboratory.googleapis.com / v1beta', cls: isErr ? 'danger' : 'ok', status: isErr ? 'Blocked' : 'OK' },
+              { name: 'Windows Archive Tool', detail: 'tar / bsdtar path check placeholder', cls: 'ok', status: 'OK' }
+            ];
+        const list = $('doctor-list');
+        list.innerHTML = '';
+        for (const item of items) {
+          const row = document.createElement('div');
+          row.className = 'doctor-row';
+          row.innerHTML = `
+            <div class="doctor-left">
+              <span class="doctor-name">${item.name}</span>
+              <span class="doctor-detail">${item.detail}</span>
+            </div>
+            <span class="badge ${item.cls}">${item.status}</span>
+          `;
+          list.appendChild(row);
+        }
+      }
+
+      function renderLogs() {
+        const box = $('log-box');
+        box.innerHTML = '';
+        const items = state.logs.filter(l => state.logFilter === 'all' || l.cat === state.logFilter);
+        if (!items.length) {
+          const empty = document.createElement('div');
+          empty.style.color = 'var(--term-muted)';
+          empty.textContent = state.lang === 'zh' ? '暂无日志输出（纯界面占位）' : 'No log entries (UI placeholder)';
+          box.appendChild(empty);
+          return;
+        }
+        for (const l of items) {
+          const line = document.createElement('div');
+          line.className = 'log-line';
+          const tag = l.cat.toUpperCase();
+          line.innerHTML = `<span class="log-time">${l.time}</span><span class="log-tag ${l.cat}">[${tag}]</span><span></span>`;
+          line.lastElementChild.textContent = state.lang === 'zh' ? l.textZh : l.textEn;
+          box.appendChild(line);
+        }
+      }
+
+      function switchTab(tabId) {
+        state.tab = tabId;
+        qsa('.tab-btn').forEach(btn => {
+          btn.setAttribute('aria-selected', String(btn.dataset.tab === tabId));
+        });
+        qsa('.view').forEach(v => {
+          v.hidden = v.id !== `view-${tabId}`;
+        });
+      }
+
+      function setPreview(mode) {
+        state.preview = mode;
+        renderStatusAndCards();
+        renderDoctor();
+      }
+
+      function renderAll() {
+        renderI18n();
+        renderStatusAndCards();
+        renderHardware();
+        renderTasks();
+        renderRemoteFiles();
+        renderPorts();
+        renderDoctor();
+        renderLogs();
+      }
+
+      // Tabs & Navigation
+      qsa('.tab-btn').forEach(btn => {
+        btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+      });
+
+      // Preview switcher pills
+      qsa('.preview-pill').forEach(btn => {
+        btn.addEventListener('click', () => setPreview(btn.dataset.preview));
+      });
+
+      // Language toggle
+      $('btn-lang').addEventListener('click', () => {
+        state.lang = state.lang === 'zh' ? 'en' : 'zh';
+        renderAll();
+      });
+
+      // Settings dialog
+      const openSettings = () => { $('settings-dialog').hidden = false; };
+      const closeSettings = () => { $('settings-dialog').hidden = true; };
+      $('btn-settings').addEventListener('click', openSettings);
+      $('btn-close-settings').addEventListener('click', closeSettings);
+      $('btn-save-settings').addEventListener('click', () => {
+        closeSettings();
+        showToast(t('toast-saved'));
+      });
+      $('settings-dialog').addEventListener('click', e => {
+        if (e.target === $('settings-dialog')) closeSettings();
+      });
+      window.addEventListener('keydown', e => {
+        if (e.key === 'Escape' && !$('settings-dialog').hidden) closeSettings();
+      });
+
+      // Proxy & Auth mode toggles in settings
+      qsa('#proxy-mode-group .seg-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.proxyMode = btn.dataset.proxy;
+          qsa('#proxy-mode-group .seg-btn').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+          $('input-proxy-url').disabled = state.proxyMode === 'direct';
+          renderStatusAndCards();
+          renderDoctor();
+        });
+      });
+
+      qsa('#auth-mode-group .seg-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.authMode = btn.dataset.auth;
+          qsa('#auth-mode-group .seg-btn').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+          $('custom-oauth-fields').hidden = state.authMode !== 'custom';
+        });
+      });
+
+      qsa('#allowed-gpu-chips .check-chip').forEach(btn => {
+        btn.addEventListener('click', () => {
+          btn.setAttribute('aria-pressed', String(btn.getAttribute('aria-pressed') !== 'true'));
+        });
+      });
+
+      // Sign in / out & Runtime transitions (pure UI)
+      $('btn-signin').addEventListener('click', () => {
+        setPreview('idle');
+        addMockLog('net', '界面预览：已切换至已登录状态', 'UI preview: switched to signed-in idle state');
+      });
+      $('btn-signout').addEventListener('click', () => setPreview('signed-out'));
+      $('btn-start-runtime').addEventListener('click', () => {
+        setPreview('running');
+        addMockLog('rt', `界面预览：已启动 ${state.hw} 运行时`, `UI preview: launched ${state.hw} runtime`);
+      });
+      $('btn-stop-runtime').addEventListener('click', () => {
+        setPreview('idle');
+        addMockLog('rt', `界面预览：已释放 ${state.hw} 运行时`, `UI preview: released ${state.hw} runtime`);
+      });
+
+      // Switches
+      $('sw-highram').addEventListener('click', e => {
+        state.highRam = !state.highRam;
+        e.currentTarget.setAttribute('aria-checked', String(state.highRam));
+        renderStatusAndCards();
+      });
+      $('sw-drive').addEventListener('click', e => {
+        state.mountDrive = !state.mountDrive;
+        e.currentTarget.setAttribute('aria-checked', String(state.mountDrive));
+        renderStatusAndCards();
+      });
+      $('sw-ignore').addEventListener('click', e => {
+        state.respectIgnore = !state.respectIgnore;
+        e.currentTarget.setAttribute('aria-checked', String(state.respectIgnore));
+      });
+
+      // Quick Run
+      $('btn-run-cmd').addEventListener('click', () => {
+        const cmd = $('quick-cmd-input').value.trim();
+        if (!cmd) return;
+        state.tasks.unshift({
+          cmd,
+          status: state.preview === 'running' ? 'running' : 'done',
+          duration: '00:00:01',
+          output: state.lang === 'zh' ? `[界面预览] 已提交命令: ${cmd}` : `[UI preview] Submitted command: ${cmd}`
+        });
+        state.expandedTask = 0;
+        renderTasks();
+        addMockLog('rt', `提交命令: ${cmd}`, `Submitted: ${cmd}`);
+        if (state.preview !== 'running') showToast(t('toast-need-runtime'));
+      });
+
+      // File breadcrumbs
+      qsa('#file-crumbs .crumb').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.currentDir = btn.dataset.dir;
+          renderRemoteFiles();
+        });
+      });
+
+      // Ports
+      qsa('[data-preset-port]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const p = Number(btn.dataset.presetPort);
+          state.ports.unshift({ remote: p, local: p, label: btn.dataset.presetName, active: true });
+          renderPorts();
+        });
+      });
+      $('btn-add-port').addEventListener('click', () => {
+        const remote = Number($('port-remote').value);
+        const local = Number($('port-local').value) || remote;
+        if (!remote || remote < 1 || remote > 65535) return;
+        state.ports.unshift({ remote, local, label: 'Custom', active: true });
+        renderPorts();
+      });
+
+      // Doctor & Logs actions
+      $('btn-doctor-recheck').addEventListener('click', () => {
+        renderDoctor();
+        showToast(t('toast-recheck'));
+      });
+      qsa('#log-filters .filter-pill').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.logFilter = btn.dataset.filter;
+          qsa('#log-filters .filter-pill').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+          renderLogs();
+        });
+      });
+      $('btn-clear-logs').addEventListener('click', () => {
+        state.logs = [];
+        renderLogs();
+      });
+      $('btn-copy-logs').addEventListener('click', () => {
+        showToast(t('toast-copy-logs'));
+      });
+
+      // Generic action & toast bindings
+      qsa('[data-action="open-settings"]').forEach(btn => btn.addEventListener('click', openSettings));
+      qsa('[data-action="goto-logs"]').forEach(btn => btn.addEventListener('click', () => switchTab('logs')));
+      qsa('[data-toast]').forEach(btn => btn.addEventListener('click', () => showToast(t(btn.dataset.toast))));
+      $('toast-close').addEventListener('click', () => { $('toast').hidden = true; });
+
+      renderAll();
+    })();
+  </script>
+</body>
+</html>

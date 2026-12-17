@@ -1,0 +1,20 @@
+{
+  "name": "orca-colab-plugin",
+  "version": "0.0.1",
+  "description": "Google Colab sidebar panel for Orca.",
+  "private": true,
+  "type": "module",
+  "author": {
+    "name": "jecyxyf",
+    "url": "https://github.com/jecyxyf"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jecyxyf/orca-colab-plugin.git"
+  },
+  "homepage": "https://github.com/jecyxyf/orca-colab-plugin#readme",
+  "bugs": {
+    "url": "https://github.com/jecyxyf/orca-colab-plugin/issues"
+  },
+  "license": "MIT"
+}
