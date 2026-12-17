@@ -256,6 +256,34 @@
       min-width: 0;
     }
 
+    .card-head-toggle {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      width: 100%;
+      padding: 0;
+      text-align: left;
+      border-radius: 6px;
+      min-width: 0;
+    }
+
+    .card-head-toggle:hover .card-title {
+      color: var(--colab-ink);
+    }
+
+    .chevron {
+      width: 14px;
+      height: 14px;
+      color: var(--muted);
+      flex: none;
+      transition: transform .16s ease;
+    }
+
+    .card-head-toggle[aria-expanded="false"] .chevron {
+      transform: rotate(-90deg);
+    }
+
     .card-title-group {
       display: flex;
       align-items: center;
@@ -1148,14 +1176,17 @@
 
         <!-- Containers Group Card (shown when signed in) -->
         <article class="card card-highlight" id="card-containers" hidden>
-          <div class="card-head">
-            <div class="card-title-group">
-              <h2 class="card-title" data-i18n="containers-title">容器列表</h2>
-            </div>
+          <button class="card-head-toggle" id="btn-toggle-containers" type="button" aria-expanded="true" aria-controls="containers-body">
+            <span class="card-title-group">
+              <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m6 9 6 6 6-6"/>
+              </svg>
+              <span class="card-title" data-i18n="containers-title">容器列表</span>
+            </span>
             <span class="badge amber ping-badge" id="containers-cu-badge">剩余算力 84.5 CU</span>
-          </div>
+          </button>
 
-          <div class="group-divider">
+          <div class="group-divider" id="containers-body">
             <div class="sub-head">
               <span class="sub-title" data-i18n="rt-select-title">选择云端硬件</span>
               <span class="badge" id="selected-hw-badge">T4 GPU</span>
@@ -1542,9 +1573,19 @@
       const DRIVE_FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
       const PAID_ACCEL_IDS = new Set(['L4', 'A100', 'G4', 'H100', 'V6E1']);
 
+      let initialContainersExpanded = true;
+      try {
+        if (localStorage.getItem('colab.containersExpanded') === 'false') {
+          initialContainersExpanded = false;
+        }
+      } catch {
+        // Ignore storage restrictions.
+      }
+
       const state = {
         lang: String(orca?.locale || navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en',
         preview: 'signed-out', // 'signed-out' | 'idle' | 'running' | 'error'
+        containersExpanded: initialContainersExpanded,
         accountError: null,
         eligibleModels: hasWorkerBridge ? null : ['NONE', 'T4', 'L4', 'A100', 'V5E1'],
         ineligibleModels: null,
@@ -1560,23 +1601,8 @@
         mountDrive: true,
         pingMs: 142,
         cuRemaining: hasWorkerBridge ? null : 84.5,
-        nextContainerSeq: 2,
-        containers: [
-          {
-            id: 'colab-t4-01',
-            hwId: 'T4',
-            hwName: 'T4 GPU',
-            highRam: true,
-            rateHourly: 1.27,
-            freeTier: false,
-            startedAt: Date.now() - ((42 * 60 + 15) * 1000),
-            memKind: 'gpu',
-            cpu: 32,
-            mem: 46,
-            disk: 28,
-            accel: 64
-          }
-        ],
+        nextContainerSeq: 1,
+        containers: [],
         authMode: 'builtin',
         customClientId: '',
         hasCustomSecret: false,
@@ -1622,6 +1648,12 @@
         $('row-drive-check').title = t('opt-drive-desc');
       }
 
+      function renderContainersExpand() {
+        const expanded = Boolean(state.containersExpanded);
+        $('btn-toggle-containers').setAttribute('aria-expanded', String(expanded));
+        $('containers-body').hidden = !expanded;
+      }
+
       function renderStatusAndCards() {
         const isOut = state.preview === 'signed-out';
         const showError = Boolean(state.errorDetail) || state.preview === 'error';
@@ -1632,6 +1664,7 @@
         $('ws-auth-in').hidden = isOut;
         $('card-containers').hidden = isOut;
         $('card-active-containers').hidden = isOut;
+        renderContainersExpand();
         renderAuthControls();
       }
 
@@ -2185,6 +2218,12 @@
       });
 
       // Switches
+      $('btn-toggle-containers').addEventListener('click', () => {
+        state.containersExpanded = !state.containersExpanded;
+        try { localStorage.setItem('colab.containersExpanded', String(state.containersExpanded)); } catch {}
+        renderContainersExpand();
+      });
+
       $('sw-highram').addEventListener('click', () => {
         const hwObj = HARDWARE.find(h => h.id === state.hw) || HARDWARE[0];
         if (!isHighRamAllowed(hwObj)) return;
