@@ -41,9 +41,6 @@
       --danger-soft: rgb(220 38 38 / 12%);
       --info: #0369a1;
       --info-soft: rgb(2 132 199 / 12%);
-      --term-bg: #16181d;
-      --term-fg: #e5e7eb;
-      --term-muted: #9ca3af;
       --shadow: 0 2px 10px rgb(15 23 42 / 5%);
     }
 
@@ -78,9 +75,6 @@
       --danger-soft: rgb(248 113 113 / 16%);
       --info: #38bdf8;
       --info-soft: rgb(56 189 248 / 15%);
-      --term-bg: #0f1116;
-      --term-fg: #e5e7eb;
-      --term-muted: #8b94a5;
       --shadow: 0 4px 14px rgb(0 0 0 / 24%);
     }
 
@@ -215,52 +209,6 @@
     .icon-btn svg {
       width: 15px;
       height: 15px;
-    }
-
-    /* Tabs */
-    .tabs {
-      flex: none;
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      padding: 0 12px;
-      border-bottom: 1px solid var(--border);
-      background: var(--bg);
-    }
-
-    .tab-btn {
-      position: relative;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 5px;
-      min-width: 0;
-      padding: 8px 4px;
-      color: var(--muted);
-      font-size: 13px;
-      font-weight: 600;
-      border-bottom: 2px solid transparent;
-      transition: color .15s ease, border-color .15s ease;
-    }
-
-    .tab-btn:hover {
-      color: var(--fg);
-    }
-
-    .tab-btn[aria-selected="true"] {
-      color: var(--colab-ink);
-      border-bottom-color: var(--colab-amber);
-    }
-
-    .tab-btn svg {
-      width: 13px;
-      height: 13px;
-      flex: none;
-    }
-
-    .tab-label {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
     }
 
     /* Scrollable content */
@@ -525,22 +473,6 @@
     .env-dot.warn { background: var(--warn); }
     .env-dot.danger { background: var(--danger); }
 
-    .chip-list {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 5px;
-    }
-
-    .chip {
-      padding: 2px 7px;
-      border-radius: 6px;
-      border: 1px solid var(--border);
-      background: var(--secondary);
-      color: var(--muted);
-      font-size: 12px;
-      font-weight: 600;
-    }
-
     /* Account summary */
     .account-row {
       display: flex;
@@ -555,6 +487,36 @@
       align-items: center;
       gap: 8px;
       min-width: 0;
+    }
+
+    .account-meta {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 0;
+    }
+
+    .tier-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+
+    .tier-pill {
+      padding: 1px 7px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--secondary);
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 650;
+      line-height: 1.45;
+    }
+
+    .tier-pill[aria-pressed="true"] {
+      border-color: var(--colab-border);
+      background: var(--colab-soft);
+      color: var(--colab-ink);
     }
 
     .avatar {
@@ -606,7 +568,7 @@
 
     .hw-card {
       text-align: left;
-      padding: 8px 9px;
+      padding: 8px 8px;
       border-radius: 8px;
       border: 1.5px solid var(--border);
       background: var(--secondary);
@@ -617,9 +579,14 @@
       transition: border-color .14s ease, background-color .14s ease;
     }
 
-    .hw-card:hover {
+    .hw-card:hover:not(:disabled) {
       border-color: var(--colab-border);
       background: var(--accent);
+    }
+
+    .hw-card:disabled {
+      opacity: .56;
+      cursor: not-allowed;
     }
 
     .hw-card[aria-pressed="true"] {
@@ -635,29 +602,61 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      flex-wrap: wrap;
-      gap: 2px 6px;
+      flex-wrap: nowrap;
+      gap: 4px;
+      min-width: 0;
     }
 
     .hw-name {
-      font-size: 13px;
+      font-size: 12.5px;
       font-weight: 700;
+      white-space: nowrap;
     }
 
     .hw-rate {
-      font-size: 12px;
+      font-size: 11.5px;
       font-weight: 650;
       color: var(--colab-ink);
       font-variant-numeric: tabular-nums;
       white-space: nowrap;
     }
 
+    .hw-lock {
+      padding: 1px 6px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 650;
+      white-space: nowrap;
+    }
+
     .hw-spec {
-      font-size: 12px;
+      font-size: 11.5px;
       color: var(--muted);
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+    }
+
+    .info-note {
+      display: flex;
+      align-items: flex-start;
+      gap: 6px;
+      padding: 7px 9px;
+      border-radius: 8px;
+      background: var(--info-soft);
+      color: var(--info);
+      font-size: 12px;
+      line-height: 1.4;
+    }
+
+    .info-note svg {
+      width: 14px;
+      height: 14px;
+      flex: none;
+      margin-top: 1px;
     }
 
     /* Switch rows */
@@ -675,6 +674,15 @@
       padding: 7px 9px;
       border-radius: 8px;
       background: var(--secondary);
+    }
+
+    .switch-row.is-disabled {
+      opacity: .68;
+    }
+
+    .switch:disabled {
+      cursor: not-allowed;
+      opacity: .55;
     }
 
     .switch-text {
@@ -853,7 +861,7 @@
       text-align: center;
     }
 
-    /* Inputs & Lists */
+    /* Inputs */
     .input {
       flex: 1 1 auto;
       min-width: 0;
@@ -865,184 +873,6 @@
       color: var(--fg);
       font-size: 13px;
     }
-
-    .item-list {
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-      margin: 0;
-      padding: 0;
-      list-style: none;
-    }
-
-    /* Files & Ports */
-    .sync-route {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-      align-items: center;
-      gap: 6px;
-    }
-
-    .sync-node {
-      padding: 6px 8px;
-      border-radius: 7px;
-      background: var(--secondary);
-      border: 1px solid var(--border);
-      min-width: 0;
-    }
-
-    .sync-node-label {
-      font-size: 12px;
-      color: var(--muted);
-    }
-
-    .sync-node-path {
-      font-size: 13px;
-      font-weight: 600;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-    .breadcrumbs {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 5px;
-    }
-
-    .crumb {
-      padding: 3px 8px;
-      border-radius: 999px;
-      background: var(--secondary);
-      color: var(--muted);
-      font-size: 13px;
-      border: 1px solid var(--border);
-    }
-
-    .crumb[aria-pressed="true"] {
-      background: var(--colab-soft);
-      color: var(--colab-ink);
-      border-color: var(--colab-border);
-      font-weight: 650;
-    }
-
-    .file-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      padding: 7px 9px;
-      border-radius: 8px;
-      background: var(--secondary);
-      min-width: 0;
-    }
-
-    .file-main {
-      display: flex;
-      align-items: center;
-      gap: 7px;
-      min-width: 0;
-    }
-
-    .file-name {
-      font-size: 13px;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-    .file-meta {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      flex: none;
-      font-size: 12px;
-      color: var(--muted);
-      font-variant-numeric: tabular-nums;
-    }
-
-    .port-inputs {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto;
-      align-items: center;
-      gap: 6px;
-    }
-
-    /* Doctor & Logs */
-    .doctor-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      padding: 7px 9px;
-      border-radius: 8px;
-      background: var(--secondary);
-      min-width: 0;
-    }
-
-    .doctor-left {
-      display: flex;
-      flex-direction: column;
-      min-width: 0;
-    }
-
-    .doctor-name {
-      font-size: 13px;
-      font-weight: 650;
-    }
-
-    .doctor-detail {
-      font-size: 12px;
-      color: var(--muted);
-      overflow-wrap: anywhere;
-    }
-
-    .filter-pills {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 4px;
-    }
-
-    .filter-pill {
-      padding: 3px 8px;
-      border-radius: 999px;
-      background: var(--secondary);
-      color: var(--muted);
-      font-size: 12px;
-      font-weight: 600;
-    }
-
-    .filter-pill[aria-pressed="true"] {
-      background: var(--colab-soft);
-      color: var(--colab-ink);
-    }
-
-    .log-box {
-      padding: 9px 10px;
-      border-radius: 8px;
-      background: var(--term-bg);
-      color: var(--term-fg);
-      font-size: 13px;
-      line-height: 1.5;
-      max-height: 250px;
-      overflow-y: auto;
-      display: flex;
-      flex-direction: column;
-      gap: 3px;
-    }
-
-    .log-line {
-      display: flex;
-      gap: 6px;
-      overflow-wrap: anywhere;
-    }
-
-    .log-time { color: var(--term-muted); flex: none; }
-    .log-tag { flex: none; font-weight: 700; }
-    .log-tag.rt { color: #fbbf24; }
-    .log-tag.sync { color: #38bdf8; }
-    .log-tag.net { color: #4ade80; }
-    .log-tag.err { color: #f87171; }
 
     /* Settings Sheet */
     .sheet-backdrop {
@@ -1176,7 +1006,6 @@
     @media (max-width: 330px) {
       .hw-grid { grid-template-columns: 1fr; }
       .form-grid-2 { grid-template-columns: 1fr; }
-      .port-inputs { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
     }
   </style>
 </head>
@@ -1209,27 +1038,6 @@
       </div>
     </header>
 
-    <nav class="tabs" role="tablist" aria-label="Colab views">
-      <button class="tab-btn" type="button" role="tab" id="tab-workspace" aria-selected="true" aria-controls="view-workspace" data-tab="workspace">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <rect x="4" y="4" width="16" height="16" rx="2"/><path d="M9 9h6v6H9z"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/>
-        </svg>
-        <span class="tab-label" data-i18n="tab-workspace">工作台</span>
-      </button>
-      <button class="tab-btn" type="button" role="tab" id="tab-files" aria-selected="false" aria-controls="view-files" data-tab="files">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>
-        </svg>
-        <span class="tab-label" data-i18n="tab-files">文件与端口</span>
-      </button>
-      <button class="tab-btn" type="button" role="tab" id="tab-logs" aria-selected="false" aria-controls="view-logs" data-tab="logs">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="m4 17 6-6-6-6M12 19h8"/>
-        </svg>
-        <span class="tab-label" data-i18n="tab-logs">日志与体检</span>
-      </button>
-    </nav>
-
     <main class="content">
       <!-- Error Banner (shown in error preview state) -->
       <div class="alert" id="error-banner" role="alert" hidden>
@@ -1241,13 +1049,12 @@
           <div data-i18n="err-desc">请求 colaboratory.googleapis.com 超时，请检查网络连接或重新登录授权。</div>
           <div class="btn-row">
             <button class="btn btn-secondary btn-sm" type="button" data-action="recheck" data-i18n="err-recheck">重新检测</button>
-            <button class="btn btn-secondary btn-sm" type="button" data-action="goto-logs" data-i18n="err-doctor">查看体检</button>
           </div>
         </div>
       </div>
 
-      <!-- TAB 1: WORKSPACE -->
-      <section class="view" id="view-workspace" role="tabpanel" aria-labelledby="tab-workspace">
+      <!-- WORKSPACE -->
+      <section class="view" id="view-workspace">
         <!-- Sign-in & Colab Connectivity Card -->
         <article class="card card-highlight" id="card-auth-env">
           <!-- Signed-out block -->
@@ -1256,12 +1063,21 @@
           </div>
 
           <!-- Signed-in block -->
-          <div class="account-row" id="ws-auth-in" hidden>
-            <div class="account-user">
-              <div class="avatar" aria-hidden="true">J</div>
-              <div class="account-email">jecy.demo@gmail.com</div>
+          <div id="ws-auth-in" hidden>
+            <div class="account-row">
+              <div class="account-user">
+                <div class="avatar" aria-hidden="true">J</div>
+                <div class="account-meta">
+                  <div class="account-email">jecy.demo@gmail.com</div>
+                  <div class="tier-pills" id="account-tier-pills" role="group" aria-label="Account tier preview">
+                    <button class="tier-pill" type="button" data-tier="free" aria-pressed="false">Free</button>
+                    <button class="tier-pill" type="button" data-tier="pro" aria-pressed="true">Pro</button>
+                    <button class="tier-pill" type="button" data-tier="pro_plus" aria-pressed="false">Pro+</button>
+                  </div>
+                </div>
+              </div>
+              <button class="btn btn-secondary btn-sm" id="btn-signout" type="button" data-i18n="btn-signout">退出</button>
             </div>
-            <button class="btn btn-secondary btn-sm" id="btn-signout" type="button" data-i18n="btn-signout">退出</button>
           </div>
 
           <!-- Colab connectivity check row -->
@@ -1292,11 +1108,17 @@
               <span class="badge" id="selected-hw-badge">T4 GPU</span>
             </div>
             <div class="hw-grid" id="hw-grid"></div>
+            <div class="info-note" id="hw-eligibility-note">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>
+              </svg>
+              <span data-i18n="hw-eligibility-note">部分高阶机型需 Pro / Pro+ 权限或受区域配额限制；高内存开关仅支持 CPU、T4 与 A100。</span>
+            </div>
             <div class="option-list">
-              <div class="switch-row">
+              <div class="switch-row" id="row-highram">
                 <div class="switch-text">
                   <span class="switch-title" id="opt-highram-label" data-i18n="opt-highram">高内存模式 (High-RAM)</span>
-                  <span class="switch-desc" data-i18n="opt-highram-desc">为大模型微调或数据预处理分配更大内存</span>
+                  <span class="switch-desc" id="opt-highram-desc" data-i18n="opt-highram-desc">为大模型微调或数据预处理分配更大内存</span>
                 </div>
                 <button class="switch" id="sw-highram" type="button" role="switch" aria-checked="true" aria-labelledby="opt-highram-label"></button>
               </div>
@@ -1323,98 +1145,6 @@
           <div class="container-card-list" id="active-container-list"></div>
         </article>
 
-      </section>
-
-      <!-- TAB 2: FILES & PORTS -->
-      <section class="view" id="view-files" role="tabpanel" aria-labelledby="tab-files" hidden>
-        <article class="card">
-          <div class="card-head">
-            <h2 class="card-title" data-i18n="sync-title">工作区代码同步</h2>
-            <span class="badge" id="sync-status-badge" data-i18n="sync-last">上次同步：刚刚</span>
-          </div>
-          <div class="sync-route">
-            <div class="sync-node">
-              <div class="sync-node-label" data-i18n="sync-local">本地工作区</div>
-              <div class="sync-node-path">orca-colab-plugin</div>
-            </div>
-            <span style="color:var(--muted);font-weight:700" aria-hidden="true">⇄</span>
-            <div class="sync-node">
-              <div class="sync-node-label" data-i18n="sync-remote">Colab 远端</div>
-              <div class="sync-node-path">/content/workspace</div>
-            </div>
-          </div>
-          <div class="switch-row">
-            <div class="switch-text">
-              <span class="switch-title" id="sync-ignore-label" data-i18n="sync-ignore">遵循 .gitignore / .colabignore</span>
-              <span class="switch-desc" data-i18n="sync-ignore-desc">跳过 node_modules、.git 与超大权重文件</span>
-            </div>
-            <button class="switch" id="sw-ignore" type="button" role="switch" aria-checked="true" aria-labelledby="sync-ignore-label"></button>
-          </div>
-          <div class="btn-row">
-            <button class="btn btn-primary btn-sm" type="button" data-toast="toast-push" data-i18n="btn-push">推送代码到 Colab</button>
-            <button class="btn btn-secondary btn-sm" type="button" data-toast="toast-pull" data-i18n="btn-pull">拉回输出产物</button>
-          </div>
-        </article>
-
-        <article class="card">
-          <div class="card-head">
-            <h2 class="card-title" data-i18n="remote-files-title">远端目录预览</h2>
-            <button class="btn btn-secondary btn-sm" type="button" data-toast="toast-refresh-files" data-i18n="btn-refresh">刷新</button>
-          </div>
-          <div class="breadcrumbs" id="file-crumbs">
-            <button class="crumb" type="button" data-dir="/content" aria-pressed="true">/content</button>
-            <button class="crumb" type="button" data-dir="/content/workspace" aria-pressed="false">/workspace</button>
-            <button class="crumb" type="button" data-dir="/content/drive/MyDrive" aria-pressed="false">MyDrive</button>
-          </div>
-          <div class="item-list" id="remote-file-list"></div>
-        </article>
-
-        <article class="card">
-          <div class="card-head">
-            <h2 class="card-title" data-i18n="ports-title">端口转发</h2>
-            <span class="badge info" id="ports-count-badge">1 活跃</span>
-          </div>
-          <div class="chip-list">
-            <button class="check-chip" type="button" data-preset-port="6006" data-preset-name="TensorBoard">+ 6006 TensorBoard</button>
-            <button class="check-chip" type="button" data-preset-port="7860" data-preset-name="Gradio">+ 7860 Gradio</button>
-            <button class="check-chip" type="button" data-preset-port="8888" data-preset-name="Jupyter">+ 8888 Jupyter</button>
-          </div>
-          <div class="port-inputs">
-            <input class="input mono" id="port-remote" type="number" placeholder="7860" value="6006" aria-label="Remote port">
-            <span style="color:var(--muted);text-align:center" aria-hidden="true">→</span>
-            <input class="input mono" id="port-local" type="number" placeholder="7860" value="6006" aria-label="Local port">
-            <button class="btn btn-primary btn-sm" id="btn-add-port" type="button" data-i18n="btn-add">添加</button>
-          </div>
-          <div class="item-list" id="port-list"></div>
-        </article>
-      </section>
-
-      <!-- TAB 3: LOGS & DOCTOR -->
-      <section class="view" id="view-logs" role="tabpanel" aria-labelledby="tab-logs" hidden>
-        <article class="card">
-          <div class="card-head">
-            <h2 class="card-title" data-i18n="doctor-title">环境体检 (Doctor)</h2>
-            <button class="btn btn-secondary btn-sm" id="btn-doctor-recheck" type="button" data-i18n="btn-recheck">重新检查</button>
-          </div>
-          <div class="item-list" id="doctor-list"></div>
-        </article>
-
-        <article class="card">
-          <div class="card-head">
-            <h2 class="card-title" data-i18n="logs-title">运行与通信日志</h2>
-            <div class="btn-row" style="flex:none">
-              <button class="btn btn-secondary btn-sm" id="btn-copy-logs" type="button" data-i18n="btn-copy">复制</button>
-              <button class="btn btn-secondary btn-sm" id="btn-clear-logs" type="button" data-i18n="btn-clear">清空</button>
-            </div>
-          </div>
-          <div class="filter-pills" id="log-filters">
-            <button class="filter-pill" type="button" data-filter="all" aria-pressed="true" data-i18n="filter-all">全部</button>
-            <button class="filter-pill" type="button" data-filter="rt" aria-pressed="false" data-i18n="filter-rt">运行时</button>
-            <button class="filter-pill" type="button" data-filter="sync" aria-pressed="false" data-i18n="filter-sync">同步</button>
-            <button class="filter-pill" type="button" data-filter="net" aria-pressed="false" data-i18n="filter-net">网络</button>
-          </div>
-          <div class="log-box" id="log-box" role="log" aria-live="polite"></div>
-        </article>
       </section>
     </main>
   </div>
@@ -1460,11 +1190,14 @@
       <div class="form-group">
         <span class="form-label" data-i18n="set-guardrails">算力护栏（安全上限）</span>
         <div class="check-chips" id="allowed-gpu-chips">
-          <button class="check-chip" type="button" data-allow="CPU" aria-pressed="true">CPU</button>
+          <button class="check-chip" type="button" data-allow="NONE" aria-pressed="true">CPU</button>
           <button class="check-chip" type="button" data-allow="T4" aria-pressed="true">T4</button>
           <button class="check-chip" type="button" data-allow="L4" aria-pressed="true">L4</button>
           <button class="check-chip" type="button" data-allow="A100" aria-pressed="false">A100</button>
-          <button class="check-chip" type="button" data-allow="TPU" aria-pressed="false">TPU</button>
+          <button class="check-chip" type="button" data-allow="G4" aria-pressed="false">G4</button>
+          <button class="check-chip" type="button" data-allow="H100" aria-pressed="false">H100</button>
+          <button class="check-chip" type="button" data-allow="V5E1" aria-pressed="true">v5e-1</button>
+          <button class="check-chip" type="button" data-allow="V6E1" aria-pressed="false">v6e-1</button>
         </div>
         <div class="form-grid-2">
           <label class="field">
@@ -1503,13 +1236,9 @@
 
       const I18N = {
         zh: {
-          'tab-workspace': '工作台',
-          'tab-files': '文件与端口',
-          'tab-logs': '日志与体检',
           'err-title': '无法连接 Colab 服务（示例错误）',
           'err-desc': '请求 colaboratory.googleapis.com 超时，请检查网络连接或重新登录授权。',
           'err-recheck': '重新检测',
-          'err-doctor': '查看体检',
           'btn-check': '检测',
           'colab-conn': 'Colab 连通性',
           'btn-signin': '登录 Google',
@@ -1520,37 +1249,20 @@
           'stat-mem': '内存',
           'stat-disk-usage': '硬盘',
           'stat-gpu': 'GPU',
+          'stat-hbm': 'HBM',
           'containers-empty': '暂无已开启容器，可从上方开启',
           'rt-select-title': '选择云端硬件',
+          'hw-eligibility-note': '部分高阶机型需 Pro / Pro+ 权限或受区域配额限制；高内存开关仅支持 CPU、T4 与 A100。',
           'opt-highram': '高内存模式 (High-RAM)',
           'opt-highram-desc': '为大模型微调或数据预处理分配更大内存',
+          'opt-highram-free': '免费订阅不支持高内存，需 Colab Pro / Pro+ 与算力余额',
+          'opt-highram-fixed': '该机型为单形态固定内存配置，不支持单独切换',
           'opt-drive': '自动挂载 Google Drive',
           'opt-drive-desc': '开机后自动连接到 /content/drive/MyDrive',
           'btn-start-rt': '启动 Colab 运行时',
           'btn-terminal': '终端',
           'btn-restart': '重启',
           'btn-release': '释放',
-          'sync-title': '工作区代码同步',
-          'sync-last': '上次同步：刚刚',
-          'sync-local': '本地工作区',
-          'sync-remote': 'Colab 远端',
-          'sync-ignore': '遵循 .gitignore / .colabignore',
-          'sync-ignore-desc': '跳过 node_modules、.git 与超大权重文件',
-          'btn-push': '推送代码到 Colab',
-          'btn-pull': '拉回输出产物',
-          'remote-files-title': '远端目录预览',
-          'btn-refresh': '刷新',
-          'ports-title': '端口转发',
-          'btn-add': '添加',
-          'doctor-title': '环境体检 (Doctor)',
-          'btn-recheck': '重新检查',
-          'logs-title': '运行与通信日志',
-          'btn-copy': '复制',
-          'btn-clear': '清空',
-          'filter-all': '全部',
-          'filter-rt': '运行时',
-          'filter-sync': '同步',
-          'filter-net': '网络',
           'settings-title': '插件设置（占位界面）',
           'set-auth': 'Google 登录方式',
           'auth-builtin': '内置一键登录',
@@ -1559,21 +1271,13 @@
           'set-cu-cap': '月度 CU 上限',
           'set-idle-min': '空闲释放提醒 (分钟)',
           'btn-done': '完成',
-          'toast-push': '界面预览：已模拟将本地代码同步至 /content/workspace',
-          'toast-pull': '界面预览：已模拟拉回远端输出目录',
-          'toast-refresh-files': '界面预览：已刷新远端目录列表',
-          'toast-copy-logs': '已复制当前日志内容（演示）',
           'toast-saved': '已保存界面预览设置',
-          'toast-recheck': '界面预览：环境体检完成'
+          'toast-recheck': '界面预览：Colab 连通性检测完成'
         },
         en: {
-          'tab-workspace': 'Compute',
-          'tab-files': 'Files & Ports',
-          'tab-logs': 'Logs & Doctor',
           'err-title': 'Cannot reach Colab API (Demo Error)',
           'err-desc': 'Timed out reaching colaboratory.googleapis.com. Check network connection or sign in again.',
           'err-recheck': 'Recheck',
-          'err-doctor': 'Run doctor',
           'btn-check': 'Check',
           'colab-conn': 'Colab Connectivity',
           'btn-signin': 'Sign in',
@@ -1584,37 +1288,20 @@
           'stat-mem': 'RAM',
           'stat-disk-usage': 'Disk',
           'stat-gpu': 'GPU',
+          'stat-hbm': 'HBM',
           'containers-empty': 'No running containers yet',
           'rt-select-title': 'Select Hardware',
+          'hw-eligibility-note': 'Accelerator availability depends on plan tier, CU balance, and regional capacity. High-RAM toggle applies to CPU, T4, and A100 only.',
           'opt-highram': 'High-RAM Runtime',
           'opt-highram-desc': 'Allocate extra system memory for larger datasets and models',
+          'opt-highram-free': 'High-RAM requires Colab Pro or Pro+ with compute units',
+          'opt-highram-fixed': 'This accelerator uses a fixed single memory shape',
           'opt-drive': 'Auto-mount Google Drive',
           'opt-drive-desc': 'Mount Drive at /content/drive/MyDrive on startup',
           'btn-start-rt': 'Launch Colab Runtime',
           'btn-terminal': 'Terminal',
           'btn-restart': 'Restart',
           'btn-release': 'Release',
-          'sync-title': 'Workspace Sync',
-          'sync-last': 'Last sync: just now',
-          'sync-local': 'Local Workspace',
-          'sync-remote': 'Colab Remote',
-          'sync-ignore': 'Respect .gitignore / .colabignore',
-          'sync-ignore-desc': 'Skip node_modules, .git, and oversized checkpoints',
-          'btn-push': 'Push to Colab',
-          'btn-pull': 'Pull Outputs',
-          'remote-files-title': 'Remote Files Preview',
-          'btn-refresh': 'Refresh',
-          'ports-title': 'Port Forwarding',
-          'btn-add': 'Add',
-          'doctor-title': 'Environment Doctor',
-          'btn-recheck': 'Recheck',
-          'logs-title': 'Runtime & Network Logs',
-          'btn-copy': 'Copy',
-          'btn-clear': 'Clear',
-          'filter-all': 'All',
-          'filter-rt': 'Runtime',
-          'filter-sync': 'Sync',
-          'filter-net': 'Network',
           'settings-title': 'Settings (UI Placeholder)',
           'set-auth': 'Google Sign-in Mode',
           'auth-builtin': 'Built-in Sign-in',
@@ -1623,51 +1310,192 @@
           'set-cu-cap': 'Monthly CU Cap',
           'set-idle-min': 'Idle Release Alert (min)',
           'btn-done': 'Done',
-          'toast-push': 'UI preview: simulated workspace push to /content/workspace',
-          'toast-pull': 'UI preview: simulated pulling outputs from Colab',
-          'toast-refresh-files': 'UI preview: refreshed remote directory view',
-          'toast-copy-logs': 'Logs copied (UI preview)',
           'toast-saved': 'Preview settings updated',
-          'toast-recheck': 'UI preview: doctor checks completed'
+          'toast-recheck': 'UI preview: Colab connectivity check completed'
         }
       };
 
-      const HARDWARE = [
-        { id: 'T4', name: 'T4 GPU', full: 'Tesla T4 · 16 GB', rate: '~1.96 CU/h', specZh: '16 GB 显存 · 性价比首选', specEn: '16 GB VRAM · Everyday training', vcpu: 8, memHi: 51.0, memStd: 12.7, disk: 112, vram: 15.0 },
-        { id: 'L4', name: 'L4 GPU', full: 'NVIDIA L4 · 24 GB', rate: '~4.82 CU/h', specZh: '24 GB 显存 · 推理/微调', specEn: '24 GB VRAM · Inference & tuning', vcpu: 12, memHi: 53.0, memStd: 22.5, disk: 201, vram: 22.5 },
-        { id: 'A100', name: 'A100 GPU', full: 'A100 · 40/80 GB', rate: '~13.08 CU/h', specZh: '40/80 GB · 大模型训练', specEn: '40/80 GB · Heavy training', vcpu: 12, memHi: 83.5, memStd: 40.0, disk: 235, vram: 40.0 },
-        { id: 'TPU', name: 'TPU v2-8', full: 'TPU v2-8 · 64 GB', rate: '~1.76 CU/h', specZh: '64 GB HBM · JAX/PyTorch', specEn: '64 GB HBM · JAX/PyTorch', vcpu: 40, memHi: 334.6, memStd: 334.6, disk: 225, vram: 64.0 },
-        { id: 'CPU', name: 'CPU', full: 'Standard CPU', rate: '0.07 CU/h', specZh: '轻量调试与环境配置', specEn: 'Light setup & debugging', vcpu: 2, memHi: 25.5, memStd: 12.7, disk: 108, vram: null }
-      ];
-
-      const REMOTE_DIRS = {
-        '/content': [
-          { name: 'workspace/', kind: 'dir', size: '14 items' },
-          { name: 'drive/MyDrive/', kind: 'dir', size: 'Mounted' },
-          { name: 'sample_data/', kind: 'dir', size: '6 items' },
-          { name: 'quickstart.ipynb', kind: 'nb', size: '42 KB' }
-        ],
-        '/content/workspace': [
-          { name: 'train.py', kind: 'file', size: '6.4 KB' },
-          { name: 'eval.ipynb', kind: 'nb', size: '118 KB' },
-          { name: 'requirements.txt', kind: 'file', size: '840 B' },
-          { name: 'outputs/best.pt', kind: 'file', size: '428 MB' }
-        ],
-        '/content/drive/MyDrive': [
-          { name: 'Colab Notebooks/', kind: 'dir', size: '8 items' },
-          { name: 'datasets/', kind: 'dir', size: '4.2 GB' },
-          { name: 'checkpoints/', kind: 'dir', size: '1.8 GB' }
-        ]
+      const TIER_RANK = { free: 0, pro: 1, pro_plus: 2 };
+      const TIER_LABELS = {
+        free: { zh: '免费版', en: 'Free' },
+        pro: { zh: '需 Pro', en: 'Pro' },
+        pro_plus: { zh: '需 Pro+', en: 'Pro+' }
       };
+
+      const HARDWARE = [
+        {
+          id: 'NONE',
+          variant: 'DEFAULT',
+          name: 'CPU',
+          minTier: 'free',
+          supportsHighRam: true,
+          rateStd: '~0.07 CU/h',
+          rateHi: '~0.14 CU/h',
+          specStdZh: '2 核 · 12.7G 内存',
+          specStdEn: '2 vCPU · 12.7G RAM',
+          specHiZh: '8 核 · 51G 内存',
+          specHiEn: '8 vCPU · 51G RAM',
+          vcpuStd: 2,
+          vcpuHi: 8,
+          memStd: 12.7,
+          memHi: 51.0,
+          diskStd: 108,
+          diskHi: 226,
+          memKind: null
+        },
+        {
+          id: 'T4',
+          variant: 'GPU',
+          name: 'T4 GPU',
+          minTier: 'free',
+          supportsHighRam: true,
+          rateStd: '~1.19 CU/h',
+          rateHi: '~1.27 CU/h',
+          specStdZh: '16G 显存 · 12.7G 内存',
+          specStdEn: '16G VRAM · 12.7G RAM',
+          specHiZh: '16G 显存 · 51G 内存',
+          specHiEn: '16G VRAM · 51G RAM',
+          vcpuStd: 2,
+          vcpuHi: 8,
+          memStd: 12.7,
+          memHi: 51.0,
+          diskStd: 112,
+          diskHi: 236,
+          accelMemStd: 15.0,
+          accelMemHi: 15.0,
+          memKind: 'gpu'
+        },
+        {
+          id: 'L4',
+          variant: 'GPU',
+          name: 'L4 GPU',
+          minTier: 'pro',
+          supportsHighRam: false,
+          rateStd: '~1.54 CU/h',
+          rateHi: '~1.54 CU/h',
+          specStdZh: '24G 显存 · 53G 内存',
+          specStdEn: '24G VRAM · 53G RAM',
+          vcpuStd: 12,
+          vcpuHi: 12,
+          memStd: 53.0,
+          memHi: 53.0,
+          diskStd: 236,
+          diskHi: 236,
+          accelMemStd: 22.5,
+          accelMemHi: 22.5,
+          memKind: 'gpu'
+        },
+        {
+          id: 'A100',
+          variant: 'GPU',
+          name: 'A100 GPU',
+          minTier: 'pro',
+          supportsHighRam: true,
+          rateStd: '~5.37 CU/h',
+          rateHi: '~6.77 CU/h',
+          specStdZh: '40G 显存 · 83.5G 内存',
+          specStdEn: '40G VRAM · 83.5G RAM',
+          specHiZh: '80G 显存 · 167G 内存',
+          specHiEn: '80G VRAM · 167G RAM',
+          vcpuStd: 12,
+          vcpuHi: 12,
+          memStd: 83.5,
+          memHi: 167.0,
+          diskStd: 235,
+          diskHi: 236,
+          accelMemStd: 40.0,
+          accelMemHi: 80.0,
+          memKind: 'gpu'
+        },
+        {
+          id: 'G4',
+          variant: 'GPU',
+          name: 'G4 GPU',
+          minTier: 'pro_plus',
+          supportsHighRam: false,
+          rateStd: '~8.90 CU/h',
+          rateHi: '~8.90 CU/h',
+          specStdZh: '96G 显存 · ~176G 内存',
+          specStdEn: '96G VRAM · ~176G RAM',
+          vcpuStd: null,
+          vcpuHi: null,
+          memStd: 176.0,
+          memHi: 176.0,
+          diskStd: 236,
+          diskHi: 236,
+          accelMemStd: 96.0,
+          accelMemHi: 96.0,
+          memKind: 'gpu'
+        },
+        {
+          id: 'H100',
+          variant: 'GPU',
+          name: 'H100 GPU',
+          minTier: 'pro_plus',
+          supportsHighRam: false,
+          rateStd: '~18.05 CU/h',
+          rateHi: '~18.05 CU/h',
+          specStdZh: '80G HBM3 · 83.5G 内存',
+          specStdEn: '80G HBM3 · 83.5G RAM',
+          vcpuStd: 12,
+          vcpuHi: 12,
+          memStd: 83.5,
+          memHi: 83.5,
+          diskStd: 236,
+          diskHi: 236,
+          accelMemStd: 80.0,
+          accelMemHi: 80.0,
+          memKind: 'gpu'
+        },
+        {
+          id: 'V5E1',
+          variant: 'TPU',
+          name: 'v5e-1 TPU',
+          minTier: 'free',
+          supportsHighRam: false,
+          rateStd: '~2.92 CU/h',
+          rateHi: '~2.92 CU/h',
+          specStdZh: '16G HBM · 单芯片 TPU',
+          specStdEn: '16G HBM · 1-chip TPU',
+          vcpuStd: null,
+          vcpuHi: null,
+          memStd: null,
+          memHi: null,
+          diskStd: 226,
+          diskHi: 226,
+          accelMemStd: 16.0,
+          accelMemHi: 16.0,
+          memKind: 'hbm'
+        },
+        {
+          id: 'V6E1',
+          variant: 'TPU',
+          name: 'v6e-1 TPU',
+          minTier: 'pro',
+          supportsHighRam: false,
+          rateStd: '~4.08 CU/h',
+          rateHi: '~4.08 CU/h',
+          specStdZh: '32G HBM · Trillium',
+          specStdEn: '32G HBM · Trillium',
+          vcpuStd: null,
+          vcpuHi: null,
+          memStd: null,
+          memHi: null,
+          diskStd: 226,
+          diskHi: 226,
+          accelMemStd: 32.0,
+          accelMemHi: 32.0,
+          memKind: 'hbm'
+        }
+      ];
 
       const state = {
         lang: String(orca?.locale || navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en',
-        tab: 'workspace',
         preview: 'signed-out', // 'signed-out' | 'idle' | 'running' | 'error'
+        accountTier: 'pro', // 'free' | 'pro' | 'pro_plus'
         hw: 'T4',
         highRam: true,
         mountDrive: true,
-        respectIgnore: true,
         pingMs: 142,
         cuRemaining: 84.5,
         nextContainerSeq: 2,
@@ -1677,24 +1505,15 @@
             hwId: 'T4',
             hwName: 'T4 GPU',
             highRam: true,
+            rate: '~1.27 CU/h',
+            memKind: 'gpu',
             cpu: 32,
             mem: 46,
             disk: 28,
-            gpu: 64
+            accel: 64
           }
         ],
-        authMode: 'builtin',
-        currentDir: '/content',
-        logFilter: 'all',
-        ports: [
-          { remote: 7860, local: 7860, label: 'Gradio', active: true }
-        ],
-        logs: [
-          { time: '11:42:08', cat: 'net', textZh: '网络就绪: colab.research.google.com (延迟 142 ms)', textEn: 'Network ready: colab.research.google.com (142 ms)' },
-          { time: '11:42:11', cat: 'rt', textZh: '分配实例 colab-t4-01 (Tesla T4, High-RAM)', textEn: 'Assigned runtime colab-t4-01 (Tesla T4, High-RAM)' },
-          { time: '11:42:16', cat: 'sync', textZh: '已同步 24 个文件至 /content/workspace (1.2 MB)', textEn: 'Synced 24 files to /content/workspace (1.2 MB)' },
-          { time: '11:42:22', cat: 'rt', textZh: '启动任务: python train.py --epochs 3', textEn: 'Started task: python train.py --epochs 3' }
-        ]
+        authMode: 'builtin'
       };
 
       const t = key => (I18N[state.lang] && I18N[state.lang][key]) || I18N.zh[key] || key;
@@ -1706,15 +1525,6 @@
         toast.hidden = false;
         clearTimeout(toastTimer);
         toastTimer = setTimeout(() => { toast.hidden = true; }, 2800);
-      }
-
-      function addMockLog(cat, textZh, textEn) {
-        const now = new Date();
-        const hh = String(now.getHours()).padStart(2, '0');
-        const mm = String(now.getMinutes()).padStart(2, '0');
-        const ss = String(now.getSeconds()).padStart(2, '0');
-        state.logs.unshift({ time: `${hh}:${mm}:${ss}`, cat, textZh, textEn });
-        renderLogs();
       }
 
       function renderI18n() {
@@ -1734,66 +1544,146 @@
         $('card-active-containers').hidden = isOut;
       }
 
+      function isHardwareEligible(hwObj) {
+        return TIER_RANK[state.accountTier] >= TIER_RANK[hwObj.minTier];
+      }
+
+      function isHighRamAllowed(hwObj) {
+        return state.accountTier !== 'free' && Boolean(hwObj?.supportsHighRam);
+      }
+
+      function effectiveHighRam(hwObj) {
+        return isHighRamAllowed(hwObj) && state.highRam;
+      }
+
+      function renderAccountTier() {
+        qsa('#account-tier-pills .tier-pill').forEach(btn => {
+          btn.setAttribute('aria-pressed', String(btn.dataset.tier === state.accountTier));
+        });
+      }
+
+      function renderHighRamControl(hwObj) {
+        const sw = $('sw-highram');
+        const row = $('row-highram');
+        const desc = $('opt-highram-desc');
+        const allowed = isHighRamAllowed(hwObj);
+        sw.disabled = !allowed;
+        row.classList.toggle('is-disabled', !allowed);
+        sw.setAttribute('aria-checked', String(allowed && state.highRam));
+        if (state.accountTier === 'free') {
+          desc.textContent = t('opt-highram-free');
+        } else if (!hwObj?.supportsHighRam) {
+          desc.textContent = t('opt-highram-fixed');
+        } else {
+          desc.textContent = t('opt-highram-desc');
+        }
+      }
+
       function renderHardware() {
+        let selectedHw = HARDWARE.find(h => h.id === state.hw);
+        if (!selectedHw || !isHardwareEligible(selectedHw)) {
+          selectedHw = HARDWARE.find(h => h.id === 'T4' && isHardwareEligible(h))
+            || HARDWARE.find(isHardwareEligible)
+            || HARDWARE[0];
+          state.hw = selectedHw.id;
+        }
+
         const grid = $('hw-grid');
         grid.innerHTML = '';
         for (const item of HARDWARE) {
+          const eligible = isHardwareEligible(item);
+          const useHi = state.accountTier !== 'free' && item.supportsHighRam && state.highRam;
+          const rate = useHi ? item.rateHi : item.rateStd;
+          const spec = useHi
+            ? (state.lang === 'zh' ? item.specHiZh : item.specHiEn)
+            : (state.lang === 'zh' ? item.specStdZh : item.specStdEn);
+
           const btn = document.createElement('button');
           btn.type = 'button';
           btn.className = 'hw-card';
-          btn.setAttribute('aria-pressed', String(state.hw === item.id));
-          btn.innerHTML = `
-            <div class="hw-top">
-              <span class="hw-name">${item.name}</span>
-              <span class="hw-rate">${item.rate}</span>
-            </div>
-            <span class="hw-spec">${state.lang === 'zh' ? item.specZh : item.specEn}</span>
-          `;
-          btn.addEventListener('click', () => {
-            state.hw = item.id;
-            $('selected-hw-badge').textContent = item.name;
-            renderHardware();
-            renderStatusAndCards();
-          });
+          btn.disabled = !eligible;
+          btn.setAttribute('aria-pressed', String(eligible && state.hw === item.id));
+          if (!eligible) {
+            const lockText = TIER_LABELS[item.minTier]?.[state.lang] || item.minTier;
+            btn.title = state.lang === 'zh' ? `当前账号等级不可用 (${lockText})` : `Unavailable on current tier (${lockText})`;
+            btn.innerHTML = `
+              <div class="hw-top">
+                <span class="hw-name">${item.name}</span>
+                <span class="hw-lock">${lockText}</span>
+              </div>
+              <span class="hw-spec">${spec}</span>
+            `;
+          } else {
+            btn.innerHTML = `
+              <div class="hw-top">
+                <span class="hw-name">${item.name}</span>
+                <span class="hw-rate">${rate}</span>
+              </div>
+              <span class="hw-spec">${spec}</span>
+            `;
+            btn.addEventListener('click', () => {
+              state.hw = item.id;
+              renderHardware();
+              renderStatusAndCards();
+            });
+          }
           grid.appendChild(btn);
         }
-        $('selected-hw-badge').textContent = (HARDWARE.find(h => h.id === state.hw) || HARDWARE[0]).name;
+
+        renderHighRamControl(selectedHw);
+        const hiLabel = effectiveHighRam(selectedHw) ? ' · High-RAM' : '';
+        $('selected-hw-badge').textContent = `${selectedHw.name}${hiLabel}`;
       }
 
       const CONTAINER_METRICS = [
         { key: 'cpu', labelKey: 'stat-cpu', fillCls: 'info' },
         { key: 'mem', labelKey: 'stat-mem', fillCls: 'ok' },
         { key: 'disk', labelKey: 'stat-disk-usage', fillCls: '' },
-        { key: 'gpu', labelKey: 'stat-gpu', fillCls: '' }
+        { key: 'accel', labelKey: 'stat-gpu', fillCls: '' }
       ];
 
       function formatMetricDetail(c, hwObj, key, pct) {
         if (!hwObj) return '';
+        const hi = Boolean(c.highRam && hwObj.supportsHighRam);
         if (key === 'cpu') {
-          const used = (hwObj.vcpu * pct) / 100;
+          const total = hi ? hwObj.vcpuHi : hwObj.vcpuStd;
+          if (total == null) return '';
+          const used = (total * pct) / 100;
           const unit = state.lang === 'zh' ? '核' : 'vCPU';
-          return `${used.toFixed(1)} / ${hwObj.vcpu} ${unit}`;
+          return `${used.toFixed(1)} / ${total} ${unit}`;
         }
         if (key === 'mem') {
-          const total = c.highRam === false ? hwObj.memStd : hwObj.memHi;
+          const total = hi ? hwObj.memHi : hwObj.memStd;
+          if (total == null) return '';
           const used = (total * pct) / 100;
           return `${used.toFixed(1)} / ${total.toFixed(1)} GB`;
         }
         if (key === 'disk') {
-          const used = Math.round((hwObj.disk * pct) / 100);
-          return `${used} / ${hwObj.disk} GB`;
+          const total = hi ? hwObj.diskHi : hwObj.diskStd;
+          if (total == null) return '';
+          const used = Math.round((total * pct) / 100);
+          return `${used} / ${total} GB`;
         }
-        if (key === 'gpu' && hwObj.vram != null) {
-          const used = (hwObj.vram * pct) / 100;
-          return `${used.toFixed(1)} / ${hwObj.vram.toFixed(1)} GB`;
+        if (key === 'accel') {
+          const total = hi ? hwObj.accelMemHi : hwObj.accelMemStd;
+          if (total == null) return '';
+          const used = (total * pct) / 100;
+          return `${used.toFixed(1)} / ${total.toFixed(1)} GB`;
         }
         return '';
       }
 
       function renderContainers() {
-        $('containers-cu-badge').textContent = state.lang === 'zh'
-          ? `剩余算力 ${state.cuRemaining.toFixed(1)} CU`
-          : `${state.cuRemaining.toFixed(1)} CU left`;
+        const cuBadge = $('containers-cu-badge');
+        if (state.accountTier === 'free') {
+          cuBadge.className = 'badge ping-badge';
+          cuBadge.textContent = state.lang === 'zh' ? '免费配额' : 'Free tier';
+        } else {
+          cuBadge.className = 'badge amber ping-badge';
+          cuBadge.textContent = state.lang === 'zh'
+            ? `剩余算力 ${state.cuRemaining.toFixed(1)} CU`
+            : `${state.cuRemaining.toFixed(1)} CU left`;
+        }
 
         const countBadge = $('active-container-count');
         countBadge.className = state.containers.length ? 'badge ok ping-badge' : 'badge ping-badge';
@@ -1816,15 +1706,17 @@
           card.className = 'container-card';
 
           const hwObj = HARDWARE.find(h => h.id === c.hwId);
-          const rate = c.rate || hwObj?.rate || '';
-          const metrics = CONTAINER_METRICS.filter(m => m.key !== 'gpu' || (c.hwId !== 'CPU' && c.gpu != null));
+          const rate = c.rate || (c.highRam ? hwObj?.rateHi : hwObj?.rateStd) || '';
+          const memKind = c.memKind ?? hwObj?.memKind;
+          const metrics = CONTAINER_METRICS.filter(m => m.key !== 'accel' || (memKind != null && c.accel != null));
           const metricsHtml = metrics.map(m => {
             const pct = Math.max(0, Math.min(100, Number(c[m.key]) || 0));
             const detail = formatMetricDetail(c, hwObj, m.key, pct);
+            const labelKey = m.key === 'accel' && memKind === 'hbm' ? 'stat-hbm' : m.labelKey;
             return `
               <div class="metric-box">
                 <div class="metric-top">
-                  <span class="metric-label">${t(m.labelKey)}</span>
+                  <span class="metric-label">${t(labelKey)}</span>
                   <span class="metric-val">${pct}%</span>
                 </div>
                 ${detail ? `<span class="metric-detail">${detail}</span>` : ''}
@@ -1853,7 +1745,6 @@
           const actions = card.querySelector('.container-actions');
           actions.setAttribute('aria-label', c.id);
           function report(zh, en) {
-            addMockLog('rt', zh, en);
             showToast(state.lang === 'zh' ? zh : en);
           }
           actions.querySelector('[data-action="terminal"]').addEventListener('click', () => {
@@ -1872,162 +1763,29 @@
         }
       }
 
-      function renderRemoteFiles() {
-        const items = REMOTE_DIRS[state.currentDir] || [];
-        const list = $('remote-file-list');
-        list.innerHTML = '';
-        qsa('#file-crumbs .crumb').forEach(btn => {
-          btn.setAttribute('aria-pressed', String(btn.dataset.dir === state.currentDir));
-        });
-        for (const f of items) {
-          const row = document.createElement('div');
-          row.className = 'file-row';
-          const tag = f.kind === 'dir' ? 'DIR' : (f.kind === 'nb' ? 'IPYNB' : 'FILE');
-          const tagCls = f.kind === 'nb' ? 'amber' : (f.kind === 'dir' ? 'info' : '');
-          row.innerHTML = `
-            <div class="file-main">
-              <span class="badge ${tagCls}">${tag}</span>
-              <span class="file-name"></span>
-            </div>
-            <div class="file-meta">
-              <span>${f.size}</span>
-              <button class="btn btn-secondary btn-sm" type="button">${f.kind === 'dir' ? (state.lang === 'zh' ? '进入' : 'Open') : (state.lang === 'zh' ? '下载' : 'Pull')}</button>
-            </div>
-          `;
-          row.querySelector('.file-name').textContent = f.name;
-          row.querySelector('button').addEventListener('click', () => {
-            if (f.kind === 'dir') {
-              const next = `${state.currentDir}/${f.name.replace(/\/$/, '')}`;
-              if (REMOTE_DIRS[next]) {
-                state.currentDir = next;
-                renderRemoteFiles();
-                return;
-              }
-            }
-            showToast(state.lang === 'zh' ? `界面预览：选中 ${f.name}` : `UI preview: selected ${f.name}`);
-          });
-          list.appendChild(row);
-        }
-      }
-
-      function renderPorts() {
-        const list = $('port-list');
-        list.innerHTML = '';
-        const activeCount = state.ports.filter(p => p.active).length;
-        $('ports-count-badge').textContent = state.lang === 'zh' ? `${activeCount} 活跃` : `${activeCount} active`;
-        state.ports.forEach((p, idx) => {
-          const row = document.createElement('div');
-          row.className = 'file-row';
-          row.innerHTML = `
-            <div class="file-main">
-              <span class="badge ${p.active ? 'ok' : ''}">${p.label || 'HTTP'}</span>
-              <span class="file-name">:${p.remote} → localhost:${p.local}</span>
-            </div>
-            <div class="file-meta">
-              <button class="btn btn-secondary btn-sm" type="button" data-op="open">${state.lang === 'zh' ? '打开' : 'Open'}</button>
-              <button class="btn btn-danger btn-sm" type="button" data-op="rm">×</button>
-            </div>
-          `;
-          row.querySelector('[data-op="open"]').addEventListener('click', () => {
-            showToast(state.lang === 'zh' ? `界面预览：打开 http://localhost:${p.local}` : `UI preview: open http://localhost:${p.local}`);
-          });
-          row.querySelector('[data-op="rm"]').addEventListener('click', () => {
-            state.ports.splice(idx, 1);
-            renderPorts();
-          });
-          list.appendChild(row);
-        });
-      }
-
-      function getDoctorItems() {
+      function renderConnectivity() {
         const isErr = state.preview === 'error';
-        return state.lang === 'zh'
-          ? [
-              { name: 'Colab 连通性', detail: isErr ? '请求 colab.research.google.com 超时 (模拟)' : `colab.research.google.com (${state.pingMs} ms)`, cls: isErr ? 'danger' : 'ok', status: isErr ? '超时' : `${state.pingMs} ms` }
-            ]
-          : [
-              { name: 'Colab Connectivity', detail: isErr ? 'Request to colab.research.google.com timed out (demo)' : `colab.research.google.com (${state.pingMs} ms)`, cls: isErr ? 'danger' : 'ok', status: isErr ? 'Timeout' : `${state.pingMs} ms` }
-            ];
-      }
-
-      function renderDoctor() {
-        const items = getDoctorItems();
-        const isErr = state.preview === 'error';
-
         const dot = $('colab-ping-dot');
         dot.className = `env-dot ${isErr ? 'danger' : 'ok'}`;
         const badge = $('colab-ping-badge');
         badge.className = `badge ping-badge ${isErr ? 'danger' : 'ok'}`;
         badge.textContent = isErr ? (state.lang === 'zh' ? '超时' : 'Timeout') : `${state.pingMs} ms`;
-
-        const list = $('doctor-list');
-        list.innerHTML = '';
-        for (const item of items) {
-          const row = document.createElement('div');
-          row.className = 'doctor-row';
-          row.innerHTML = `
-            <div class="doctor-left">
-              <span class="doctor-name">${item.name}</span>
-              <span class="doctor-detail">${item.detail}</span>
-            </div>
-            <span class="badge ${item.cls}">${item.status}</span>
-          `;
-          list.appendChild(row);
-        }
-      }
-
-      function renderLogs() {
-        const box = $('log-box');
-        box.innerHTML = '';
-        const items = state.logs.filter(l => state.logFilter === 'all' || l.cat === state.logFilter);
-        if (!items.length) {
-          const empty = document.createElement('div');
-          empty.style.color = 'var(--term-muted)';
-          empty.textContent = state.lang === 'zh' ? '暂无日志输出（纯界面占位）' : 'No log entries (UI placeholder)';
-          box.appendChild(empty);
-          return;
-        }
-        for (const l of items) {
-          const line = document.createElement('div');
-          line.className = 'log-line';
-          const tag = l.cat.toUpperCase();
-          line.innerHTML = `<span class="log-time">${l.time}</span><span class="log-tag ${l.cat}">[${tag}]</span><span></span>`;
-          line.lastElementChild.textContent = state.lang === 'zh' ? l.textZh : l.textEn;
-          box.appendChild(line);
-        }
-      }
-
-      function switchTab(tabId) {
-        state.tab = tabId;
-        qsa('.tab-btn').forEach(btn => {
-          btn.setAttribute('aria-selected', String(btn.dataset.tab === tabId));
-        });
-        qsa('.view').forEach(v => {
-          v.hidden = v.id !== `view-${tabId}`;
-        });
       }
 
       function setPreview(mode) {
         state.preview = mode;
         renderStatusAndCards();
-        renderDoctor();
+        renderConnectivity();
       }
 
       function renderAll() {
         renderI18n();
+        renderAccountTier();
         renderStatusAndCards();
         renderContainers();
         renderHardware();
-        renderRemoteFiles();
-        renderPorts();
-        renderDoctor();
-        renderLogs();
+        renderConnectivity();
       }
-
-      // Tabs & Navigation
-      qsa('.tab-btn').forEach(btn => {
-        btn.addEventListener('click', () => switchTab(btn.dataset.tab));
-      });
 
       // Language toggle
       $('btn-lang').addEventListener('click', () => {
@@ -2066,36 +1824,49 @@
         });
       });
 
-      // Sign in / out & Runtime transitions (pure UI)
+      // Account tier preview switcher & Runtime transitions (pure UI)
+      qsa('#account-tier-pills .tier-pill').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.accountTier = btn.dataset.tier;
+          renderAccountTier();
+          renderContainers();
+          renderHardware();
+        });
+      });
+
       $('btn-signin').addEventListener('click', () => {
         setPreview('idle');
-        addMockLog('net', '界面预览：已切换至已登录状态', 'UI preview: switched to signed-in idle state');
       });
       $('btn-signout').addEventListener('click', () => setPreview('signed-out'));
       $('btn-start-runtime').addEventListener('click', () => {
         const hwObj = HARDWARE.find(h => h.id === state.hw) || HARDWARE[0];
+        if (!isHardwareEligible(hwObj)) return;
+        const hi = effectiveHighRam(hwObj);
         const seq = String(state.nextContainerSeq++).padStart(2, '0');
         const newId = `colab-${hwObj.id.toLowerCase()}-${seq}`;
         state.containers.unshift({
           id: newId,
           hwId: hwObj.id,
           hwName: hwObj.name,
-          highRam: state.highRam,
-          cpu: hwObj.id === 'CPU' ? 38 : 26,
-          mem: hwObj.id === 'CPU' ? 42 : 39,
+          highRam: hi,
+          rate: hi ? hwObj.rateHi : hwObj.rateStd,
+          memKind: hwObj.memKind,
+          cpu: hwObj.id === 'NONE' ? 38 : 26,
+          mem: hwObj.id === 'NONE' ? 42 : 39,
           disk: 22,
-          gpu: hwObj.id === 'CPU' ? null : 48
+          accel: hwObj.memKind ? 48 : null
         });
         renderContainers();
         setPreview('running');
-        addMockLog('rt', `界面预览：已开启容器 ${newId} (${hwObj.name})`, `UI preview: launched container ${newId} (${hwObj.name})`);
         showToast(state.lang === 'zh' ? `界面预览：已开启 ${hwObj.name} 容器` : `UI preview: launched ${hwObj.name} container`);
       });
 
       // Switches
-      $('sw-highram').addEventListener('click', e => {
+      $('sw-highram').addEventListener('click', () => {
+        const hwObj = HARDWARE.find(h => h.id === state.hw) || HARDWARE[0];
+        if (!isHighRamAllowed(hwObj)) return;
         state.highRam = !state.highRam;
-        e.currentTarget.setAttribute('aria-checked', String(state.highRam));
+        renderHardware();
         renderStatusAndCards();
       });
       $('sw-drive').addEventListener('click', e => {
@@ -2103,65 +1874,20 @@
         e.currentTarget.setAttribute('aria-checked', String(state.mountDrive));
         renderStatusAndCards();
       });
-      $('sw-ignore').addEventListener('click', e => {
-        state.respectIgnore = !state.respectIgnore;
-        e.currentTarget.setAttribute('aria-checked', String(state.respectIgnore));
-      });
 
-      // File breadcrumbs
-      qsa('#file-crumbs .crumb').forEach(btn => {
-        btn.addEventListener('click', () => {
-          state.currentDir = btn.dataset.dir;
-          renderRemoteFiles();
-        });
-      });
-
-      // Ports
-      qsa('[data-preset-port]').forEach(btn => {
-        btn.addEventListener('click', () => {
-          const p = Number(btn.dataset.presetPort);
-          state.ports.unshift({ remote: p, local: p, label: btn.dataset.presetName, active: true });
-          renderPorts();
-        });
-      });
-      $('btn-add-port').addEventListener('click', () => {
-        const remote = Number($('port-remote').value);
-        const local = Number($('port-local').value) || remote;
-        if (!remote || remote < 1 || remote > 65535) return;
-        state.ports.unshift({ remote, local, label: 'Custom', active: true });
-        renderPorts();
-      });
-
-      // Doctor & Logs actions
-      const runDoctorRecheck = () => {
+      // Connectivity check
+      const runConnectivityRecheck = () => {
         if (state.preview !== 'error') {
           state.pingMs = 115 + ((state.pingMs - 115 + 17) % 45);
         }
-        renderDoctor();
+        renderConnectivity();
         showToast(t('toast-recheck'));
       };
-      $('btn-ws-recheck').addEventListener('click', runDoctorRecheck);
-      $('btn-doctor-recheck').addEventListener('click', runDoctorRecheck);
-      qsa('#log-filters .filter-pill').forEach(btn => {
-        btn.addEventListener('click', () => {
-          state.logFilter = btn.dataset.filter;
-          qsa('#log-filters .filter-pill').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
-          renderLogs();
-        });
-      });
-      $('btn-clear-logs').addEventListener('click', () => {
-        state.logs = [];
-        renderLogs();
-      });
-      $('btn-copy-logs').addEventListener('click', () => {
-        showToast(t('toast-copy-logs'));
-      });
+      $('btn-ws-recheck').addEventListener('click', runConnectivityRecheck);
 
       // Generic action & toast bindings
       qsa('[data-action="open-settings"]').forEach(btn => btn.addEventListener('click', openSettings));
-      qsa('[data-action="recheck"]').forEach(btn => btn.addEventListener('click', runDoctorRecheck));
-      qsa('[data-action="goto-logs"]').forEach(btn => btn.addEventListener('click', () => switchTab('logs')));
-      qsa('[data-toast]').forEach(btn => btn.addEventListener('click', () => showToast(t(btn.dataset.toast))));
+      qsa('[data-action="recheck"]').forEach(btn => btn.addEventListener('click', runConnectivityRecheck));
       $('toast-close').addEventListener('click', () => { $('toast').hidden = true; });
 
       renderAll();
