@@ -27,7 +27,6 @@
       --ring: var(--orca-ring, #d97706);
       --radius: var(--orca-radius, 10px);
       --font-sans: var(--orca-font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif);
-      --font-mono: var(--orca-font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
 
       /* Colab brand & semantic colors calibrated for light mode contrast */
       --colab-amber: #f9ab00;
@@ -100,13 +99,14 @@
       background: var(--bg);
       color: var(--fg);
       font-family: var(--font-sans);
-      font-size: 12.5px;
+      font-size: 13px;
       line-height: 1.45;
       -webkit-font-smoothing: antialiased;
     }
 
-    button, input, select {
-      font: inherit;
+    button, input, select, code, pre {
+      font-family: inherit;
+      font-size: inherit;
       color: inherit;
     }
 
@@ -168,7 +168,7 @@
 
     .brand-title {
       margin: 0;
-      font-size: 16px;
+      font-size: 14px;
       font-weight: 700;
       line-height: 1.25;
       white-space: nowrap;
@@ -182,7 +182,7 @@
       border-radius: 999px;
       background: var(--secondary);
       color: var(--muted);
-      font-size: 11px;
+      font-size: 12px;
       font-weight: 600;
       font-variant-numeric: tabular-nums;
     }
@@ -202,7 +202,7 @@
       padding: 0 6px;
       border-radius: 7px;
       color: var(--muted);
-      font-size: 11px;
+      font-size: 12px;
       font-weight: 650;
       transition: background-color .15s ease, color .15s ease;
     }
@@ -236,7 +236,7 @@
       min-width: 0;
       padding: 8px 4px;
       color: var(--muted);
-      font-size: 12px;
+      font-size: 13px;
       font-weight: 600;
       border-bottom: 2px solid transparent;
       transition: color .15s ease, border-color .15s ease;
@@ -317,7 +317,7 @@
 
     .card-title {
       margin: 0;
-      font-size: 12.5px;
+      font-size: 14px;
       font-weight: 700;
       line-height: 1.3;
       overflow-wrap: anywhere;
@@ -325,7 +325,7 @@
 
     .card-sub {
       margin: 0;
-      font-size: 11.5px;
+      font-size: 13px;
       color: var(--muted);
       overflow-wrap: anywhere;
     }
@@ -336,7 +336,7 @@
       gap: 4px;
       padding: 2px 7px;
       border-radius: 999px;
-      font-size: 10.5px;
+      font-size: 12px;
       font-weight: 650;
       white-space: nowrap;
       background: var(--secondary);
@@ -358,7 +358,7 @@
       min-height: 32px;
       padding: 6px 11px;
       border-radius: 8px;
-      font-size: 12px;
+      font-size: 13px;
       font-weight: 650;
       border: 1px solid transparent;
       transition: filter .14s ease, background-color .14s ease, border-color .14s ease, transform .08s ease;
@@ -401,9 +401,9 @@
     .btn-danger:hover:not(:disabled) { filter: brightness(1.05); }
 
     .btn-sm {
-      min-height: 26px;
-      padding: 4px 8px;
-      font-size: 11px;
+      min-height: 28px;
+      padding: 4px 9px;
+      font-size: 13px;
       border-radius: 6px;
     }
 
@@ -429,7 +429,7 @@
       border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
       background: var(--danger-soft);
       color: var(--fg);
-      font-size: 11.5px;
+      font-size: 13px;
     }
 
     .alert-icon {
@@ -456,7 +456,7 @@
       position: fixed;
       left: 12px;
       right: 12px;
-      bottom: 42px;
+      bottom: 12px;
       z-index: 40;
       padding: 8px 11px;
       border-radius: 8px;
@@ -464,98 +464,18 @@
       color: var(--fg);
       border: 1px solid var(--colab-border);
       box-shadow: 0 8px 24px rgb(0 0 0 / 26%);
-      font-size: 11.5px;
+      font-size: 13px;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-    }
-
-    /* Onboarding */
-    .hero {
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-    }
-
-    .hero-head {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-    }
-
-    .hero-icon {
-      width: 36px;
-      height: 36px;
-      border-radius: 10px;
-      background: var(--colab-soft);
-      border: 1px solid var(--colab-border);
-      display: grid;
-      place-items: center;
-      flex: none;
-    }
-
-    .hero-icon svg {
-      width: 22px;
-      height: 22px;
-    }
-
-    /* Dedicated Top Auth & Environment Check Section (above tabs) */
-    .top-auth-env {
-      flex: none;
-      padding: 10px 12px;
-      border-bottom: 1px solid var(--border);
-      background: var(--bg);
-    }
-
-    .auth-env-box {
-      min-width: 0;
-      padding: 10px;
-      border: 1px solid var(--border);
-      border-radius: calc(var(--radius) + 2px);
-      background: var(--card);
-      box-shadow: var(--shadow);
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    }
-
-    .auth-env-box.is-highlight {
-      border-color: var(--colab-border);
-      background: linear-gradient(180deg, var(--colab-soft), transparent 62%), var(--card);
     }
 
     .auth-out-row {
       display: flex;
       align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      flex-wrap: wrap;
+      justify-content: flex-start;
       min-width: 0;
-    }
-
-    .auth-out-info {
-      display: flex;
-      align-items: center;
-      gap: 7px;
-      min-width: 0;
-    }
-
-    .auth-out-text {
-      display: flex;
-      flex-direction: column;
-      min-width: 0;
-    }
-
-    .auth-out-title {
-      font-size: 12px;
-      font-weight: 700;
-      line-height: 1.25;
-    }
-
-    .auth-out-sub {
-      font-size: 10.5px;
-      color: var(--muted);
     }
 
     .group-divider {
@@ -563,32 +483,34 @@
       padding-top: 8px;
       display: flex;
       flex-direction: column;
-      gap: 6px;
+      gap: 8px;
       min-width: 0;
     }
 
-    .env-grid {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 5px;
-    }
-
-    .env-cell {
-      padding: 5px 8px;
-      border-radius: 7px;
-      background: var(--secondary);
+    .ping-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 6px;
+      gap: 8px;
       min-width: 0;
     }
 
-    .env-cell-main {
+    .ping-info {
       display: flex;
       align-items: center;
       gap: 6px;
       min-width: 0;
+      flex-wrap: wrap;
+    }
+
+    .ping-label {
+      font-size: 13px;
+      font-weight: 650;
+      white-space: nowrap;
+    }
+
+    .ping-badge {
+      font-variant-numeric: tabular-nums;
     }
 
     .env-dot {
@@ -603,25 +525,6 @@
     .env-dot.warn { background: var(--warn); }
     .env-dot.danger { background: var(--danger); }
 
-    .env-label {
-      font-size: 11px;
-      font-weight: 600;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-
-    .env-status {
-      font-size: 10px;
-      font-weight: 650;
-      flex: none;
-      white-space: nowrap;
-    }
-
-    .env-status.ok { color: var(--ok); }
-    .env-status.warn { color: var(--warn); }
-    .env-status.danger { color: var(--danger); }
-
     .chip-list {
       display: flex;
       flex-wrap: wrap;
@@ -634,7 +537,7 @@
       border: 1px solid var(--border);
       background: var(--secondary);
       color: var(--muted);
-      font-size: 10.5px;
+      font-size: 12px;
       font-weight: 600;
     }
 
@@ -660,48 +563,22 @@
       border-radius: 50%;
       background: linear-gradient(135deg, var(--colab-amber), var(--colab-orange));
       color: #1c1406;
-      font-size: 12px;
+      font-size: 13px;
       font-weight: 800;
       display: grid;
       place-items: center;
       flex: none;
     }
 
-    .account-meta {
-      display: flex;
-      flex-direction: column;
-      min-width: 0;
-    }
-
     .account-email {
-      font-size: 12px;
-      font-weight: 650;
+      font-size: 14px;
+      font-weight: 700;
+      line-height: 1.25;
+      min-width: 0;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
-
-    .account-sub {
-      font-size: 10.5px;
-      color: var(--muted);
-    }
-
-    .meter-wrap {
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-    }
-
-    .meter-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      font-size: 11px;
-    }
-
-    .meter-label { color: var(--muted); }
-    .meter-val { font-weight: 650; font-variant-numeric: tabular-nums; }
 
     .meter-track {
       height: 6px;
@@ -758,16 +635,17 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 4px;
+      flex-wrap: wrap;
+      gap: 2px 6px;
     }
 
     .hw-name {
-      font-size: 12px;
+      font-size: 13px;
       font-weight: 700;
     }
 
     .hw-rate {
-      font-size: 10px;
+      font-size: 12px;
       font-weight: 650;
       color: var(--colab-ink);
       font-variant-numeric: tabular-nums;
@@ -775,7 +653,7 @@
     }
 
     .hw-spec {
-      font-size: 10.5px;
+      font-size: 12px;
       color: var(--muted);
       white-space: nowrap;
       overflow: hidden;
@@ -806,12 +684,12 @@
     }
 
     .switch-title {
-      font-size: 11.5px;
+      font-size: 13px;
       font-weight: 600;
     }
 
     .switch-desc {
-      font-size: 10.5px;
+      font-size: 12px;
       color: var(--muted);
     }
 
@@ -846,63 +724,136 @@
       transform: translateX(15px);
     }
 
-    /* Running stats */
-    .stat-grid {
+    /* Containers group */
+    .sub-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .sub-title {
+      font-size: 13px;
+      font-weight: 700;
+    }
+
+    .container-card-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .container-card {
+      padding: 10px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--secondary);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .container-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 4px 6px;
+      min-width: 0;
+    }
+
+    .container-card-id {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      flex: 1 1 auto;
+      flex-wrap: wrap;
+    }
+
+    .container-name {
+      font-size: 13px;
+      font-weight: 700;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .container-actions {
       display: grid;
       grid-template-columns: repeat(3, minmax(0, 1fr));
       gap: 6px;
     }
 
-    .stat-box {
-      padding: 7px 8px;
-      border-radius: 8px;
-      background: var(--secondary);
+    .container-actions .btn {
+      min-width: 0;
+      padding-inline: 4px;
+    }
+
+    .container-metrics {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px;
+    }
+
+    .metric-box {
+      padding: 6px 8px;
+      border-radius: 7px;
+      background: var(--card);
+      border: 1px solid var(--border);
       display: flex;
       flex-direction: column;
-      gap: 4px;
+      gap: 5px;
       min-width: 0;
     }
 
-    .stat-label {
-      font-size: 10px;
-      color: var(--muted);
+    .metric-box:last-child:nth-child(odd) {
+      grid-column: 1 / -1;
     }
 
-    .stat-value {
-      font-size: 11.5px;
+    .metric-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .metric-label {
+      font-size: 12px;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    .metric-val {
+      font-size: 13px;
       font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .metric-detail {
+      font-size: 12px;
+      color: var(--muted);
       font-variant-numeric: tabular-nums;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
 
-    /* Quick Run & Inputs */
-    .path-pill {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      padding: 6px 8px;
-      border-radius: 7px;
-      background: var(--secondary);
-      font-family: var(--font-mono);
-      font-size: 11px;
+    .container-empty {
+      padding: 10px;
+      border-radius: 8px;
+      border: 1px dashed var(--border);
       color: var(--muted);
-      min-width: 0;
+      font-size: 13px;
+      text-align: center;
     }
 
-    .path-pill span {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-    .input-row {
-      display: flex;
-      gap: 6px;
-      min-width: 0;
-    }
-
+    /* Inputs & Lists */
     .input {
       flex: 1 1 auto;
       min-width: 0;
@@ -912,15 +863,9 @@
       border: 1px solid var(--input-border);
       background: var(--bg);
       color: var(--fg);
-      font-size: 12px;
+      font-size: 13px;
     }
 
-    .input.mono {
-      font-family: var(--font-mono);
-      font-size: 11.5px;
-    }
-
-    /* Tasks / Lists */
     .item-list {
       display: flex;
       flex-direction: column;
@@ -928,64 +873,6 @@
       margin: 0;
       padding: 0;
       list-style: none;
-    }
-
-    .list-row {
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-      padding: 8px 9px;
-      border-radius: 8px;
-      border: 1px solid var(--border);
-      background: var(--secondary);
-      min-width: 0;
-    }
-
-    .list-row-top {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      min-width: 0;
-    }
-
-    .list-row-title {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      min-width: 0;
-      font-weight: 600;
-      font-size: 11.5px;
-    }
-
-    .list-row-title code {
-      font-family: var(--font-mono);
-      font-size: 11px;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-    .list-row-meta {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      flex: none;
-      font-size: 10.5px;
-      color: var(--muted);
-      font-variant-numeric: tabular-nums;
-    }
-
-    .task-output {
-      padding: 6px 8px;
-      border-radius: 6px;
-      background: var(--term-bg);
-      color: var(--term-fg);
-      font-family: var(--font-mono);
-      font-size: 10.5px;
-      line-height: 1.4;
-      white-space: pre-wrap;
-      overflow-wrap: anywhere;
     }
 
     /* Files & Ports */
@@ -1005,13 +892,12 @@
     }
 
     .sync-node-label {
-      font-size: 10px;
+      font-size: 12px;
       color: var(--muted);
     }
 
     .sync-node-path {
-      font-family: var(--font-mono);
-      font-size: 11px;
+      font-size: 13px;
       font-weight: 600;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -1029,8 +915,7 @@
       border-radius: 999px;
       background: var(--secondary);
       color: var(--muted);
-      font-family: var(--font-mono);
-      font-size: 11px;
+      font-size: 13px;
       border: 1px solid var(--border);
     }
 
@@ -1060,8 +945,7 @@
     }
 
     .file-name {
-      font-family: var(--font-mono);
-      font-size: 11.5px;
+      font-size: 13px;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
@@ -1072,7 +956,7 @@
       align-items: center;
       gap: 6px;
       flex: none;
-      font-size: 10.5px;
+      font-size: 12px;
       color: var(--muted);
       font-variant-numeric: tabular-nums;
     }
@@ -1103,12 +987,12 @@
     }
 
     .doctor-name {
-      font-size: 11.5px;
+      font-size: 13px;
       font-weight: 650;
     }
 
     .doctor-detail {
-      font-size: 10.5px;
+      font-size: 12px;
       color: var(--muted);
       overflow-wrap: anywhere;
     }
@@ -1124,7 +1008,7 @@
       border-radius: 999px;
       background: var(--secondary);
       color: var(--muted);
-      font-size: 11px;
+      font-size: 12px;
       font-weight: 600;
     }
 
@@ -1138,8 +1022,7 @@
       border-radius: 8px;
       background: var(--term-bg);
       color: var(--term-fg);
-      font-family: var(--font-mono);
-      font-size: 11px;
+      font-size: 13px;
       line-height: 1.5;
       max-height: 250px;
       overflow-y: auto;
@@ -1200,7 +1083,7 @@
 
     .sheet-title {
       margin: 0;
-      font-size: 13.5px;
+      font-size: 14px;
       font-weight: 700;
     }
 
@@ -1215,7 +1098,7 @@
     }
 
     .form-label {
-      font-size: 11.5px;
+      font-size: 13px;
       font-weight: 700;
     }
 
@@ -1235,7 +1118,7 @@
     .seg-btn {
       padding: 5px 4px;
       border-radius: 6px;
-      font-size: 11px;
+      font-size: 13px;
       font-weight: 600;
       color: var(--muted);
       text-align: center;
@@ -1263,7 +1146,7 @@
     }
 
     .field span {
-      font-size: 10.5px;
+      font-size: 12px;
       color: var(--muted);
     }
 
@@ -1279,7 +1162,7 @@
       border: 1px solid var(--border);
       background: var(--bg);
       color: var(--muted);
-      font-size: 11px;
+      font-size: 12px;
       font-weight: 650;
     }
 
@@ -1289,55 +1172,11 @@
       color: var(--colab-ink);
     }
 
-    /* Preview Footer Bar (0.0.1 UI-only preview helper) */
-    .preview-bar {
-      flex: none;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 6px;
-      padding: 6px 10px;
-      border-top: 1px solid var(--border);
-      background: var(--card);
-      font-size: 10.5px;
-    }
-
-    .preview-label {
-      color: var(--muted);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-
-    .preview-pills {
-      display: flex;
-      align-items: center;
-      gap: 3px;
-      flex: none;
-    }
-
-    .preview-pill {
-      padding: 2px 6px;
-      border-radius: 999px;
-      background: var(--secondary);
-      color: var(--muted);
-      font-size: 10px;
-      font-weight: 650;
-    }
-
-    .preview-pill[aria-pressed="true"] {
-      background: var(--colab-soft);
-      color: var(--colab-ink);
-    }
-
     /* Responsive tweaks for ultra-narrow sidebars (< 330px) */
     @media (max-width: 330px) {
       .hw-grid { grid-template-columns: 1fr; }
-      .env-grid { grid-template-columns: 1fr; }
-      .stat-grid { grid-template-columns: 1fr; }
       .form-grid-2 { grid-template-columns: 1fr; }
       .port-inputs { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-      .preview-bar { flex-wrap: wrap; }
     }
   </style>
 </head>
@@ -1369,53 +1208,6 @@
         </button>
       </div>
     </header>
-
-    <!-- Dedicated Area Above Workspace Tabs: Sign-in & Environment Check -->
-    <section class="top-auth-env" aria-label="Sign-in and environment check">
-      <div class="auth-env-box is-highlight" id="card-auth-env">
-        <!-- Signed-out block -->
-        <div class="auth-out-row" id="ws-auth-out">
-          <div class="auth-out-info">
-            <span class="env-dot warn" aria-hidden="true"></span>
-            <div class="auth-out-text">
-              <span class="auth-out-title" data-i18n="top-auth-title">未连接 Google 账号</span>
-              <span class="auth-out-sub" data-i18n="top-auth-sub">登录后可调用 Colab 云端算力</span>
-            </div>
-          </div>
-          <div class="btn-row" style="flex:none">
-            <button class="btn btn-secondary btn-sm" type="button" data-action="open-settings" data-i18n="btn-oauth-setup">OAuth 凭证</button>
-            <button class="btn btn-colab btn-sm" id="btn-signin" type="button" data-i18n="btn-signin">登录 Google</button>
-          </div>
-        </div>
-
-        <!-- Signed-in block -->
-        <div class="account-row" id="ws-auth-in" hidden>
-          <div class="account-user">
-            <div class="avatar" aria-hidden="true">J</div>
-            <div class="account-meta">
-              <div class="account-email">jecy.demo@gmail.com</div>
-              <div class="account-sub">Colab Pro · 84.5 / 100 CU</div>
-            </div>
-          </div>
-          <button class="btn btn-secondary btn-sm" id="btn-signout" type="button" data-i18n="btn-signout">退出</button>
-        </div>
-
-        <!-- Environment check block -->
-        <div class="group-divider">
-          <div class="card-head">
-            <div class="card-title-group">
-              <span class="form-label" data-i18n="ws-env-title">环境检测</span>
-              <span class="badge warn" id="env-summary-badge">待登录</span>
-            </div>
-            <div class="btn-row" style="flex:none">
-              <button class="btn btn-secondary btn-sm" id="btn-ws-recheck" type="button" data-i18n="btn-check">检测</button>
-              <button class="btn btn-secondary btn-sm" type="button" data-action="goto-logs" data-i18n="btn-view-details">详情</button>
-            </div>
-          </div>
-          <div class="env-grid" id="ws-env-grid"></div>
-        </div>
-      </div>
-    </section>
 
     <nav class="tabs" role="tablist" aria-label="Colab views">
       <button class="tab-btn" type="button" role="tab" id="tab-workspace" aria-selected="true" aria-controls="view-workspace" data-tab="workspace">
@@ -1456,115 +1248,81 @@
 
       <!-- TAB 1: WORKSPACE -->
       <section class="view" id="view-workspace" role="tabpanel" aria-labelledby="tab-workspace">
-        <!-- Workspace Locked Hint when signed out -->
-        <article class="card hero" id="card-ws-locked">
-          <div class="hero-head">
-            <div class="hero-icon">
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path fill="#F9AB00" d="M16.9414 4.9757a7.033 7.033 0 0 0-4.9308 2.0646 7.033 7.033 0 0 0-.1232 9.8068l2.395-2.395a3.6455 3.6455 0 0 1 5.1497-5.1478l2.397-2.3989a7.033 7.033 0 0 0-4.8877-1.9297z"/>
-                <path fill="#F9AB00" d="M7.07 4.9855a7.033 7.033 0 0 0-4.8878 1.9316l2.3911 2.3911a3.6434 3.6434 0 0 1 5.0227.1271l1.7341-2.9737-.0997-.0802A7.033 7.033 0 0 0 7.07 4.9855z"/>
-                <path fill="#E37400" d="M22.0793 7.1576l-2.3892 2.3911a3.6455 3.6455 0 0 1-5.1497 5.1497l-2.4067 2.4068a7.0362 7.0362 0 0 0 9.9456-9.9476z"/>
-                <path fill="#E37400" d="M1.932 7.1674a7.033 7.033 0 0 0-.002 9.6816l2.397-2.397a3.6434 3.6434 0 0 1-.004-4.8916z"/>
-                <path fill="#F9AB00" d="M9.596 14.5909c-1.38 1.3816-3.5863 1.411-5.0168.1134l-2.397 2.395c2.4693 2.3328 6.263 2.5753 9.0072.5455l.1368-.1115z"/>
-              </svg>
-            </div>
-            <div>
-              <h2 class="card-title" data-i18n="onboard-title">连接 Google Colab 云端显卡</h2>
-              <p class="card-sub" data-i18n="ws-locked-sub">请先在上方登录并确认环境正常，随后即可在此选择 GPU/TPU 并运行任务。</p>
-            </div>
+        <!-- Sign-in & Colab Connectivity Card -->
+        <article class="card card-highlight" id="card-auth-env">
+          <!-- Signed-out block -->
+          <div class="auth-out-row" id="ws-auth-out">
+            <button class="btn btn-colab btn-sm" id="btn-signin" type="button" data-i18n="btn-signin">登录 Google</button>
           </div>
-          <div class="chip-list">
-            <span class="chip">T4 · 16 GB</span>
-            <span class="chip">L4 · 24 GB</span>
-            <span class="chip">A100 · 40/80 GB</span>
-            <span class="chip">TPU v2-8</span>
-            <span class="chip">Drive</span>
+
+          <!-- Signed-in block -->
+          <div class="account-row" id="ws-auth-in" hidden>
+            <div class="account-user">
+              <div class="avatar" aria-hidden="true">J</div>
+              <div class="account-email">jecy.demo@gmail.com</div>
+            </div>
+            <button class="btn btn-secondary btn-sm" id="btn-signout" type="button" data-i18n="btn-signout">退出</button>
+          </div>
+
+          <!-- Colab connectivity check row -->
+          <div class="group-divider">
+            <div class="ping-row">
+              <div class="ping-info">
+                <span class="env-dot ok" id="colab-ping-dot" aria-hidden="true"></span>
+                <span class="ping-label" data-i18n="colab-conn">Colab 连通性</span>
+                <span class="badge ok ping-badge" id="colab-ping-badge">142 ms</span>
+              </div>
+              <button class="btn btn-secondary btn-sm" id="btn-ws-recheck" type="button" data-i18n="btn-check">检测</button>
+            </div>
           </div>
         </article>
 
-        <!-- Runtime Launcher Card (idle / error) -->
-        <article class="card" id="card-launcher" hidden>
+        <!-- Containers Group Card (shown when signed in) -->
+        <article class="card card-highlight" id="card-containers" hidden>
           <div class="card-head">
             <div class="card-title-group">
-              <h2 class="card-title" data-i18n="rt-select-title">选择云端硬件</h2>
+              <h2 class="card-title" data-i18n="containers-title">容器列表</h2>
             </div>
-            <span class="badge" id="selected-hw-badge">T4 GPU</span>
+            <span class="badge amber ping-badge" id="containers-cu-badge">剩余算力 84.5 CU</span>
           </div>
-          <div class="hw-grid" id="hw-grid"></div>
-          <div class="option-list">
-            <div class="switch-row">
-              <div class="switch-text">
-                <span class="switch-title" id="opt-highram-label" data-i18n="opt-highram">高内存模式 (High-RAM)</span>
-                <span class="switch-desc" data-i18n="opt-highram-desc">为大模型微调或数据预处理分配更大内存</span>
-              </div>
-              <button class="switch" id="sw-highram" type="button" role="switch" aria-checked="true" aria-labelledby="opt-highram-label"></button>
+
+          <div class="group-divider">
+            <div class="sub-head">
+              <span class="sub-title" data-i18n="rt-select-title">选择云端硬件</span>
+              <span class="badge" id="selected-hw-badge">T4 GPU</span>
             </div>
-            <div class="switch-row">
-              <div class="switch-text">
-                <span class="switch-title" id="opt-drive-label" data-i18n="opt-drive">自动挂载 Google Drive</span>
-                <span class="switch-desc" data-i18n="opt-drive-desc">开机后自动连接到 /content/drive/MyDrive</span>
+            <div class="hw-grid" id="hw-grid"></div>
+            <div class="option-list">
+              <div class="switch-row">
+                <div class="switch-text">
+                  <span class="switch-title" id="opt-highram-label" data-i18n="opt-highram">高内存模式 (High-RAM)</span>
+                  <span class="switch-desc" data-i18n="opt-highram-desc">为大模型微调或数据预处理分配更大内存</span>
+                </div>
+                <button class="switch" id="sw-highram" type="button" role="switch" aria-checked="true" aria-labelledby="opt-highram-label"></button>
               </div>
-              <button class="switch" id="sw-drive" type="button" role="switch" aria-checked="true" aria-labelledby="opt-drive-label"></button>
+              <div class="switch-row">
+                <div class="switch-text">
+                  <span class="switch-title" id="opt-drive-label" data-i18n="opt-drive">自动挂载 Google Drive</span>
+                  <span class="switch-desc" data-i18n="opt-drive-desc">开机后自动连接到 /content/drive/MyDrive</span>
+                </div>
+                <button class="switch" id="sw-drive" type="button" role="switch" aria-checked="true" aria-labelledby="opt-drive-label"></button>
+              </div>
             </div>
+            <button class="btn btn-colab btn-full" id="btn-start-runtime" type="button" data-i18n="btn-start-rt">启动 Colab 运行时</button>
           </div>
-          <button class="btn btn-colab btn-full" id="btn-start-runtime" type="button" data-i18n="btn-start-rt">启动 Colab 运行时</button>
         </article>
 
-        <!-- Running Runtime Card -->
-        <article class="card card-highlight" id="card-running" hidden>
+        <!-- Active Containers Card (shown when signed in) -->
+        <article class="card card-highlight" id="card-active-containers" hidden>
           <div class="card-head">
             <div class="card-title-group">
-              <span class="badge ok" id="running-gpu-badge">Tesla T4 · 16 GB</span>
+              <h2 class="card-title" data-i18n="containers-active">当前已开容器</h2>
             </div>
-            <span class="version-chip" id="running-timer">00:18:42</span>
+            <span class="badge ok ping-badge" id="active-container-count">1 个</span>
           </div>
-          <div class="chip-list">
-            <span class="chip" id="running-name">colab-t4-01</span>
-            <span class="chip" id="chip-highram" data-i18n="chip-highram">High-RAM</span>
-            <span class="chip" id="chip-drive" data-i18n="chip-drive">Drive 已挂载</span>
-          </div>
-          <div class="stat-grid">
-            <div class="stat-box">
-              <span class="stat-label" data-i18n="stat-vram">GPU 显存</span>
-              <span class="stat-value">4.2 / 15.0 GB</span>
-              <div class="meter-track"><div class="meter-fill" style="width: 28%"></div></div>
-            </div>
-            <div class="stat-box">
-              <span class="stat-label" data-i18n="stat-ram">系统内存</span>
-              <span class="stat-value">11.8 / 51.0 GB</span>
-              <div class="meter-track"><div class="meter-fill ok" style="width: 23%"></div></div>
-            </div>
-            <div class="stat-box">
-              <span class="stat-label" data-i18n="stat-disk">磁盘空间</span>
-              <span class="stat-value">34 / 112 GB</span>
-              <div class="meter-track"><div class="meter-fill info" style="width: 30%"></div></div>
-            </div>
-          </div>
-          <div class="btn-row">
-            <button class="btn btn-secondary btn-sm" type="button" data-toast="toast-terminal" data-i18n="btn-terminal">打开终端</button>
-            <button class="btn btn-secondary btn-sm" type="button" data-toast="toast-restart" data-i18n="btn-restart">重启内核</button>
-            <button class="btn btn-danger btn-sm" id="btn-stop-runtime" type="button" data-i18n="btn-stop-rt">释放机器</button>
-          </div>
+          <div class="container-card-list" id="active-container-list"></div>
         </article>
 
-        <!-- Quick Run & Recent Tasks Card -->
-        <article class="card" id="card-quick-run" hidden>
-          <div class="card-head">
-            <h2 class="card-title" data-i18n="quick-run-title">快速运行</h2>
-            <span class="badge ok" data-i18n="ws-synced">工作区已对齐</span>
-          </div>
-          <div class="path-pill" title="D:\orca\workspaces\orca-colab-plugin">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-              <path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>
-            </svg>
-            <span>D:\orca\workspaces\orca-colab-plugin</span>
-          </div>
-          <div class="input-row">
-            <input class="input mono" id="quick-cmd-input" type="text" value="python train.py --epochs 3" aria-label="Command">
-            <button class="btn btn-primary btn-sm" id="btn-run-cmd" type="button" data-i18n="btn-run-cmd">运行</button>
-          </div>
-          <ul class="item-list" id="task-list"></ul>
-        </article>
       </section>
 
       <!-- TAB 2: FILES & PORTS -->
@@ -1659,17 +1417,6 @@
         </article>
       </section>
     </main>
-
-    <!-- Pure UI Preview Switcher Bar for 0.0.1 -->
-    <footer class="preview-bar">
-      <span class="preview-label" data-i18n="preview-hint">0.0.1 纯界面预览：</span>
-      <div class="preview-pills" role="group" aria-label="Preview states">
-        <button class="preview-pill" type="button" data-preview="signed-out" aria-pressed="true" data-i18n="pv-out">未登录</button>
-        <button class="preview-pill" type="button" data-preview="idle" aria-pressed="false" data-i18n="pv-idle">空闲</button>
-        <button class="preview-pill" type="button" data-preview="running" aria-pressed="false" data-i18n="pv-run">运行中</button>
-        <button class="preview-pill" type="button" data-preview="error" aria-pressed="false" data-i18n="pv-err">报错</button>
-      </div>
-    </footer>
   </div>
 
   <!-- Toast feedback -->
@@ -1763,33 +1510,26 @@
           'err-desc': '请求 colaboratory.googleapis.com 超时，请检查网络连接或重新登录授权。',
           'err-recheck': '重新检测',
           'err-doctor': '查看体检',
-          'top-auth-title': '未连接 Google 账号',
-          'top-auth-sub': '登录后可调用 Colab 云端算力',
           'btn-check': '检测',
-          'ws-env-title': '环境检测',
-          'btn-view-details': '详情',
-          'onboard-title': '连接 Google Colab 云端显卡',
-          'ws-locked-sub': '请先在上方登录并确认环境正常，随后即可在此选择 GPU/TPU 并运行任务。',
+          'colab-conn': 'Colab 连通性',
           'btn-signin': '登录 Google',
-          'btn-oauth-setup': 'OAuth 凭证',
           'btn-signout': '退出',
+          'containers-title': '容器列表',
+          'containers-active': '当前已开容器',
+          'stat-cpu': 'CPU',
+          'stat-mem': '内存',
+          'stat-disk-usage': '硬盘',
+          'stat-gpu': 'GPU',
+          'containers-empty': '暂无已开启容器，可从上方开启',
           'rt-select-title': '选择云端硬件',
           'opt-highram': '高内存模式 (High-RAM)',
           'opt-highram-desc': '为大模型微调或数据预处理分配更大内存',
           'opt-drive': '自动挂载 Google Drive',
           'opt-drive-desc': '开机后自动连接到 /content/drive/MyDrive',
           'btn-start-rt': '启动 Colab 运行时',
-          'chip-highram': 'High-RAM',
-          'chip-drive': 'Drive 已挂载',
-          'stat-vram': 'GPU 显存',
-          'stat-ram': '系统内存',
-          'stat-disk': '磁盘空间',
-          'btn-terminal': '打开终端',
-          'btn-restart': '重启内核',
-          'btn-stop-rt': '释放机器',
-          'quick-run-title': '快速运行',
-          'ws-synced': '工作区已对齐',
-          'btn-run-cmd': '运行',
+          'btn-terminal': '终端',
+          'btn-restart': '重启',
+          'btn-release': '释放',
           'sync-title': '工作区代码同步',
           'sync-last': '上次同步：刚刚',
           'sync-local': '本地工作区',
@@ -1811,11 +1551,6 @@
           'filter-rt': '运行时',
           'filter-sync': '同步',
           'filter-net': '网络',
-          'preview-hint': '0.0.1 纯界面预览：',
-          'pv-out': '未登录',
-          'pv-idle': '空闲',
-          'pv-run': '运行中',
-          'pv-err': '报错',
           'settings-title': '插件设置（占位界面）',
           'set-auth': 'Google 登录方式',
           'auth-builtin': '内置一键登录',
@@ -1824,15 +1559,12 @@
           'set-cu-cap': '月度 CU 上限',
           'set-idle-min': '空闲释放提醒 (分钟)',
           'btn-done': '完成',
-          'toast-terminal': '界面预览：将在后续版本打开 Colab 交互终端',
-          'toast-restart': '界面预览：已模拟重启远端内核',
           'toast-push': '界面预览：已模拟将本地代码同步至 /content/workspace',
           'toast-pull': '界面预览：已模拟拉回远端输出目录',
           'toast-refresh-files': '界面预览：已刷新远端目录列表',
           'toast-copy-logs': '已复制当前日志内容（演示）',
           'toast-saved': '已保存界面预览设置',
-          'toast-recheck': '界面预览：环境体检完成',
-          'toast-need-runtime': '提示：当前无运行中实例，命令已加入模拟队列'
+          'toast-recheck': '界面预览：环境体检完成'
         },
         en: {
           'tab-workspace': 'Compute',
@@ -1842,33 +1574,26 @@
           'err-desc': 'Timed out reaching colaboratory.googleapis.com. Check network connection or sign in again.',
           'err-recheck': 'Recheck',
           'err-doctor': 'Run doctor',
-          'top-auth-title': 'Google account not connected',
-          'top-auth-sub': 'Sign in to launch Colab runtimes',
           'btn-check': 'Check',
-          'ws-env-title': 'Environment Check',
-          'btn-view-details': 'Details',
-          'onboard-title': 'Connect Google Colab GPUs',
-          'ws-locked-sub': 'Sign in and pass the environment check above to launch GPUs and run tasks here.',
+          'colab-conn': 'Colab Connectivity',
           'btn-signin': 'Sign in',
-          'btn-oauth-setup': 'OAuth Key',
           'btn-signout': 'Sign out',
+          'containers-title': 'Containers',
+          'containers-active': 'Running Containers',
+          'stat-cpu': 'CPU',
+          'stat-mem': 'RAM',
+          'stat-disk-usage': 'Disk',
+          'stat-gpu': 'GPU',
+          'containers-empty': 'No running containers yet',
           'rt-select-title': 'Select Hardware',
           'opt-highram': 'High-RAM Runtime',
           'opt-highram-desc': 'Allocate extra system memory for larger datasets and models',
           'opt-drive': 'Auto-mount Google Drive',
           'opt-drive-desc': 'Mount Drive at /content/drive/MyDrive on startup',
           'btn-start-rt': 'Launch Colab Runtime',
-          'chip-highram': 'High-RAM',
-          'chip-drive': 'Drive Mounted',
-          'stat-vram': 'GPU VRAM',
-          'stat-ram': 'System RAM',
-          'stat-disk': 'Disk',
           'btn-terminal': 'Terminal',
           'btn-restart': 'Restart',
-          'btn-stop-rt': 'Release',
-          'quick-run-title': 'Quick Run',
-          'ws-synced': 'Workspace synced',
-          'btn-run-cmd': 'Run',
+          'btn-release': 'Release',
           'sync-title': 'Workspace Sync',
           'sync-last': 'Last sync: just now',
           'sync-local': 'Local Workspace',
@@ -1890,11 +1615,6 @@
           'filter-rt': 'Runtime',
           'filter-sync': 'Sync',
           'filter-net': 'Network',
-          'preview-hint': '0.0.1 UI Preview:',
-          'pv-out': 'Signed out',
-          'pv-idle': 'Idle',
-          'pv-run': 'Running',
-          'pv-err': 'Error',
           'settings-title': 'Settings (UI Placeholder)',
           'set-auth': 'Google Sign-in Mode',
           'auth-builtin': 'Built-in Sign-in',
@@ -1903,24 +1623,21 @@
           'set-cu-cap': 'Monthly CU Cap',
           'set-idle-min': 'Idle Release Alert (min)',
           'btn-done': 'Done',
-          'toast-terminal': 'UI preview: interactive Colab terminal will open here later',
-          'toast-restart': 'UI preview: simulated remote kernel restart',
           'toast-push': 'UI preview: simulated workspace push to /content/workspace',
           'toast-pull': 'UI preview: simulated pulling outputs from Colab',
           'toast-refresh-files': 'UI preview: refreshed remote directory view',
           'toast-copy-logs': 'Logs copied (UI preview)',
           'toast-saved': 'Preview settings updated',
-          'toast-recheck': 'UI preview: doctor checks completed',
-          'toast-need-runtime': 'Preview: no running runtime; queued mock task'
+          'toast-recheck': 'UI preview: doctor checks completed'
         }
       };
 
       const HARDWARE = [
-        { id: 'T4', name: 'T4 GPU', full: 'Tesla T4 · 16 GB', rate: '~1.96 CU/h', specZh: '16 GB 显存 · 性价比首选', specEn: '16 GB VRAM · Everyday training' },
-        { id: 'L4', name: 'L4 GPU', full: 'NVIDIA L4 · 24 GB', rate: '~4.82 CU/h', specZh: '24 GB 显存 · 推理/微调', specEn: '24 GB VRAM · Inference & tuning' },
-        { id: 'A100', name: 'A100 GPU', full: 'A100 · 40/80 GB', rate: '~13.08 CU/h', specZh: '40/80 GB · 大模型训练', specEn: '40/80 GB · Heavy training' },
-        { id: 'TPU', name: 'TPU v2-8', full: 'TPU v2-8 · 64 GB', rate: '~1.76 CU/h', specZh: '64 GB HBM · JAX/PyTorch', specEn: '64 GB HBM · JAX/PyTorch' },
-        { id: 'CPU', name: 'CPU', full: 'Standard CPU', rate: '0.07 CU/h', specZh: '轻量调试与环境配置', specEn: 'Light setup & debugging' }
+        { id: 'T4', name: 'T4 GPU', full: 'Tesla T4 · 16 GB', rate: '~1.96 CU/h', specZh: '16 GB 显存 · 性价比首选', specEn: '16 GB VRAM · Everyday training', vcpu: 8, memHi: 51.0, memStd: 12.7, disk: 112, vram: 15.0 },
+        { id: 'L4', name: 'L4 GPU', full: 'NVIDIA L4 · 24 GB', rate: '~4.82 CU/h', specZh: '24 GB 显存 · 推理/微调', specEn: '24 GB VRAM · Inference & tuning', vcpu: 12, memHi: 53.0, memStd: 22.5, disk: 201, vram: 22.5 },
+        { id: 'A100', name: 'A100 GPU', full: 'A100 · 40/80 GB', rate: '~13.08 CU/h', specZh: '40/80 GB · 大模型训练', specEn: '40/80 GB · Heavy training', vcpu: 12, memHi: 83.5, memStd: 40.0, disk: 235, vram: 40.0 },
+        { id: 'TPU', name: 'TPU v2-8', full: 'TPU v2-8 · 64 GB', rate: '~1.76 CU/h', specZh: '64 GB HBM · JAX/PyTorch', specEn: '64 GB HBM · JAX/PyTorch', vcpu: 40, memHi: 334.6, memStd: 334.6, disk: 225, vram: 64.0 },
+        { id: 'CPU', name: 'CPU', full: 'Standard CPU', rate: '0.07 CU/h', specZh: '轻量调试与环境配置', specEn: 'Light setup & debugging', vcpu: 2, memHi: 25.5, memStd: 12.7, disk: 108, vram: null }
       ];
 
       const REMOTE_DIRS = {
@@ -1951,14 +1668,24 @@
         highRam: true,
         mountDrive: true,
         respectIgnore: true,
+        pingMs: 142,
+        cuRemaining: 84.5,
+        nextContainerSeq: 2,
+        containers: [
+          {
+            id: 'colab-t4-01',
+            hwId: 'T4',
+            hwName: 'T4 GPU',
+            highRam: true,
+            cpu: 32,
+            mem: 46,
+            disk: 28,
+            gpu: 64
+          }
+        ],
         authMode: 'builtin',
         currentDir: '/content',
         logFilter: 'all',
-        expandedTask: 0,
-        tasks: [
-          { cmd: 'python train.py --epochs 3', status: 'running', duration: '00:02:14', output: 'Epoch 2/3 - loss: 0.1482 - val_acc: 0.9410 [Tesla T4]' },
-          { cmd: 'pip install -r requirements.txt', status: 'done', duration: '00:00:19', output: 'Successfully installed torch-2.5.1 transformers-4.46.0' }
-        ],
         ports: [
           { remote: 7860, local: 7860, label: 'Gradio', active: true }
         ],
@@ -1999,25 +1726,12 @@
       }
 
       function renderStatusAndCards() {
-        const hwObj = HARDWARE.find(h => h.id === state.hw) || HARDWARE[0];
         const isOut = state.preview === 'signed-out';
-        const isRunning = state.preview === 'running';
         $('error-banner').hidden = state.preview !== 'error';
-        $('card-auth-env').classList.toggle('is-highlight', isOut);
         $('ws-auth-out').hidden = !isOut;
         $('ws-auth-in').hidden = isOut;
-        $('card-ws-locked').hidden = !isOut;
-        $('card-launcher').hidden = isOut || isRunning;
-        $('card-running').hidden = !isRunning;
-        $('card-quick-run').hidden = isOut;
-
-        $('running-gpu-badge').textContent = hwObj.full;
-        $('chip-highram').hidden = !state.highRam;
-        $('chip-drive').hidden = !state.mountDrive;
-
-        qsa('.preview-pill').forEach(btn => {
-          btn.setAttribute('aria-pressed', String(btn.dataset.preview === state.preview));
-        });
+        $('card-containers').hidden = isOut;
+        $('card-active-containers').hidden = isOut;
       }
 
       function renderHardware() {
@@ -2046,42 +1760,116 @@
         $('selected-hw-badge').textContent = (HARDWARE.find(h => h.id === state.hw) || HARDWARE[0]).name;
       }
 
-      function renderTasks() {
-        const list = $('task-list');
-        list.innerHTML = '';
-        state.tasks.forEach((task, idx) => {
-          const li = document.createElement('li');
-          li.className = 'list-row';
-          const badgeCls = task.status === 'running' ? 'amber' : 'ok';
-          const badgeTxt = task.status === 'running'
-            ? (state.lang === 'zh' ? '运行中' : 'Running')
-            : (state.lang === 'zh' ? '已完成' : 'Done');
-          const expanded = state.expandedTask === idx;
-          li.innerHTML = `
-            <div class="list-row-top">
-              <div class="list-row-title">
-                <span class="badge ${badgeCls}">${badgeTxt}</span>
-                <code></code>
+      const CONTAINER_METRICS = [
+        { key: 'cpu', labelKey: 'stat-cpu', fillCls: 'info' },
+        { key: 'mem', labelKey: 'stat-mem', fillCls: 'ok' },
+        { key: 'disk', labelKey: 'stat-disk-usage', fillCls: '' },
+        { key: 'gpu', labelKey: 'stat-gpu', fillCls: '' }
+      ];
+
+      function formatMetricDetail(c, hwObj, key, pct) {
+        if (!hwObj) return '';
+        if (key === 'cpu') {
+          const used = (hwObj.vcpu * pct) / 100;
+          const unit = state.lang === 'zh' ? '核' : 'vCPU';
+          return `${used.toFixed(1)} / ${hwObj.vcpu} ${unit}`;
+        }
+        if (key === 'mem') {
+          const total = c.highRam === false ? hwObj.memStd : hwObj.memHi;
+          const used = (total * pct) / 100;
+          return `${used.toFixed(1)} / ${total.toFixed(1)} GB`;
+        }
+        if (key === 'disk') {
+          const used = Math.round((hwObj.disk * pct) / 100);
+          return `${used} / ${hwObj.disk} GB`;
+        }
+        if (key === 'gpu' && hwObj.vram != null) {
+          const used = (hwObj.vram * pct) / 100;
+          return `${used.toFixed(1)} / ${hwObj.vram.toFixed(1)} GB`;
+        }
+        return '';
+      }
+
+      function renderContainers() {
+        $('containers-cu-badge').textContent = state.lang === 'zh'
+          ? `剩余算力 ${state.cuRemaining.toFixed(1)} CU`
+          : `${state.cuRemaining.toFixed(1)} CU left`;
+
+        const countBadge = $('active-container-count');
+        countBadge.className = state.containers.length ? 'badge ok ping-badge' : 'badge ping-badge';
+        countBadge.textContent = state.lang === 'zh'
+          ? `${state.containers.length} 个`
+          : String(state.containers.length);
+
+        const activeList = $('active-container-list');
+        activeList.innerHTML = '';
+        if (!state.containers.length) {
+          const empty = document.createElement('div');
+          empty.className = 'container-empty';
+          empty.textContent = t('containers-empty');
+          activeList.appendChild(empty);
+          return;
+        }
+
+        for (const c of state.containers) {
+          const card = document.createElement('div');
+          card.className = 'container-card';
+
+          const hwObj = HARDWARE.find(h => h.id === c.hwId);
+          const rate = c.rate || hwObj?.rate || '';
+          const metrics = CONTAINER_METRICS.filter(m => m.key !== 'gpu' || (c.hwId !== 'CPU' && c.gpu != null));
+          const metricsHtml = metrics.map(m => {
+            const pct = Math.max(0, Math.min(100, Number(c[m.key]) || 0));
+            const detail = formatMetricDetail(c, hwObj, m.key, pct);
+            return `
+              <div class="metric-box">
+                <div class="metric-top">
+                  <span class="metric-label">${t(m.labelKey)}</span>
+                  <span class="metric-val">${pct}%</span>
+                </div>
+                ${detail ? `<span class="metric-detail">${detail}</span>` : ''}
+                <div class="meter-track"><div class="meter-fill ${m.fillCls}" style="width: ${pct}%"></div></div>
               </div>
-              <div class="list-row-meta">
-                <span>${task.duration}</span>
-                <button class="btn btn-secondary btn-sm" type="button">${expanded ? (state.lang === 'zh' ? '收起' : 'Hide') : (state.lang === 'zh' ? '日志' : 'Log')}</button>
+            `;
+          }).join('');
+
+          card.innerHTML = `
+            <div class="container-card-head">
+              <div class="container-card-id">
+                <span class="env-dot ok" aria-hidden="true"></span>
+                <span class="container-name"></span>
+                <span class="badge ok">${c.hwName}</span>
               </div>
+              ${rate ? `<span class="hw-rate">${rate}</span>` : ''}
+            </div>
+            <div class="container-metrics">${metricsHtml}</div>
+            <div class="container-actions" role="group">
+              <button class="btn btn-secondary btn-sm" type="button" data-action="terminal">${t('btn-terminal')}</button>
+              <button class="btn btn-secondary btn-sm" type="button" data-action="restart">${t('btn-restart')}</button>
+              <button class="btn btn-danger btn-sm" type="button" data-action="release">${t('btn-release')}</button>
             </div>
           `;
-          li.querySelector('code').textContent = task.cmd;
-          li.querySelector('button').addEventListener('click', () => {
-            state.expandedTask = expanded ? -1 : idx;
-            renderTasks();
-          });
-          if (expanded) {
-            const pre = document.createElement('div');
-            pre.className = 'task-output';
-            pre.textContent = task.output;
-            li.appendChild(pre);
+          card.querySelector('.container-name').textContent = c.id;
+          const actions = card.querySelector('.container-actions');
+          actions.setAttribute('aria-label', c.id);
+          function report(zh, en) {
+            addMockLog('rt', zh, en);
+            showToast(state.lang === 'zh' ? zh : en);
           }
-          list.appendChild(li);
-        });
+          actions.querySelector('[data-action="terminal"]').addEventListener('click', () => {
+            report(`界面预览：${c.id} 的终端尚未接入`, `UI preview: terminal unavailable for ${c.id}`);
+          });
+          actions.querySelector('[data-action="restart"]').addEventListener('click', () => {
+            report(`界面预览：已模拟重启 ${c.id}`, `UI preview: simulated restart of ${c.id}`);
+          });
+          actions.querySelector('[data-action="release"]').addEventListener('click', () => {
+            state.containers = state.containers.filter(item => item.id !== c.id);
+            renderContainers();
+            setPreview(state.containers.length ? 'running' : 'idle');
+            report(`界面预览：已释放 ${c.id}`, `UI preview: released ${c.id}`);
+          });
+          activeList.appendChild(card);
+        }
       }
 
       function renderRemoteFiles() {
@@ -2153,50 +1941,24 @@
 
       function getDoctorItems() {
         const isErr = state.preview === 'error';
-        const isOut = state.preview === 'signed-out';
         return state.lang === 'zh'
           ? [
-              { shortName: '网络连通', name: 'Google 网络连通', detail: isErr ? '网络请求超时 (模拟)' : '网络连通正常', cls: isErr ? 'danger' : 'ok', status: isErr ? '失败' : '正常' },
-              { shortName: 'Google 授权', name: 'Google OAuth 授权', detail: isOut ? '尚未登录 Google 账号' : '已持有本地令牌占位', cls: isOut ? 'warn' : 'ok', status: isOut ? '待登录' : '就绪' },
-              { shortName: 'Colab API', name: 'Colab API 接口探测', detail: 'colaboratory.googleapis.com / v1beta', cls: isErr ? 'danger' : 'ok', status: isErr ? '受阻' : '可达' },
-              { shortName: '本地工具', name: 'Windows 本地打包工具', detail: '内置 tar / bsdtar 路径检查占位', cls: 'ok', status: '就绪' }
+              { name: 'Colab 连通性', detail: isErr ? '请求 colab.research.google.com 超时 (模拟)' : `colab.research.google.com (${state.pingMs} ms)`, cls: isErr ? 'danger' : 'ok', status: isErr ? '超时' : `${state.pingMs} ms` }
             ]
           : [
-              { shortName: 'Network', name: 'Network Reachability', detail: isErr ? 'Network request timed out (demo)' : 'Connection ready', cls: isErr ? 'danger' : 'ok', status: isErr ? 'Failed' : 'OK' },
-              { shortName: 'OAuth', name: 'Google OAuth Sign-in', detail: isOut ? 'Not signed in yet' : 'Local token placeholder ready', cls: isOut ? 'warn' : 'ok', status: isOut ? 'Pending' : 'OK' },
-              { shortName: 'Colab API', name: 'Colab API Reachability', detail: 'colaboratory.googleapis.com / v1beta', cls: isErr ? 'danger' : 'ok', status: isErr ? 'Blocked' : 'OK' },
-              { shortName: 'Archive', name: 'Windows Archive Tool', detail: 'tar / bsdtar path check placeholder', cls: 'ok', status: 'OK' }
+              { name: 'Colab Connectivity', detail: isErr ? 'Request to colab.research.google.com timed out (demo)' : `colab.research.google.com (${state.pingMs} ms)`, cls: isErr ? 'danger' : 'ok', status: isErr ? 'Timeout' : `${state.pingMs} ms` }
             ];
       }
 
       function renderDoctor() {
         const items = getDoctorItems();
         const isErr = state.preview === 'error';
-        const isOut = state.preview === 'signed-out';
 
-        const summary = $('env-summary-badge');
-        summary.className = `badge ${isErr ? 'danger' : (isOut ? 'warn' : 'ok')}`;
-        summary.textContent = isErr
-          ? (state.lang === 'zh' ? '异常' : 'Issue')
-          : (isOut ? (state.lang === 'zh' ? '待登录' : 'Sign in') : (state.lang === 'zh' ? '环境正常' : 'Ready'));
-
-        const envGrid = $('ws-env-grid');
-        envGrid.innerHTML = '';
-        for (const item of items) {
-          const cell = document.createElement('div');
-          cell.className = 'env-cell';
-          cell.title = item.detail;
-          cell.innerHTML = `
-            <span class="env-cell-main">
-              <span class="env-dot ${item.cls}" aria-hidden="true"></span>
-              <span class="env-label"></span>
-            </span>
-            <span class="env-status ${item.cls}"></span>
-          `;
-          cell.querySelector('.env-label').textContent = item.shortName;
-          cell.querySelector('.env-status').textContent = item.status;
-          envGrid.appendChild(cell);
-        }
+        const dot = $('colab-ping-dot');
+        dot.className = `env-dot ${isErr ? 'danger' : 'ok'}`;
+        const badge = $('colab-ping-badge');
+        badge.className = `badge ping-badge ${isErr ? 'danger' : 'ok'}`;
+        badge.textContent = isErr ? (state.lang === 'zh' ? '超时' : 'Timeout') : `${state.pingMs} ms`;
 
         const list = $('doctor-list');
         list.innerHTML = '';
@@ -2254,8 +2016,8 @@
       function renderAll() {
         renderI18n();
         renderStatusAndCards();
+        renderContainers();
         renderHardware();
-        renderTasks();
         renderRemoteFiles();
         renderPorts();
         renderDoctor();
@@ -2265,11 +2027,6 @@
       // Tabs & Navigation
       qsa('.tab-btn').forEach(btn => {
         btn.addEventListener('click', () => switchTab(btn.dataset.tab));
-      });
-
-      // Preview switcher pills
-      qsa('.preview-pill').forEach(btn => {
-        btn.addEventListener('click', () => setPreview(btn.dataset.preview));
       });
 
       // Language toggle
@@ -2316,12 +2073,23 @@
       });
       $('btn-signout').addEventListener('click', () => setPreview('signed-out'));
       $('btn-start-runtime').addEventListener('click', () => {
+        const hwObj = HARDWARE.find(h => h.id === state.hw) || HARDWARE[0];
+        const seq = String(state.nextContainerSeq++).padStart(2, '0');
+        const newId = `colab-${hwObj.id.toLowerCase()}-${seq}`;
+        state.containers.unshift({
+          id: newId,
+          hwId: hwObj.id,
+          hwName: hwObj.name,
+          highRam: state.highRam,
+          cpu: hwObj.id === 'CPU' ? 38 : 26,
+          mem: hwObj.id === 'CPU' ? 42 : 39,
+          disk: 22,
+          gpu: hwObj.id === 'CPU' ? null : 48
+        });
+        renderContainers();
         setPreview('running');
-        addMockLog('rt', `界面预览：已启动 ${state.hw} 运行时`, `UI preview: launched ${state.hw} runtime`);
-      });
-      $('btn-stop-runtime').addEventListener('click', () => {
-        setPreview('idle');
-        addMockLog('rt', `界面预览：已释放 ${state.hw} 运行时`, `UI preview: released ${state.hw} runtime`);
+        addMockLog('rt', `界面预览：已开启容器 ${newId} (${hwObj.name})`, `UI preview: launched container ${newId} (${hwObj.name})`);
+        showToast(state.lang === 'zh' ? `界面预览：已开启 ${hwObj.name} 容器` : `UI preview: launched ${hwObj.name} container`);
       });
 
       // Switches
@@ -2338,22 +2106,6 @@
       $('sw-ignore').addEventListener('click', e => {
         state.respectIgnore = !state.respectIgnore;
         e.currentTarget.setAttribute('aria-checked', String(state.respectIgnore));
-      });
-
-      // Quick Run
-      $('btn-run-cmd').addEventListener('click', () => {
-        const cmd = $('quick-cmd-input').value.trim();
-        if (!cmd) return;
-        state.tasks.unshift({
-          cmd,
-          status: state.preview === 'running' ? 'running' : 'done',
-          duration: '00:00:01',
-          output: state.lang === 'zh' ? `[界面预览] 已提交命令: ${cmd}` : `[UI preview] Submitted command: ${cmd}`
-        });
-        state.expandedTask = 0;
-        renderTasks();
-        addMockLog('rt', `提交命令: ${cmd}`, `Submitted: ${cmd}`);
-        if (state.preview !== 'running') showToast(t('toast-need-runtime'));
       });
 
       // File breadcrumbs
@@ -2382,6 +2134,9 @@
 
       // Doctor & Logs actions
       const runDoctorRecheck = () => {
+        if (state.preview !== 'error') {
+          state.pingMs = 115 + ((state.pingMs - 115 + 17) % 45);
+        }
         renderDoctor();
         showToast(t('toast-recheck'));
       };
