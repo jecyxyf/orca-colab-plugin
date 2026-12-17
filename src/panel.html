@@ -148,8 +148,8 @@
     }
 
     .brand-logo {
-      width: 24px;
-      height: 24px;
+      width: 26px;
+      height: 26px;
       flex: none;
     }
 
@@ -168,7 +168,7 @@
 
     .brand-title {
       margin: 0;
-      font-size: 13px;
+      font-size: 16px;
       font-weight: 700;
       line-height: 1.25;
       white-space: nowrap;
@@ -178,11 +178,11 @@
 
     .version-chip {
       flex: none;
-      padding: 1px 5px;
+      padding: 1px 6px;
       border-radius: 999px;
       background: var(--secondary);
       color: var(--muted);
-      font-size: 10px;
+      font-size: 11px;
       font-weight: 600;
       font-variant-numeric: tabular-nums;
     }
@@ -192,40 +192,6 @@
       align-items: center;
       gap: 4px;
       flex: none;
-    }
-
-    .status-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      padding: 3px 8px;
-      border-radius: 999px;
-      font-size: 11px;
-      font-weight: 600;
-      background: var(--secondary);
-      color: var(--muted);
-      white-space: nowrap;
-    }
-
-    .status-pill[data-tone="ok"] { background: var(--ok-soft); color: var(--ok); }
-    .status-pill[data-tone="warn"] { background: var(--colab-soft); color: var(--colab-ink); }
-    .status-pill[data-tone="danger"] { background: var(--danger-soft); color: var(--danger); }
-
-    .status-dot {
-      width: 6px;
-      height: 6px;
-      border-radius: 50%;
-      background: currentColor;
-      flex: none;
-    }
-
-    .status-pill[data-tone="ok"] .status-dot {
-      animation: pulse-dot 2s ease-in-out infinite;
-    }
-
-    @keyframes pulse-dot {
-      0%, 100% { opacity: 1; transform: scale(1); }
-      50% { opacity: .45; transform: scale(.85); }
     }
 
     .icon-btn {
@@ -1271,10 +1237,6 @@
         </div>
       </div>
       <div class="topbar-right">
-        <span class="status-pill" id="top-status" data-tone="neutral">
-          <span class="status-dot" aria-hidden="true"></span>
-          <span id="top-status-text">未登录</span>
-        </span>
         <button class="icon-btn" id="btn-lang" type="button" title="Switch language">EN</button>
         <button class="icon-btn" id="btn-settings" type="button" aria-haspopup="dialog" aria-controls="settings-dialog">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -1740,10 +1702,6 @@
           'set-cu-cap': '月度 CU 上限',
           'set-idle-min': '空闲释放提醒 (分钟)',
           'btn-done': '完成',
-          'status-out': '未登录',
-          'status-idle': '已就绪',
-          'status-run': '运行中',
-          'status-err': '连接受阻',
           'toast-terminal': '界面预览：将在后续版本打开 Colab 交互终端',
           'toast-restart': '界面预览：已模拟重启远端内核',
           'toast-push': '界面预览：已模拟将本地代码同步至 /content/workspace',
@@ -1826,10 +1784,6 @@
           'set-cu-cap': 'Monthly CU Cap',
           'set-idle-min': 'Idle Release Alert (min)',
           'btn-done': 'Done',
-          'status-out': 'Signed out',
-          'status-idle': 'Ready',
-          'status-run': 'Running',
-          'status-err': 'Blocked',
           'toast-terminal': 'UI preview: interactive Colab terminal will open here later',
           'toast-restart': 'UI preview: simulated remote kernel restart',
           'toast-push': 'UI preview: simulated workspace push to /content/workspace',
@@ -1928,24 +1882,7 @@
       }
 
       function renderStatusAndCards() {
-        const pill = $('top-status');
-        const statusText = $('top-status-text');
         const hwObj = HARDWARE.find(h => h.id === state.hw) || HARDWARE[0];
-
-        if (state.preview === 'signed-out') {
-          pill.dataset.tone = 'neutral';
-          statusText.textContent = t('status-out');
-        } else if (state.preview === 'idle') {
-          pill.dataset.tone = 'warn';
-          statusText.textContent = t('status-idle');
-        } else if (state.preview === 'running') {
-          pill.dataset.tone = 'ok';
-          statusText.textContent = `${hwObj.id} · ${t('status-run')}`;
-        } else {
-          pill.dataset.tone = 'danger';
-          statusText.textContent = t('status-err');
-        }
-
         const isOut = state.preview === 'signed-out';
         const isRunning = state.preview === 'running';
         $('error-banner').hidden = state.preview !== 'error';
