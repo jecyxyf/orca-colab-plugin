@@ -6,7 +6,6 @@ import {
   fetchColabAccountInfo,
   generatePkcePair,
   getRequestedScopes,
-  normalizeSubscriptionTier,
   probeColabConnectivity,
   startLoopbackAuthServer,
   stripXssiPrefix,
@@ -58,16 +57,15 @@ describe('colab-oauth helpers', () => {
   });
 
   test('probeColabConnectivity handles reachable and unreachable hosts', async () => {
+    const requested: string[] = [];
     const okResult = await probeColabConnectivity({
       fetchFn: async input => {
-        const url = String(input);
-        return new Response('', { status: url.includes('colaboratory.googleapis.com') ? 401 : 200 });
+        requested.push(String(input));
+        return new Response('', { status: 200 });
       },
     });
     assert.equal(okResult.ok, true);
-    assert.equal(okResult.colabStatus, 200);
-    assert.equal(okResult.apiReachable, true);
-    assert.equal(okResult.apiStatus, 401);
+    assert.deepEqual(requested, ['https://colab.research.google.com/']);
     assert.ok(typeof okResult.pingMs === 'number' && okResult.pingMs >= 1);
 
     const errResult = await probeColabConnectivity({
@@ -80,84 +78,38 @@ describe('colab-oauth helpers', () => {
     assert.match(errResult.error ?? '', /ETIMEDOUT/);
   });
 
-  test('fetchColabAccountInfo merges subscription, user-info, and ccu-info with XSSI prefix', async () => {
-    assert.equal(normalizeSubscriptionTier('SUBSCRIPTION_TIER_PRO_PLUS'), 'pro_plus');
-    assert.equal(normalizeSubscriptionTier('SUBSCRIPTION_TIER_FREE'), 'free');
+  test('fetchColabAccountInfo parses ccu-info with XSSI prefix and handles errors', async () => {
     assert.equal(stripXssiPrefix(")]}'\n{\"a\":1}"), '{"a":1}');
 
-    const primary = await fetchColabAccountInfo({
+    const okInfo = await fetchColabAccountInfo({
       accessToken: 'tok-1',
-      fetchFn: async input => {
-        const url = String(input);
-        if (url.includes('v1beta/subscription')) {
-          return new Response(JSON.stringify({ name: 'subscription', tier: 'SUBSCRIPTION_TIER_PRO_PLUS' }), {
-            status: 200,
-          });
-        }
-        if (url.includes('v1/user-info')) {
-          return new Response(
-            ")]}'\n" +
-              JSON.stringify({
-                subscriptionTier: 'SUBSCRIPTION_TIER_PRO_PLUS',
-                paidComputeUnitsBalance: 412.5,
-                eligibleAccelerators: [
-                  { variant: 'GPU', models: ['T4', 'L4', 'A100', 'H100'] },
-                  { variant: 'TPU', models: ['V5E-1', 'V6E-1'] },
-                ],
-              }),
-            { status: 200 }
-          );
-        }
-        return new Response('', { status: 404 });
-      },
-    });
-    assert.equal(primary.tier, 'pro_plus');
-    assert.equal(primary.cuBalance, 412.5);
-    assert.deepEqual(primary.eligibleModels, ['T4', 'L4', 'A100', 'H100', 'V5E1', 'V6E1']);
-    assert.equal(primary.source, 'subscription+user-info');
-
-    const fallback = await fetchColabAccountInfo({
-      accessToken: 'tok-2',
       fetchFn: async (input, init) => {
         const url = String(input);
         const headers = new Headers(init?.headers);
-        if (url.includes('v1beta/subscription')) {
-          return new Response(JSON.stringify({ tier: 'SUBSCRIPTION_TIER_PRO' }), { status: 200 });
-        }
-        if (url.includes('v1/user-info')) {
-          assert.match(url, /get_ccu_consumption_info=true/);
-          return new Response('forbidden', { status: 403 });
-        }
-        if (url.includes('tun/m/ccu-info')) {
-          assert.match(url, /authuser=0/);
-          assert.equal(headers.get('X-Colab-Client-Agent'), 'colab-cli');
-          assert.equal(headers.get('X-Colab-Tunnel'), null);
-          return new Response(
-            ")]}'\n" +
-              JSON.stringify({
-                currentBalance: 88.25,
-                eligibleGpus: ['T4', 'L4'],
-                ineligibleGpus: ['A100', 'H100'],
-                eligibleTpus: ['v5e-1'],
-              }),
-            { status: 200 }
-          );
-        }
-        return new Response('', { status: 404 });
+        assert.match(url, /tun\/m\/ccu-info\?authuser=0$/);
+        assert.equal(headers.get('X-Colab-Client-Agent'), 'colab-cli');
+        assert.equal(headers.get('Authorization'), 'Bearer tok-1');
+        return new Response(
+          ")]}'\n" +
+            JSON.stringify({
+              currentBalance: 88.25,
+              eligibleGpus: ['T4', 'L4', 'NVIDIA_TESLA_A100'],
+              eligibleTpus: ['v5e-1', 'v6e-1'],
+            }),
+          { status: 200 }
+        );
       },
     });
-    assert.equal(fallback.tier, 'pro');
-    assert.equal(fallback.cuBalance, 88.25);
-    assert.deepEqual(fallback.eligibleModels, ['T4', 'L4', 'V5E1']);
-    assert.deepEqual(fallback.ineligibleModels, ['A100', 'H100']);
-    assert.equal(fallback.source, 'subscription+ccu-info');
+    assert.equal(okInfo.cuBalance, 88.25);
+    assert.deepEqual(okInfo.eligibleModels, ['T4', 'L4', 'A100', 'V5E1', 'V6E1']);
+    assert.equal(okInfo.error, undefined);
 
     const failed = await fetchColabAccountInfo({
-      accessToken: 'tok-3',
+      accessToken: 'tok-2',
       fetchFn: async () => new Response('unauthorized', { status: 401 }),
     });
-    assert.equal(failed.tier, null);
-    assert.equal(failed.source, null);
+    assert.equal(failed.cuBalance, null);
+    assert.equal(failed.eligibleModels, null);
     assert.match(failed.error ?? '', /401/);
   });
 });
@@ -199,9 +151,9 @@ describe('colab worker handlers', () => {
       assert.equal(boot.settings.cuCap, 250);
       assert.equal(host.data().secrets['colab.oauth.customSecret'], 'my-secret');
 
-      const conn = (await worker.request('colab.connectivity.check')) as { ok: boolean; colabStatus: number };
+      const conn = (await worker.request('colab.connectivity.check')) as { ok: boolean; pingMs: number };
       assert.equal(conn.ok, true);
-      assert.equal(conn.colabStatus, 200);
+      assert.ok(conn.pingMs >= 1);
     } finally {
       await worker.deactivate();
     }
@@ -395,12 +347,10 @@ describe('colab worker handlers', () => {
     }
   });
 
-  test('colab.account.info returns signedOut when anonymous and live account summary when signed in', async () => {
+  test('bootstrap includes account quota summary when signed in and rejects removed colab.account.info', async () => {
     const anonWorker = await mountWorker({ default: createWorkerRuntime() }, { host: mockHost() });
     try {
-      const anonRes = (await anonWorker.request('colab.account.info')) as { signedIn: boolean; account: null };
-      assert.equal(anonRes.signedIn, false);
-      assert.equal(anonRes.account, null);
+      await assert.rejects(() => anonWorker.request('colab.account.info'));
     } finally {
       await anonWorker.deactivate();
     }
@@ -429,16 +379,13 @@ describe('colab worker handlers', () => {
         default: createWorkerRuntime({
           fetchFn: async input => {
             const url = String(input);
-            if (url.includes('v1beta/subscription')) {
-              return new Response(JSON.stringify({ name: 'subscription', tier: 'SUBSCRIPTION_TIER_PRO' }), { status: 200 });
-            }
-            if (url.includes('v1/user-info')) {
+            if (url.includes('tun/m/ccu-info')) {
               return new Response(
-                JSON.stringify({
-                  subscriptionTier: 'SUBSCRIPTION_TIER_PRO',
-                  paidComputeUnitsBalance: 97.5,
-                  eligibleAccelerators: [{ variant: 'GPU', models: ['T4', 'L4', 'A100'] }],
-                }),
+                ")]}'\n" +
+                  JSON.stringify({
+                    currentBalance: 97.5,
+                    eligibleGpus: ['T4', 'L4', 'A100'],
+                  }),
                 { status: 200 }
               );
             }
@@ -451,20 +398,11 @@ describe('colab worker handlers', () => {
     try {
       const boot = (await signedWorker.request('colab.bootstrap')) as {
         signedIn: boolean;
-        account: { tier: string; cuBalance: number; eligibleModels: string[] };
+        account: { cuBalance: number; eligibleModels: string[] };
       };
       assert.equal(boot.signedIn, true);
-      assert.equal(boot.account.tier, 'pro');
       assert.equal(boot.account.cuBalance, 97.5);
       assert.deepEqual(boot.account.eligibleModels, ['T4', 'L4', 'A100']);
-
-      const info = (await signedWorker.request('colab.account.info')) as {
-        signedIn: boolean;
-        account: { tier: string; cuBalance: number };
-      };
-      assert.equal(info.signedIn, true);
-      assert.equal(info.account.tier, 'pro');
-      assert.equal(info.account.cuBalance, 97.5);
     } finally {
       await signedWorker.deactivate();
     }

@@ -19,32 +19,17 @@ export type TokenPayload = {
 
 export type UserProfile = {
   email: string;
-  name?: string;
-  picture?: string;
 };
 
 export type ConnectivityResult = {
   ok: boolean;
   pingMs: number | null;
-  colabStatus?: number;
-  apiReachable: boolean;
-  apiStatus?: number;
-  checkedAt: number;
   error?: string;
 };
 
-export type SubscriptionTier = 'free' | 'pro' | 'pro_plus';
-
 export type ColabAccountInfo = {
-  tier: SubscriptionTier | null;
-  rawTier: string | null;
   cuBalance: number | null;
   eligibleModels: string[] | null;
-  ineligibleModels: string[] | null;
-  consumptionRateHourly: number | null;
-  assignmentsCount: number | null;
-  source: string | null;
-  fetchedAt: number;
   error?: string;
 };
 
@@ -58,9 +43,6 @@ const GOOGLE_AUTH_URI = 'https://accounts.google.com/o/oauth2/v2/auth';
 const GOOGLE_TOKEN_URI = 'https://oauth2.googleapis.com/token';
 const GOOGLE_USERINFO_URI = 'https://www.googleapis.com/oauth2/v2/userinfo';
 const COLAB_WEB_URL = 'https://colab.research.google.com/';
-const COLAB_API_URL = 'https://colaboratory.googleapis.com/v1beta/runtimes';
-const COLAB_SUBSCRIPTION_URL = 'https://colaboratory.googleapis.com/v1beta/subscription';
-const COLAB_USERINFO_URL = 'https://colab.pa.googleapis.com/v1/user-info?get_ccu_consumption_info=true';
 const COLAB_CCU_INFO_URL = 'https://colab.research.google.com/tun/m/ccu-info?authuser=0';
 const COLAB_CLIENT_AGENT = 'colab-cli';
 
@@ -337,10 +319,7 @@ export async function fetchUserProfile(params: {
     const detail = formatOAuthError(json, res.status);
     throw new Error(`Failed to fetch Google profile: ${detail}`);
   }
-  const profile: UserProfile = { email: json.email };
-  if (typeof json.name === 'string') profile.name = json.name;
-  if (typeof json.picture === 'string') profile.picture = json.picture;
-  return profile;
+  return { email: json.email };
 }
 
 export async function probeColabConnectivity(params: {
@@ -350,48 +329,27 @@ export async function probeColabConnectivity(params: {
   const fetchFn = params.fetchFn ?? fetch;
   const timeoutMs = params.timeoutMs ?? 8_000;
   const startedAt = performance.now();
-  const checkedAt = Date.now();
 
   try {
-    const [webRes, apiRes] = await Promise.all([
-      fetchFn(COLAB_WEB_URL, {
-        method: 'GET',
-        redirect: 'manual',
-        signal: AbortSignal.timeout(timeoutMs),
-      }),
-      fetchFn(COLAB_API_URL, {
-        method: 'GET',
-        redirect: 'manual',
-        signal: AbortSignal.timeout(timeoutMs),
-      }).catch(() => null),
-    ]);
-
+    const webRes = await fetchFn(COLAB_WEB_URL, {
+      method: 'GET',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
     await webRes.body?.cancel().catch(() => {});
-    await apiRes?.body?.cancel().catch(() => {});
 
     const pingMs = Math.max(1, Math.round(performance.now() - startedAt));
-    const colabStatus = webRes.status;
-    const apiStatus = apiRes?.status;
-    const ok = colabStatus >= 200 && colabStatus < 500;
-    const apiReachable = apiStatus != null && apiStatus < 500;
-
+    const ok = webRes.status >= 200 && webRes.status < 500;
     return {
       ok,
       pingMs,
-      colabStatus,
-      apiReachable,
-      ...(apiStatus != null ? { apiStatus } : {}),
-      checkedAt,
-      ...(ok ? {} : { error: `HTTP ${colabStatus}` }),
+      ...(ok ? {} : { error: `HTTP ${webRes.status}` }),
     };
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
     return {
       ok: false,
       pingMs: null,
-      apiReachable: false,
-      checkedAt,
-      error: message,
+      error: err instanceof Error ? err.message : String(err),
     };
   }
 }
@@ -410,22 +368,6 @@ async function parseColabJsonSafe(res: Response): Promise<Record<string, unknown
   } catch {
     return null;
   }
-}
-
-export function normalizeSubscriptionTier(value: unknown): SubscriptionTier | null {
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    if (value === 2) return 'pro_plus';
-    if (value === 1) return 'pro';
-    if (value === 0) return 'free';
-    return null;
-  }
-  if (typeof value !== 'string') return null;
-  const upper = value.trim().toUpperCase();
-  if (!upper || upper.includes('UNSPECIFIED')) return null;
-  if (upper.includes('PRO_PLUS') || upper.includes('PRO+') || upper === '2') return 'pro_plus';
-  if (upper === 'SUBSCRIPTION_TIER_PRO' || upper === 'PRO' || upper === '1') return 'pro';
-  if (upper.includes('FREE') || upper === 'NONE' || upper === 'SUBSCRIPTION_TIER_NONE' || upper === '0') return 'free';
-  return null;
 }
 
 function normalizeAcceleratorModel(raw: unknown): string | null {
@@ -452,63 +394,11 @@ function collectModelArrays(...inputs: unknown[]): string[] | null {
   return sawArray ? Array.from(seen) : null;
 }
 
-function extractEligibleAccelerators(input: unknown): string[] | null {
-  if (!Array.isArray(input)) return null;
-  const seen = new Set<string>();
-  for (const entry of input) {
-    if (typeof entry === 'string') {
-      const model = normalizeAcceleratorModel(entry);
-      if (model) seen.add(model);
-      continue;
-    }
-    if (!entry || typeof entry !== 'object') continue;
-    const obj = entry as Record<string, unknown>;
-    if (Array.isArray(obj.models)) {
-      for (const rawModel of obj.models) {
-        const model = normalizeAcceleratorModel(rawModel);
-        if (model) seen.add(model);
-      }
-    }
-    if (typeof obj.model === 'string') {
-      const model = normalizeAcceleratorModel(obj.model);
-      if (model) seen.add(model);
-    }
-  }
-  return Array.from(seen);
-}
-
-async function fetchColabEndpointJson(params: {
-  fetchFn: FetchLike;
-  url: string;
-  accessToken: string;
-  timeoutMs: number;
-  headers?: Record<string, string>;
-}): Promise<{ ok: boolean; status: number | null; json: Record<string, unknown> | null; error?: string }> {
-  try {
-    const res = await params.fetchFn(params.url, {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${params.accessToken}`,
-        Accept: 'application/json',
-        ...params.headers,
-      },
-      signal: AbortSignal.timeout(params.timeoutMs),
-    });
-    const json = res.ok ? await parseColabJsonSafe(res) : null;
-    if (!res.ok) {
-      return { ok: false, status: res.status, json: null, error: `HTTP ${res.status}` };
-    }
-    return { ok: Boolean(json), status: res.status, json, ...(json ? {} : { error: 'Invalid JSON' }) };
-  } catch (err) {
-    return { ok: false, status: null, json: null, error: err instanceof Error ? err.message : String(err) };
-  }
-}
-
 function readFiniteNumber(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
-/** Query Google Colab subscription tier, CU balance, and eligible accelerators. */
+/** Query Google Colab CU balance and eligible accelerators via ccu-info. */
 export async function fetchColabAccountInfo(params: {
   fetchFn?: FetchLike;
   accessToken: string;
@@ -516,88 +406,35 @@ export async function fetchColabAccountInfo(params: {
 }): Promise<ColabAccountInfo> {
   const fetchFn = params.fetchFn ?? fetch;
   const timeoutMs = params.timeoutMs ?? 8_000;
-  const fetchedAt = Date.now();
 
-  const [subRes, userRes] = await Promise.all([
-    fetchColabEndpointJson({
-      fetchFn,
-      url: COLAB_SUBSCRIPTION_URL,
-      accessToken: params.accessToken,
-      timeoutMs,
-      headers: { 'X-Colab-Client-Agent': COLAB_CLIENT_AGENT },
-    }),
-    fetchColabEndpointJson({
-      fetchFn,
-      url: COLAB_USERINFO_URL,
-      accessToken: params.accessToken,
-      timeoutMs,
-      headers: { 'X-Colab-Client-Agent': COLAB_CLIENT_AGENT },
-    }),
-  ]);
-
-  const userBalance = readFiniteNumber(userRes.json?.paidComputeUnitsBalance);
-  const userEligible = extractEligibleAccelerators(userRes.json?.eligibleAccelerators);
-  const needCcuFallback = !userRes.ok || (userBalance === null && userEligible === null);
-
-  const ccuRes = needCcuFallback
-    ? await fetchColabEndpointJson({
-        fetchFn,
-        url: COLAB_CCU_INFO_URL,
-        accessToken: params.accessToken,
-        timeoutMs,
-        headers: { 'X-Colab-Client-Agent': COLAB_CLIENT_AGENT },
-      })
-    : null;
-
-  const sources: string[] = [];
-  if (subRes.ok) sources.push('subscription');
-  if (userRes.ok) sources.push('user-info');
-  if (ccuRes?.ok) sources.push('ccu-info');
-
-  const rawTierVal = userRes.json?.subscriptionTier ?? subRes.json?.tier ?? ccuRes?.json?.subscriptionTier ?? null;
-  const rawTier = rawTierVal == null ? null : String(rawTierVal);
-  const tier = normalizeSubscriptionTier(userRes.json?.subscriptionTier)
-    ?? normalizeSubscriptionTier(subRes.json?.tier)
-    ?? normalizeSubscriptionTier(ccuRes?.json?.subscriptionTier);
-
-  const cuBalance = userBalance ?? readFiniteNumber(ccuRes?.json?.currentBalance);
-  const eligibleModels = userEligible
-    ?? collectModelArrays(ccuRes?.json?.eligibleGpus, ccuRes?.json?.eligibleTpus);
-  const ineligibleModels = collectModelArrays(ccuRes?.json?.ineligibleGpus, ccuRes?.json?.ineligibleTpus);
-  const consumptionRateHourly = readFiniteNumber(ccuRes?.json?.consumptionRateHourly);
-  const assignmentsCount = readFiniteNumber(ccuRes?.json?.assignmentsCount);
-
-  if (sources.length === 0) {
-    const errors = [
-      subRes.error ? `subscription: ${subRes.error}` : '',
-      userRes.error ? `user-info: ${userRes.error}` : '',
-      ccuRes?.error ? `ccu-info: ${ccuRes.error}` : '',
-    ].filter(Boolean);
+  try {
+    const res = await fetchFn(COLAB_CCU_INFO_URL, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${params.accessToken}`,
+        Accept: 'application/json',
+        'X-Colab-Client-Agent': COLAB_CLIENT_AGENT,
+      },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) {
+      return { cuBalance: null, eligibleModels: null, error: `HTTP ${res.status}` };
+    }
+    const json = await parseColabJsonSafe(res);
+    if (!json) {
+      return { cuBalance: null, eligibleModels: null, error: 'Invalid JSON' };
+    }
     return {
-      tier: null,
-      rawTier: null,
+      cuBalance: readFiniteNumber(json.currentBalance),
+      eligibleModels: collectModelArrays(json.eligibleGpus, json.eligibleTpus),
+    };
+  } catch (err) {
+    return {
       cuBalance: null,
       eligibleModels: null,
-      ineligibleModels: null,
-      consumptionRateHourly: null,
-      assignmentsCount: null,
-      source: null,
-      fetchedAt,
-      error: errors.join('; ') || 'Failed to query Colab account info',
+      error: err instanceof Error ? err.message : String(err),
     };
   }
-
-  return {
-    tier,
-    rawTier,
-    cuBalance,
-    eligibleModels,
-    ineligibleModels,
-    consumptionRateHourly,
-    assignmentsCount,
-    source: sources.join('+'),
-    fetchedAt,
-  };
 }
 
 async function parseJsonSafe(res: Response): Promise<Record<string, unknown> | null> {

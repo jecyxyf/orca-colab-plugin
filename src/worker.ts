@@ -165,15 +165,12 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
     const obj = raw as Record<string, unknown>;
     if (typeof obj.email !== 'string') return null;
-    const profile: StoredProfile = {
+    return {
       email: obj.email,
       authMode: obj.authMode === 'custom' ? 'custom' : 'builtin',
       scopes: Array.isArray(obj.scopes) ? obj.scopes.filter((s): s is string => typeof s === 'string') : [],
       updatedAt: typeof obj.updatedAt === 'number' ? obj.updatedAt : Date.now(),
     };
-    if (typeof obj.name === 'string') profile.name = obj.name;
-    if (typeof obj.picture === 'string') profile.picture = obj.picture;
-    return profile;
   }
 
   async function resolveOAuthConfig(
@@ -243,21 +240,14 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   async function loadAccountInfoSafe(accessToken: string): Promise<ColabAccountInfo> {
     try {
       const info = await fetchColabAccountInfo({ fetchFn, accessToken });
-      if (info.source) {
+      if (!info.error) {
         lastAccountInfo = info;
       }
       return info;
     } catch (err) {
       return {
-        tier: lastAccountInfo?.tier ?? null,
-        rawTier: lastAccountInfo?.rawTier ?? null,
         cuBalance: lastAccountInfo?.cuBalance ?? null,
         eligibleModels: lastAccountInfo?.eligibleModels ?? null,
-        ineligibleModels: lastAccountInfo?.ineligibleModels ?? null,
-        consumptionRateHourly: lastAccountInfo?.consumptionRateHourly ?? null,
-        assignmentsCount: lastAccountInfo?.assignmentsCount ?? null,
-        source: null,
-        fetchedAt: Date.now(),
         error: err instanceof Error ? err.message : String(err),
       };
     }
@@ -317,23 +307,6 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       };
     });
 
-    orca.panels.handle('colab.account.info', async () => {
-      const settings = await loadSettings(orca);
-      const authTokens = await ensureValidTokens(orca, settings);
-      if (!authTokens.tokens) {
-        return {
-          signedIn: false,
-          account: null,
-          ...(authTokens.error ? { authError: authTokens.error } : {}),
-        };
-      }
-      const account = await loadAccountInfoSafe(authTokens.tokens.accessToken);
-      return {
-        signedIn: true,
-        account,
-      };
-    });
-
     orca.panels.handle('colab.connectivity.check', async () => {
       lastConnectivity = await probeColabConnectivity({ fetchFn });
       return lastConnectivity;
@@ -362,9 +335,6 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         const trimmed = obj.customClientSecret.trim();
         memoryCustomSecret = trimmed;
         secretSaved = await writeSecret(orca, SECRET_CUSTOM_SECRET_KEY, trimmed);
-      } else if (obj.clearCustomSecret === true) {
-        memoryCustomSecret = '';
-        await deleteSecret(orca, SECRET_CUSTOM_SECRET_KEY);
       }
 
       const hasCustomSecret = Boolean((await readSecret(orca, SECRET_CUSTOM_SECRET_KEY)) || memoryCustomSecret);

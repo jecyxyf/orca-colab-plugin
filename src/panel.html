@@ -299,13 +299,6 @@
       overflow-wrap: anywhere;
     }
 
-    .card-sub {
-      margin: 0;
-      font-size: 13px;
-      color: var(--muted);
-      overflow-wrap: anywhere;
-    }
-
     .badge {
       display: inline-flex;
       align-items: center;
@@ -323,7 +316,6 @@
     .badge.ok { background: var(--ok-soft); color: var(--ok); }
     .badge.warn { background: var(--warn-soft); color: var(--warn); }
     .badge.danger { background: var(--danger-soft); color: var(--danger); }
-    .badge.info { background: var(--info-soft); color: var(--info); }
 
     /* Buttons */
     .btn {
@@ -1014,7 +1006,6 @@
     }
 
     .seg-group.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .seg-group.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 
     .seg-btn {
       padding: 5px 4px;
@@ -1230,7 +1221,7 @@
   <div class="sheet-backdrop" id="settings-dialog" role="dialog" aria-modal="true" aria-labelledby="settings-title" hidden>
     <div class="sheet">
       <div class="sheet-head">
-        <h2 class="sheet-title" id="settings-title" data-i18n="settings-title">插件设置（占位界面）</h2>
+        <h2 class="sheet-title" id="settings-title" data-i18n="settings-title">插件设置</h2>
         <button class="icon-btn" id="btn-close-settings" type="button" aria-label="Close">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
             <path d="M18 6 6 18M6 6l12 12"/>
@@ -1584,11 +1575,9 @@
 
       const state = {
         lang: String(orca?.locale || navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en',
-        preview: 'signed-out', // 'signed-out' | 'idle' | 'running' | 'error'
+        preview: 'signed-out', // 'signed-out' | 'idle' | 'running'
         containersExpanded: initialContainersExpanded,
-        accountError: null,
         eligibleModels: hasWorkerBridge ? null : ['NONE', 'T4', 'L4', 'A100', 'V5E1'],
-        ineligibleModels: null,
         userEmail: 'jecy.demo@gmail.com',
         authPending: false,
         pendingAuthUrl: null,
@@ -1656,7 +1645,7 @@
 
       function renderStatusAndCards() {
         const isOut = state.preview === 'signed-out';
-        const showError = Boolean(state.errorDetail) || state.preview === 'error';
+        const showError = Boolean(state.errorDetail);
         $('error-banner').hidden = !showError;
         $('error-title').textContent = t('err-title');
         $('error-desc').textContent = state.errorDetail || t('err-desc');
@@ -1701,18 +1690,14 @@
       function applyAccountInfo(account) {
         if (!hasWorkerBridge) return;
         if (!account || typeof account !== 'object') {
-          state.accountError = null;
           state.cuRemaining = null;
           state.eligibleModels = null;
-          state.ineligibleModels = null;
           return;
         }
         state.cuRemaining = typeof account.cuBalance === 'number' && Number.isFinite(account.cuBalance)
           ? account.cuBalance
           : null;
         state.eligibleModels = Array.isArray(account.eligibleModels) ? account.eligibleModels : null;
-        state.ineligibleModels = Array.isArray(account.ineligibleModels) ? account.ineligibleModels : null;
-        state.accountError = typeof account.error === 'string' ? account.error : null;
       }
 
       function renderSettingsForm() {
@@ -1997,7 +1982,7 @@
           badge.textContent = state.lang === 'zh' ? '检测中...' : 'Checking...';
           return;
         }
-        const isErr = !state.connectivityOk || state.preview === 'error';
+        const isErr = !state.connectivityOk;
         dot.className = `env-dot ${isErr ? 'danger' : 'ok'}`;
         badge.className = `badge ping-badge ${isErr ? 'danger' : 'ok'}`;
         if (isErr) {
@@ -2251,9 +2236,7 @@
       async function runConnectivityRecheck(options = {}) {
         const silent = Boolean(options?.silent);
         if (!hasWorkerBridge) {
-          if (state.preview !== 'error') {
-            state.pingMs = 115 + ((state.pingMs - 115 + 17) % 45);
-          }
+          state.pingMs = 115 + ((state.pingMs - 115 + 17) % 45);
           renderConnectivity();
           return;
         }
@@ -2279,7 +2262,6 @@
       $('btn-ws-recheck').addEventListener('click', () => { void runConnectivityRecheck(); });
 
       // Generic action & toast bindings
-      qsa('[data-action="open-settings"]').forEach(btn => btn.addEventListener('click', openSettings));
       qsa('[data-action="recheck"]').forEach(btn => btn.addEventListener('click', () => { void runConnectivityRecheck(); }));
       $('toast-close').addEventListener('click', () => { $('toast').hidden = true; });
 
