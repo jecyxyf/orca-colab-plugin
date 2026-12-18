@@ -110,7 +110,7 @@
       background: transparent;
     }
 
-    button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focus-visible {
+    button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, [tabindex]:focus-visible {
       outline: 2px solid var(--ring);
       outline-offset: 2px;
     }
@@ -1296,6 +1296,522 @@
       color: var(--muted);
     }
 
+    /* Panel tabs (Containers + per-container Files tabs) */
+    .panel-tabs {
+      flex: none;
+      display: flex;
+      align-items: flex-end;
+      gap: 2px;
+      min-width: 0;
+      padding: 4px 8px 0;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg);
+      overflow-x: auto;
+      overflow-y: hidden;
+      scrollbar-width: none;
+    }
+
+    .panel-tabs::-webkit-scrollbar { display: none; }
+
+    .panel-tab {
+      flex: none;
+      display: inline-flex;
+      align-items: center;
+      max-width: 168px;
+      min-width: 0;
+      margin-bottom: -1px;
+      border: 1px solid transparent;
+      border-bottom: 0;
+      border-radius: 7px 7px 0 0;
+      color: var(--muted);
+    }
+
+    .panel-tab:hover { color: var(--fg); }
+
+    .panel-tab.is-active {
+      background: var(--card);
+      border-color: var(--border);
+      color: var(--fg);
+      box-shadow: inset 0 2px 0 var(--colab-amber);
+    }
+
+    .panel-tab-btn {
+      min-width: 0;
+      padding: 5px 9px;
+      font-size: 12px;
+      font-weight: 650;
+      color: inherit;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      border-radius: 7px 7px 0 0;
+    }
+
+    .panel-tab-close {
+      flex: none;
+      display: inline-grid;
+      place-items: center;
+      width: 18px;
+      height: 18px;
+      margin-right: 4px;
+      padding: 0;
+      border-radius: 4px;
+      font-size: 14px;
+      line-height: 1;
+      color: var(--muted);
+    }
+
+    .panel-tab-close:hover {
+      background: var(--accent);
+      color: var(--fg);
+    }
+
+    .content.is-files {
+      overflow: hidden;
+      padding: 8px;
+    }
+
+    .content.is-files > #alerts-dock { display: none !important; }
+
+    /* Files tab: lazy directory tree + editor */
+    .files-panel {
+      flex: 1 1 auto;
+      min-height: 0;
+      min-width: 0;
+      gap: 6px;
+    }
+
+    .files-view {
+      flex: 1 1 auto;
+      min-height: 0;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      overflow: hidden;
+    }
+
+    .files-mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+    }
+
+    .files-nav-row {
+      flex: none;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      min-width: 0;
+    }
+
+    .files-breadcrumb {
+      flex: 1 1 auto;
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      gap: 1px;
+      height: 26px;
+      padding: 0 4px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--secondary);
+      font-size: 11.5px;
+      white-space: nowrap;
+      overflow-x: auto;
+      overflow-y: hidden;
+      scrollbar-width: none;
+    }
+
+    .files-breadcrumb::-webkit-scrollbar { display: none; }
+
+    .files-crumb {
+      flex: none;
+      max-width: 140px;
+      padding: 1px 4px;
+      border-radius: 4px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .files-crumb:hover {
+      background: var(--accent);
+      color: var(--fg);
+    }
+
+    .files-crumb.is-current {
+      color: var(--fg);
+      font-weight: 700;
+    }
+
+    .files-crumb-sep {
+      flex: none;
+      color: var(--muted);
+      opacity: .7;
+    }
+
+    .files-toolbar {
+      flex: none;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      min-width: 0;
+    }
+
+    .btn-xs {
+      min-height: 24px;
+      padding: 2px 7px;
+      font-size: 11.5px;
+      font-weight: 600;
+      border-radius: 6px;
+      line-height: 1.25;
+      gap: 4px;
+    }
+
+    .btn-xs[aria-pressed="true"] {
+      background: var(--colab-soft);
+      color: var(--colab-ink);
+      border-color: var(--colab-border);
+    }
+
+    .files-inline-bar {
+      flex: none;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      min-width: 0;
+      padding: 5px;
+      border-radius: 8px;
+      border: 1px solid var(--colab-border);
+      background: var(--secondary);
+    }
+
+    .files-inline-input {
+      flex: 1 1 auto;
+      min-width: 0;
+      width: 0;
+      height: 24px;
+      padding: 0 7px;
+      font-size: 12px;
+      border-radius: 6px;
+    }
+
+    .files-tree {
+      flex: 1 1 auto;
+      min-height: 140px;
+      min-width: 0;
+      overflow-y: auto;
+      overflow-x: hidden;
+      display: flex;
+      flex-direction: column;
+      padding: 3px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--card);
+    }
+
+    .files-state {
+      margin: 6px 3px;
+      padding: 16px 10px;
+      border-radius: 8px;
+      border: 1px dashed var(--border);
+      color: var(--muted);
+      font-size: 12px;
+      text-align: center;
+      overflow-wrap: anywhere;
+    }
+
+    .files-state.is-error {
+      border-color: color-mix(in srgb, var(--danger) 40%, transparent);
+      background: var(--danger-soft);
+      color: var(--danger);
+    }
+
+    .ft-guides {
+      --indent: 0px;
+      background-image: repeating-linear-gradient(90deg, transparent 0 7px, var(--border) 7px 8px, transparent 8px 12px);
+      background-size: var(--indent) 100%;
+      background-repeat: no-repeat;
+      background-position: 3px 0;
+    }
+
+    .ft-row {
+      flex: none;
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      min-width: 0;
+      min-height: 26px;
+      padding: 1px 2px 1px calc(var(--indent) + 3px);
+      border-radius: 5px;
+    }
+
+    .ft-row:hover { background-color: var(--accent); }
+    .ft-row.is-selected { background-color: var(--colab-soft); }
+
+    .ft-chevron,
+    .ft-spacer {
+      flex: none;
+      width: 16px;
+      height: 20px;
+    }
+
+    .ft-chevron {
+      display: inline-grid;
+      place-items: center;
+      padding: 0;
+      border-radius: 4px;
+      font-size: 11px;
+      line-height: 1;
+      color: var(--muted);
+    }
+
+    .ft-chevron:hover:not(:disabled) {
+      background: var(--secondary);
+      color: var(--fg);
+    }
+
+    .ft-name {
+      flex: 1 1 auto;
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px;
+      border-radius: 4px;
+      text-align: left;
+      font-size: 12.5px;
+    }
+
+    .ft-name:disabled {
+      opacity: .6;
+      cursor: not-allowed;
+    }
+
+    .ft-name:hover:not(:disabled) .ft-name-text { color: var(--colab-ink); }
+
+    .ft-name-text {
+      min-width: 0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .files-item-icon {
+      width: 14px;
+      height: 14px;
+      flex: none;
+      color: var(--muted);
+    }
+
+    .files-item-icon.is-dir { color: var(--colab-ink); }
+
+    .ft-size {
+      flex: none;
+      padding-right: 3px;
+      font-size: 11px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .ft-actions {
+      flex: none;
+      display: none;
+      align-items: center;
+      gap: 1px;
+    }
+
+    .ft-row:hover .ft-actions,
+    .ft-row:focus-within .ft-actions,
+    .ft-row.is-selected .ft-actions { display: flex; }
+
+    .ft-row:hover .ft-size,
+    .ft-row:focus-within .ft-size,
+    .ft-row.is-selected .ft-size { display: none; }
+
+    .ft-act {
+      display: inline-grid;
+      place-items: center;
+      width: 22px;
+      height: 22px;
+      padding: 0;
+      border-radius: 5px;
+      color: var(--muted);
+    }
+
+    .ft-act:hover:not(:disabled) {
+      background: var(--secondary);
+      color: var(--fg);
+    }
+
+    .ft-act.is-danger:hover:not(:disabled) {
+      background: var(--danger-soft);
+      color: var(--danger);
+    }
+
+    .ft-act:disabled {
+      opacity: .45;
+      cursor: not-allowed;
+    }
+
+    .ft-act svg {
+      width: 13px;
+      height: 13px;
+    }
+
+    .ft-note {
+      flex: none;
+      min-height: 22px;
+      display: flex;
+      align-items: center;
+      padding: 1px 4px 1px calc(var(--indent) + 25px);
+      font-size: 11.5px;
+      color: var(--muted);
+      overflow-wrap: anywhere;
+    }
+
+    .ft-note.is-error { color: var(--danger); }
+
+    .ft-inline {
+      flex: none;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      min-width: 0;
+      padding: 2px 2px 4px calc(var(--indent) + 21px);
+    }
+
+    .files-editor-head {
+      flex: none;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .files-editor-name {
+      flex: 1 1 auto;
+      min-width: 0;
+      font-size: 12px;
+      font-weight: 650;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .files-editor-textarea {
+      flex: 1 1 auto;
+      width: 100%;
+      min-width: 0;
+      min-height: 280px;
+      padding: 8px;
+      border-radius: 8px;
+      border: 1px solid var(--input-border);
+      background: var(--bg);
+      color: var(--fg);
+      font-size: 12px;
+      line-height: 1.45;
+      resize: none;
+      overflow: auto;
+      tab-size: 2;
+    }
+
+    .files-loading-view {
+      justify-content: center;
+      align-items: center;
+      padding: 12px;
+    }
+
+    .files-loading-card {
+      width: 100%;
+      max-width: 280px;
+      padding: 14px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .files-loading-name {
+      width: 100%;
+      font-size: 12px;
+      font-weight: 650;
+      text-align: center;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .files-progress-track {
+      position: relative;
+      width: 100%;
+      height: 6px;
+      border-radius: 999px;
+      background: var(--secondary);
+      overflow: hidden;
+    }
+
+    .files-progress-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, var(--colab-amber), var(--colab-orange));
+      transition: width .12s ease;
+    }
+
+    @keyframes files-indeterminate {
+      0% { transform: translateX(-100%); }
+      100% { transform: translateX(350%); }
+    }
+
+    .files-progress-track.is-indeterminate .files-progress-fill {
+      width: 34%;
+      transition: none;
+      animation: files-indeterminate 1.1s ease-in-out infinite;
+    }
+
+    .files-loading-meta {
+      font-size: 11.5px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+      text-align: center;
+    }
+
+    .files-image-size {
+      flex: none;
+      font-size: 11px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .files-image-stage {
+      flex: 1 1 auto;
+      min-height: 180px;
+      min-width: 0;
+      overflow: auto;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 8px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+    }
+
+    .files-image-img {
+      max-width: 100%;
+      max-height: 100%;
+      object-fit: contain;
+      display: block;
+      border-radius: 4px;
+    }
+
     /* Responsive tweaks for ultra-narrow sidebars (< 330px) */
     @media (max-width: 330px) {
       .hw-grid { grid-template-columns: 1fr; }
@@ -1330,6 +1846,8 @@
         </button>
       </div>
     </header>
+
+    <nav class="panel-tabs" id="panel-tabs" role="tablist" hidden></nav>
 
     <main class="content">
       <!-- WORKSPACE -->
@@ -1458,6 +1976,64 @@
           </div>
           <div class="container-card-list" id="active-container-list"></div>
         </article>
+      </section>
+
+      <!-- FILES (per-container closable tab) -->
+      <section class="view files-panel" id="view-files" hidden>
+        <div class="files-view" id="files-tree-view">
+          <div class="files-nav-row">
+            <div class="files-breadcrumb files-mono" id="files-breadcrumb"></div>
+            <button class="btn btn-secondary btn-xs files-mono" id="btn-files-jump-root" type="button" data-path="">/</button>
+            <button class="btn btn-secondary btn-xs files-mono" id="btn-files-jump-content" type="button" data-path="content">/content</button>
+          </div>
+          <div class="files-toolbar">
+            <button class="btn btn-secondary btn-xs" id="btn-files-up" type="button" data-i18n="files-up">上级</button>
+            <button class="btn btn-secondary btn-xs" id="btn-files-refresh" type="button" data-i18n="files-refresh">刷新</button>
+            <button class="btn btn-secondary btn-xs" id="btn-files-upload" type="button" data-i18n="files-upload">上传</button>
+            <button class="btn btn-secondary btn-xs" id="btn-files-new-file" type="button" data-i18n="files-new-file">新建文件</button>
+            <button class="btn btn-secondary btn-xs" id="btn-files-new-dir" type="button" data-i18n="files-new-dir">新建文件夹</button>
+            <input id="files-upload-input" type="file" multiple hidden>
+          </div>
+          <div class="files-inline-bar" id="files-create-bar" hidden>
+            <input class="input files-inline-input" id="files-create-input" type="text" autocomplete="off" spellcheck="false">
+            <button class="btn btn-colab btn-xs" id="btn-files-create-ok" type="button" data-i18n="files-confirm">确认</button>
+            <button class="btn btn-secondary btn-xs" id="btn-files-create-cancel" type="button" data-i18n="btn-cancel">取消</button>
+          </div>
+          <div class="files-tree" id="files-tree" role="tree"></div>
+        </div>
+
+        <div class="files-view" id="files-editor-view" hidden>
+          <div class="files-editor-head">
+            <button class="btn btn-secondary btn-xs" id="btn-files-back" type="button" data-i18n="files-back">返回</button>
+            <span class="files-editor-name files-mono" id="files-editor-name"></span>
+            <button class="btn btn-colab btn-xs" id="btn-files-save" type="button" data-i18n="files-save">保存</button>
+          </div>
+          <textarea class="files-editor-textarea files-mono" id="files-editor-textarea" spellcheck="false"></textarea>
+        </div>
+
+        <div class="files-view files-loading-view" id="files-loading-view" hidden>
+          <div class="files-loading-card">
+            <div class="files-loading-name files-mono" id="files-loading-name"></div>
+            <div class="files-progress-track" id="files-progress-track">
+              <div class="files-progress-fill" id="files-progress-fill"></div>
+            </div>
+            <div class="files-loading-meta" id="files-loading-meta"></div>
+            <button class="btn btn-secondary btn-xs" id="btn-files-loading-cancel" type="button" data-i18n="btn-cancel">取消</button>
+          </div>
+        </div>
+
+        <div class="files-view" id="files-image-view" hidden>
+          <div class="files-editor-head">
+            <button class="btn btn-secondary btn-xs" id="btn-files-image-back" type="button" data-i18n="files-back">返回</button>
+            <span class="files-editor-name files-mono" id="files-image-name"></span>
+            <span class="files-image-size" id="files-image-size"></span>
+            <button class="btn btn-colab btn-xs" id="btn-files-image-download" type="button" data-i18n="files-download">下载</button>
+          </div>
+          <div class="files-image-stage" id="files-image-stage">
+            <img class="files-image-img" id="files-image-img" alt="">
+            <div class="files-state" id="files-image-error" hidden data-i18n="files-err-image-load">图片无法预览，请改用下载</div>
+          </div>
+        </div>
       </section>
 
       <!-- Unified bottom alerts dock -->
@@ -1662,6 +2238,61 @@
           'btn-release': '释放',
           'btn-confirm-release': '确认释放',
           'btn-releasing': '释放中...',
+          'btn-files': '文件',
+          'files-title': '文件管理',
+          'files-up': '上级',
+          'files-refresh': '刷新',
+          'files-upload': '上传',
+          'files-uploading': '上传中...',
+          'files-new-file': '新建文件',
+          'files-new-dir': '新建文件夹',
+          'files-confirm': '确认',
+          'files-save': '保存',
+          'files-saving': '保存中...',
+          'files-back': '返回',
+          'files-download': '下载',
+          'files-downloading': '下载中...',
+          'files-rename': '重命名',
+          'files-delete': '删除',
+          'files-confirm-delete': '确认删除',
+          'files-deleting': '删除中...',
+          'files-loading': '加载中…',
+          'files-empty': '此目录为空',
+          'files-placeholder-file': '输入文件名',
+          'files-placeholder-dir': '输入文件夹名',
+          'files-placeholder-rename': '输入新名称',
+          'files-err-invalid-name': '名称不能为空，不能包含 /、\\、控制字符，也不能为 . 或 ..',
+          'files-err-list-fail': '加载文件列表失败',
+          'files-err-read-fail': '读取文件失败',
+          'files-err-binary': '二进制文件不支持在线编辑，请改用下载',
+          'files-err-too-large': '文件超过 30 MB 限制，无法打开',
+          'files-err-download-too-large': '文件超过 30 MB 限制，无法下载',
+          'files-err-download-fail': '下载文件失败',
+          'files-err-save-too-large': '内容超过 30 MB 限制，无法保存',
+          'files-loading-file': '正在加载',
+          'files-err-image-load': '图片无法预览，请改用下载',
+          'files-err-save-fail': '保存文件失败',
+          'files-err-create-fail': '创建失败',
+          'files-err-rename-fail': '重命名失败',
+          'files-err-delete-fail': '删除失败',
+          'files-err-upload-fail': '上传失败',
+          'toast-files-saved': '文件已保存',
+          'toast-files-created-file': '已创建文件',
+          'toast-files-created-dir': '已创建文件夹',
+          'toast-files-renamed': '已重命名',
+          'toast-files-deleted': '已删除',
+          'toast-files-downloaded': '已下载文件',
+          'tab-containers': '容器',
+          'files-tabs-label': '面板标签',
+          'files-expand-dir': '展开',
+          'files-collapse-dir': '收起',
+          'files-empty-dir': '(空)',
+          'files-copy-path': '复制路径',
+          'toast-files-copied': '已复制路径',
+          'files-err-copy-fail': '复制路径失败',
+          'files-close-tab': '关闭标签',
+          'files-jump-to': '跳转到',
+          'files-create-in': '新建到',
           'settings-title': '插件设置',
           'set-auth': 'Google 登录方式',
           'auth-builtin': '内置一键登录',
@@ -1791,6 +2422,61 @@
           'btn-release': 'Release',
           'btn-confirm-release': 'Confirm release',
           'btn-releasing': 'Releasing...',
+          'btn-files': 'Files',
+          'files-title': 'Files',
+          'files-up': 'Up',
+          'files-refresh': 'Refresh',
+          'files-upload': 'Upload',
+          'files-uploading': 'Uploading...',
+          'files-new-file': 'New file',
+          'files-new-dir': 'New folder',
+          'files-confirm': 'OK',
+          'files-save': 'Save',
+          'files-saving': 'Saving...',
+          'files-back': 'Back',
+          'files-download': 'Download',
+          'files-downloading': 'Downloading...',
+          'files-rename': 'Rename',
+          'files-delete': 'Delete',
+          'files-confirm-delete': 'Confirm',
+          'files-deleting': 'Deleting...',
+          'files-loading': 'Loading…',
+          'files-empty': 'Empty directory',
+          'files-placeholder-file': 'File name',
+          'files-placeholder-dir': 'Folder name',
+          'files-placeholder-rename': 'New name',
+          'files-err-invalid-name': 'Name must be non-empty, without /, \\, control chars, or . / ..',
+          'files-err-list-fail': 'Failed to load files',
+          'files-err-read-fail': 'Failed to read file',
+          'files-err-binary': 'Binary files cannot be edited here; please download instead',
+          'files-err-too-large': 'File exceeds the 30 MB limit',
+          'files-err-download-too-large': 'File exceeds the 30 MB download limit',
+          'files-err-download-fail': 'Failed to download file',
+          'files-err-save-too-large': 'Content exceeds the 30 MB limit',
+          'files-loading-file': 'Loading',
+          'files-err-image-load': 'Unable to preview image; please download instead',
+          'files-err-save-fail': 'Failed to save file',
+          'files-err-create-fail': 'Failed to create item',
+          'files-err-rename-fail': 'Failed to rename item',
+          'files-err-delete-fail': 'Failed to delete item',
+          'files-err-upload-fail': 'Upload failed',
+          'toast-files-saved': 'File saved',
+          'toast-files-created-file': 'File created',
+          'toast-files-created-dir': 'Folder created',
+          'toast-files-renamed': 'Renamed',
+          'toast-files-deleted': 'Deleted',
+          'toast-files-downloaded': 'File downloaded',
+          'tab-containers': 'Containers',
+          'files-tabs-label': 'Panel tabs',
+          'files-expand-dir': 'Expand',
+          'files-collapse-dir': 'Collapse',
+          'files-empty-dir': '(empty)',
+          'files-copy-path': 'Copy path',
+          'toast-files-copied': 'Path copied',
+          'files-err-copy-fail': 'Failed to copy path',
+          'files-close-tab': 'Close tab',
+          'files-jump-to': 'Go to',
+          'files-create-in': 'Create in',
           'settings-title': 'Plugin Settings',
           'set-auth': 'Google Sign-in Mode',
           'auth-builtin': 'Built-in Sign-in',
@@ -2002,6 +2688,20 @@
       const PANEL_SNAPSHOT_KEY = 'colab.panelSnapshot.v1';
       const PANEL_SNAPSHOT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
       const COLAB_URL_PREFIX = 'https://colab.research.google.com/';
+      const FILE_MAX_BYTES = 30 * 1024 * 1024;
+      const FILE_TEXT_MAX_BYTES = FILE_MAX_BYTES;
+      const FILE_UPLOAD_MAX_BYTES = FILE_MAX_BYTES;
+      const FILE_TRANSFER_IPC_TIMEOUT_MS = 120_000;
+      const IMAGE_PREVIEW_MIME_BY_EXT = {
+        '.png': 'image/png',
+        '.jpg': 'image/jpeg',
+        '.jpeg': 'image/jpeg',
+        '.gif': 'image/gif',
+        '.webp': 'image/webp',
+        '.bmp': 'image/bmp',
+        '.ico': 'image/x-icon'
+      };
+      const FILE_NAME_CTRL_RE = /[\u0000-\u001F\u007F]/;
       const KNOWN_ACCEL_MAP = {
         '': 'NONE',
         NONE: 'NONE',
@@ -2103,6 +2803,44 @@
       let pendingContainersRender = false;
       let autoApplyTickTimer = null;
       let lastSeenScheduleNoticeKey = '';
+
+      const CONTAINERS_TAB_ID = 'containers';
+      const FILES_TREE_INDENT_PX = 12;
+      const FILES_TREE_MAX_INDENT_LEVELS = 6;
+      const filesTabs = new Map(); // containerId -> files tab state
+      let activePanelTab = CONTAINERS_TAB_ID;
+      let lastRenderedFilesTab = null;
+      let filesUploadTarget = null; // { containerId, dir }
+      let filesReadReqCounter = 0;
+
+      function createFilesTab(containerId) {
+        return {
+          containerId,
+          rootPath: '',
+          expandedPaths: new Set(),
+          childrenByPath: new Map(),
+          loadingPaths: new Set(),
+          errorByPath: new Map(),
+          selectedPath: null,
+          inlineCreate: null, // { mode: 'file' | 'directory', parent, draft }
+          creating: false,
+          renamingPath: null,
+          renameDraft: '',
+          renaming: false,
+          focusRename: false,
+          pendingDeletePath: null,
+          deleting: false,
+          downloadingPath: null,
+          openingPath: null,
+          uploading: false,
+          loading: null, // { requestId, path, name, kind, loaded, total, controller, cancelled }
+          editingFile: null, // { path, name, originalContent, content, isNotebook, saving, savedOnce }
+          viewingImage: null, // { path, name, mimeType, size, bytes, objectUrl, loadFailed }
+          reqSeq: 0,
+          reqSeqByPath: new Map(),
+          scrollTop: 0
+        };
+      }
 
       function createEl(tag, className, text) {
         const el = document.createElement(tag);
@@ -2346,6 +3084,7 @@
         $('card-active-containers').hidden = isOut;
         renderContainersExpand();
         renderAuthControls();
+        renderPanelTabs();
       }
 
       function renderAuthControls() {
@@ -2980,6 +3719,9 @@
         const isZh = state.lang === 'zh';
         const name = notice.runtimeName || notice.runtimeId || '';
         const detail = typeof notice.message === 'string' && notice.message.trim() ? notice.message.trim() : '';
+        if ((notice.kind === 'release-ok' || notice.kind === 'release-not-found') && typeof notice.runtimeId === 'string') {
+          closeFilesTab(notice.runtimeId);
+        }
         if (notice.kind === 'release-ok') {
           showToast(isZh ? `已定时释放 ${name}` : `Released ${name} on schedule`);
         } else if (notice.kind === 'release-not-found') {
@@ -3311,6 +4053,7 @@
         if (state.pendingDriveConsent && !seen.has(state.pendingDriveConsent.runtimeId)) {
           state.pendingDriveConsent = null;
         }
+        pruneFilesTabs();
         if (isSignedIn()) {
           state.preview = mapped.length ? 'running' : 'idle';
         }
@@ -3349,6 +4092,7 @@
       }
 
       function renderContainers(options = {}) {
+        renderPanelTabs();
         const cuBadge = $('containers-cu-badge');
         if (typeof state.cuRemaining === 'number') {
           cuBadge.className = state.cuRemaining > 0 ? 'badge amber ping-badge' : 'badge ping-badge';
@@ -3746,9 +4490,23 @@
           });
           actions.appendChild(restartBtn);
 
+          const filesBtn = createEl('button', 'btn btn-colab', t('btn-files'));
+          filesBtn.type = 'button';
+          filesBtn.dataset.action = 'open-files';
+          filesBtn.setAttribute('aria-controls', 'view-files');
+          filesBtn.disabled = isRestartingContainer || isReleasing;
+          filesBtn.addEventListener('click', () => {
+            if (!c.isRemote || !hasWorkerBridge) {
+              showToast(state.lang === 'zh' ? `界面预览：将打开文件管理 ${c.id}` : `UI preview: would open files for ${c.id}`);
+              return;
+            }
+            openFilesTab(c);
+          });
+          actions.appendChild(filesBtn);
+
           const releaseBtn = createEl(
             'button',
-            'btn btn-danger-solid btn-span-2',
+            'btn btn-danger-solid',
             isReleasing ? t('btn-releasing') : t('btn-release')
           );
           releaseBtn.type = 'button';
@@ -4351,6 +5109,7 @@
           state.pendingRestartContainerIds.delete(c.id);
           delete state.resourcesById[c.id];
           state.containers = state.containers.filter(item => item.id !== c.id);
+          closeFilesTab(c.id, { render: false });
           renderContainers();
           setPreview(state.containers.length ? 'running' : 'idle');
           showToast(state.lang === 'zh' ? `界面预览：已释放 ${c.id}` : `UI preview: released ${c.id}`);
@@ -4376,6 +5135,7 @@
           state.releasingIds.delete(c.id);
           if (res?.ok) {
             delete state.resourcesById[c.id];
+            closeFilesTab(c.id, { render: false });
             applyRuntimeActionSync(res, { removeId: c.id, removeMissing: true });
             renderContainers();
             showToast(state.lang === 'zh' ? `已释放 ${c.id}` : `Released ${c.id}`);
@@ -4643,6 +5403,7 @@
         state.mountingDriveIds.clear();
         state.mountedDriveIds.clear();
         state.pendingDriveConsent = null;
+        closeAllFilesTabs();
         applyAccountInfo(null);
       }
 
@@ -4663,6 +5424,7 @@
           settingsDraftAuthMode = state.authMode;
           renderSettingsForm();
         }
+        renderPanelTabs({ force: true });
       }
 
       function persistUiSettings() {
@@ -4767,7 +5529,1580 @@
         if (e.target === $('settings-dialog')) closeSettings();
       });
       window.addEventListener('keydown', e => {
-        if (e.key === 'Escape' && !$('settings-dialog').hidden) closeSettings();
+        if (e.key !== 'Escape') return;
+        if (!$('settings-dialog').hidden) {
+          closeSettings();
+          return;
+        }
+        const tab = getActiveFilesTab();
+        if (!tab) return;
+        if (tab.loading) {
+          e.preventDefault();
+          cancelFilesLoading(tab);
+          return;
+        }
+        if (tab.viewingImage) {
+          e.preventDefault();
+          closeFilesImage(tab);
+          return;
+        }
+        if (tab.inlineCreate && !tab.creating) {
+          e.preventDefault();
+          tab.inlineCreate = null;
+          renderFilesView(tab);
+          return;
+        }
+        if (tab.renamingPath && !tab.renaming) {
+          e.preventDefault();
+          tab.renamingPath = null;
+          tab.renameDraft = '';
+          renderFilesView(tab);
+          return;
+        }
+        if (tab.pendingDeletePath && !tab.deleting) {
+          e.preventDefault();
+          tab.pendingDeletePath = null;
+          renderFilesView(tab);
+          return;
+        }
+        const ed = tab.editingFile;
+        if (ed && !ed.saving && ed.content === ed.originalContent) {
+          e.preventDefault();
+          closeFilesEditor(tab);
+        }
+      });
+
+      // ===== File Manager: panel tabs + lazy-loaded directory tree =====
+      function isValidFileEntryName(name) {
+        if (typeof name !== 'string' || !name) return false;
+        if (name === '.' || name === '..') return false;
+        if (name.includes('/') || name.includes('\\')) return false;
+        if (FILE_NAME_CTRL_RE.test(name)) return false;
+        return true;
+      }
+
+      function normalizeFilesPath(raw) {
+        return typeof raw === 'string' ? raw.replace(/^\/+|\/+$/g, '') : '';
+      }
+
+      function joinColabFilePath(parent, name) {
+        const cleanParent = normalizeFilesPath(parent);
+        return cleanParent ? `${cleanParent}/${name}` : name;
+      }
+
+      function parentColabFilePath(filePath) {
+        const clean = normalizeFilesPath(filePath);
+        const idx = clean.lastIndexOf('/');
+        return idx === -1 ? '' : clean.slice(0, idx);
+      }
+
+      function isPathWithin(path, base) {
+        if (base === '') return true;
+        return path === base || path.startsWith(`${base}/`);
+      }
+
+      function isPathStrictlyUnder(path, base) {
+        return path !== base && isPathWithin(path, base);
+      }
+
+      function formatFileSize(bytes) {
+        if (!isFiniteNonNeg(bytes)) return '—';
+        if (bytes < 1024) return `${Math.round(bytes)} B`;
+        const kb = bytes / 1024;
+        if (kb < 1024) return `${kb < 10 ? kb.toFixed(1) : Math.round(kb)} KB`;
+        const mb = kb / 1024;
+        if (mb < 1024) return `${mb < 10 ? mb.toFixed(1) : Math.round(mb)} MB`;
+        return `${(mb / 1024).toFixed(1)} GB`;
+      }
+
+      function sortFileItems(items) {
+        return items.slice().sort((a, b) => {
+          const aDir = a.type === 'directory' ? 0 : 1;
+          const bDir = b.type === 'directory' ? 0 : 1;
+          if (aDir !== bDir) return aDir - bDir;
+          return String(a.name || '').toLowerCase().localeCompare(String(b.name || '').toLowerCase());
+        });
+      }
+
+      const FILE_ICON_PATHS = {
+        folder: ['M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z'],
+        file: ['M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z', 'M14 2v6h6'],
+        download: ['M12 3v12', 'm7 10 5 5 5-5', 'M5 21h14'],
+        copy: ['M9 9h11v11H9Z', 'M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1'],
+        rename: ['M12 20h9', 'M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z'],
+        trash: ['M3 6h18', 'M8 6V4h8v2', 'M19 6l-1 14H6L5 6']
+      };
+
+      function createSvgIcon(pathDs, className) {
+        const ns = 'http://www.w3.org/2000/svg';
+        const svg = document.createElementNS(ns, 'svg');
+        svg.setAttribute('viewBox', '0 0 24 24');
+        svg.setAttribute('fill', 'none');
+        svg.setAttribute('stroke', 'currentColor');
+        svg.setAttribute('stroke-width', '2');
+        svg.setAttribute('stroke-linecap', 'round');
+        svg.setAttribute('stroke-linejoin', 'round');
+        svg.setAttribute('aria-hidden', 'true');
+        if (className) svg.setAttribute('class', className);
+        for (const d of pathDs) {
+          const p = document.createElementNS(ns, 'path');
+          p.setAttribute('d', d);
+          svg.appendChild(p);
+        }
+        return svg;
+      }
+
+      function arrayBufferToBase64(buffer) {
+        const bytes = new Uint8Array(buffer);
+        const chunkSize = 0x8000;
+        const parts = [];
+        for (let i = 0; i < bytes.length; i += chunkSize) {
+          const sub = bytes.subarray(i, i + chunkSize);
+          let chunk = '';
+          for (let j = 0; j < sub.length; j += 1) {
+            chunk += String.fromCharCode(sub[j]);
+          }
+          parts.push(chunk);
+        }
+        return btoa(parts.join(''));
+      }
+
+      function base64ToUint8Array(b64) {
+        const clean = String(b64 ?? '').replace(/\s+/g, '');
+        const binary = atob(clean);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i += 1) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+        return bytes;
+      }
+
+      function readFileAsArrayBuffer(file) {
+        if (typeof file?.arrayBuffer === 'function') {
+          return file.arrayBuffer();
+        }
+        return new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = () => reject(reader.error || new Error('Failed to read file'));
+          reader.readAsArrayBuffer(file);
+        });
+      }
+
+      function utf8ByteLength(text) {
+        if (typeof TextEncoder === 'function') {
+          return new TextEncoder().encode(text).length;
+        }
+        return unescape(encodeURIComponent(text)).length;
+      }
+
+      function filesErrorText(res, fallbackKey) {
+        return (typeof res?.error === 'string' && res.error.trim()) ? res.error.trim() : t(fallbackKey);
+      }
+
+      function getActiveFilesTab() {
+        if (activePanelTab === CONTAINERS_TAB_ID) return null;
+        return filesTabs.get(activePanelTab) || null;
+      }
+
+      function isFilesTabAlive(tab) {
+        return Boolean(tab) && filesTabs.get(tab.containerId) === tab;
+      }
+
+      function isFilesTabBusy(tab) {
+        return Boolean(
+          tab.uploading ||
+          tab.creating ||
+          tab.renaming ||
+          tab.deleting ||
+          tab.downloadingPath ||
+          tab.openingPath ||
+          tab.loading
+        );
+      }
+
+      function getPreviewImageMime(name) {
+        if (typeof name !== 'string') return null;
+        const dot = name.lastIndexOf('.');
+        if (dot <= 0) return null;
+        return IMAGE_PREVIEW_MIME_BY_EXT[name.slice(dot).toLowerCase()] || null;
+      }
+
+      function nextFilesRequestId(containerId) {
+        filesReadReqCounter += 1;
+        return `fr-${containerId}-${Date.now()}-${filesReadReqCounter}`;
+      }
+
+      function revokeFilesImage(tab) {
+        const img = tab && tab.viewingImage;
+        if (!img) return;
+        if (img.objectUrl) {
+          try { URL.revokeObjectURL(img.objectUrl); } catch {}
+        }
+        tab.viewingImage = null;
+        if (getActiveFilesTab() === tab) {
+          const imgEl = $('files-image-img');
+          if (imgEl) imgEl.removeAttribute('src');
+        }
+      }
+
+      function cancelFilesLoading(tab, options = {}) {
+        const ld = tab && tab.loading;
+        if (!ld) return false;
+        ld.cancelled = true;
+        tab.loading = null;
+        tab.openingPath = null;
+        tab.downloadingPath = null;
+        try { ld.controller.abort(); } catch {}
+        if (hasWorkerBridge && ld.requestId) {
+          void orca.plugin.request('colab.files.cancel', { requestId: ld.requestId }).catch(() => {});
+        }
+        if (options.render !== false) renderFilesViewIfActive(tab);
+        return true;
+      }
+
+      function updateFilesLoadingDom(tab) {
+        const ld = tab && tab.loading;
+        if (!ld || getActiveFilesTab() !== tab) return;
+        const nameEl = $('files-loading-name');
+        const trackEl = $('files-progress-track');
+        const fillEl = $('files-progress-fill');
+        const metaEl = $('files-loading-meta');
+        const cancelBtn = $('btn-files-loading-cancel');
+        const prefix = t(ld.kind === 'download' ? 'files-downloading' : 'files-loading-file');
+        const label = `${prefix} ${ld.name}`;
+        if (nameEl.textContent !== label) {
+          nameEl.textContent = label;
+          nameEl.title = `/${ld.path}`;
+        }
+        const loaded = isFiniteNonNeg(ld.loaded) ? ld.loaded : 0;
+        if (isFinitePos(ld.total)) {
+          const pct = clampPct((loaded / ld.total) * 100);
+          trackEl.classList.remove('is-indeterminate');
+          fillEl.style.width = `${pct}%`;
+          metaEl.textContent = `${pct}% · ${formatFileSize(loaded)} / ${formatFileSize(ld.total)}`;
+        } else {
+          trackEl.classList.add('is-indeterminate');
+          fillEl.style.width = '';
+          metaEl.textContent = loaded > 0 ? formatFileSize(loaded) : t('files-loading');
+        }
+        if (cancelBtn.textContent !== t('btn-cancel')) cancelBtn.textContent = t('btn-cancel');
+      }
+
+      function handleFilesProgressEvent(payload) {
+        if (!payload || typeof payload !== 'object') return;
+        const reqId = typeof payload.requestId === 'string' ? payload.requestId : '';
+        const id = typeof payload.id === 'string' ? payload.id : '';
+        if (!reqId || !id) return;
+        const tab = filesTabs.get(id);
+        if (!tab || !tab.loading || tab.loading.requestId !== reqId || tab.loading.cancelled) return;
+        if (isFiniteNonNeg(payload.loaded)) tab.loading.loaded = payload.loaded;
+        tab.loading.total = isFinitePos(payload.total) ? payload.total : null;
+        updateFilesLoadingDom(tab);
+      }
+
+      function renderFilesImageView(tab) {
+        const img = tab && tab.viewingImage;
+        if (!img) return;
+        const nameEl = $('files-image-name');
+        nameEl.textContent = img.name;
+        nameEl.title = `/${img.path}`;
+        $('files-image-size').textContent = formatFileSize(img.size);
+        $('btn-files-image-back').textContent = t('files-back');
+        $('btn-files-image-download').textContent = t('files-download');
+        const imgEl = $('files-image-img');
+        const errEl = $('files-image-error');
+        errEl.textContent = t('files-err-image-load');
+        if (img.loadFailed) {
+          imgEl.hidden = true;
+          errEl.hidden = false;
+        } else {
+          errEl.hidden = true;
+          imgEl.hidden = false;
+          imgEl.alt = img.name;
+          if (imgEl.getAttribute('src') !== img.objectUrl) {
+            imgEl.src = img.objectUrl;
+          }
+        }
+      }
+
+      function closeFilesImage(tab) {
+        if (!tab || !tab.viewingImage) return;
+        revokeFilesImage(tab);
+        renderFilesViewIfActive(tab);
+        if (getActiveFilesTab() === tab) $('files-tree').scrollTop = tab.scrollTop || 0;
+      }
+
+      function renderFilesViewIfActive(tab) {
+        if (getActiveFilesTab() === tab) renderFilesView(tab);
+      }
+
+      function saveActiveFilesScroll() {
+        const tab = getActiveFilesTab();
+        const tree = $('files-tree');
+        if (tab && tree && !$('files-tree-view').hidden) tab.scrollTop = tree.scrollTop;
+      }
+
+      function openFilesTab(container) {
+        if (!container || !container.id || container.id === CONTAINERS_TAB_ID) return;
+        let tab = filesTabs.get(container.id);
+        if (!tab) {
+          tab = createFilesTab(container.id);
+          filesTabs.set(container.id, tab);
+        }
+        switchPanelTab(container.id);
+        if (!tab.childrenByPath.has(tab.rootPath) && !tab.loadingPaths.has(tab.rootPath)) {
+          void loadFilesDir(tab, tab.rootPath);
+        }
+      }
+
+      function switchPanelTab(id) {
+        saveActiveFilesScroll();
+        activePanelTab = id !== CONTAINERS_TAB_ID && filesTabs.has(id) ? id : CONTAINERS_TAB_ID;
+        renderPanelTabs();
+        const activeEl = $('panel-tabs').querySelector('.panel-tab.is-active');
+        if (activeEl && typeof activeEl.scrollIntoView === 'function') {
+          activeEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        }
+      }
+
+      function closeFilesTab(id, options = {}) {
+        const tab = filesTabs.get(id);
+        if (!tab) return false;
+        cancelFilesLoading(tab, { render: false });
+        revokeFilesImage(tab);
+        filesTabs.delete(id);
+        if (filesUploadTarget && filesUploadTarget.containerId === id) filesUploadTarget = null;
+        if (activePanelTab === id) activePanelTab = CONTAINERS_TAB_ID;
+        if (options.render !== false) renderPanelTabs();
+        return true;
+      }
+
+      function closeAllFilesTabs() {
+        for (const tab of filesTabs.values()) {
+          cancelFilesLoading(tab, { render: false });
+          revokeFilesImage(tab);
+        }
+        filesTabs.clear();
+        activePanelTab = CONTAINERS_TAB_ID;
+        lastRenderedFilesTab = null;
+        filesUploadTarget = null;
+        const uploadInput = $('files-upload-input');
+        if (uploadInput) uploadInput.value = '';
+        const createInput = $('files-create-input');
+        if (createInput) createInput.value = '';
+        const textarea = $('files-editor-textarea');
+        if (textarea) textarea.value = '';
+        const imgEl = $('files-image-img');
+        if (imgEl) imgEl.removeAttribute('src');
+        const tree = $('files-tree');
+        if (tree) tree.replaceChildren();
+        renderPanelTabs();
+      }
+
+      function pruneFilesTabs() {
+        if (!isSignedIn()) {
+          for (const tab of filesTabs.values()) {
+            cancelFilesLoading(tab, { render: false });
+            revokeFilesImage(tab);
+          }
+          filesTabs.clear();
+          filesUploadTarget = null;
+        } else if (filesTabs.size) {
+          const ids = new Set(state.containers.map(c => c.id));
+          for (const id of Array.from(filesTabs.keys())) {
+            if (!ids.has(id)) closeFilesTab(id, { render: false });
+          }
+        }
+        if (activePanelTab !== CONTAINERS_TAB_ID && !filesTabs.has(activePanelTab)) {
+          activePanelTab = CONTAINERS_TAB_ID;
+        }
+      }
+
+      function renderPanelTabs(options = {}) {
+        const nav = $('panel-tabs');
+        if (!nav) return;
+        pruneFilesTabs();
+        nav.hidden = !isSignedIn();
+        nav.setAttribute('aria-label', t('files-tabs-label'));
+        const makeTab = (id, label, title, closable) => {
+          const isActive = activePanelTab === id;
+          const wrap = createEl('div', isActive ? 'panel-tab is-active' : 'panel-tab');
+          wrap.dataset.tabId = id;
+          const btn = createEl('button', 'panel-tab-btn', label);
+          btn.type = 'button';
+          btn.setAttribute('role', 'tab');
+          btn.setAttribute('aria-selected', String(isActive));
+          btn.dataset.action = 'switch-tab';
+          btn.title = title;
+          btn.addEventListener('click', () => {
+            if (activePanelTab !== id) switchPanelTab(id);
+          });
+          wrap.appendChild(btn);
+          if (closable) {
+            const close = createEl('button', 'panel-tab-close', '×');
+            close.type = 'button';
+            close.dataset.action = 'close-tab';
+            close.title = t('files-close-tab');
+            close.setAttribute('aria-label', `${t('files-close-tab')} · ${label}`);
+            close.addEventListener('click', e => {
+              e.stopPropagation();
+              saveActiveFilesScroll();
+              closeFilesTab(id);
+            });
+            wrap.appendChild(close);
+          }
+          return wrap;
+        };
+        const tabEls = [makeTab(CONTAINERS_TAB_ID, t('tab-containers'), t('tab-containers'), false)];
+        for (const tab of filesTabs.values()) {
+          const name = getRuntimeDisplayName(tab.containerId);
+          tabEls.push(makeTab(tab.containerId, name, `${t('files-title')} · ${name}`, true));
+        }
+        nav.replaceChildren(...tabEls);
+        renderPanelViews(options);
+      }
+
+      function renderPanelViews(options = {}) {
+        const tab = getActiveFilesTab();
+        const content = document.querySelector('main.content');
+        if (content) content.classList.toggle('is-files', Boolean(tab));
+        $('view-workspace').hidden = Boolean(tab);
+        $('view-files').hidden = !tab;
+        if (!tab) {
+          lastRenderedFilesTab = null;
+          return;
+        }
+        $('view-files').setAttribute('aria-label', `${t('files-title')} · ${getRuntimeDisplayName(tab.containerId)}`);
+        if (options.force || lastRenderedFilesTab !== tab) {
+          renderFilesView(tab);
+          $('files-tree').scrollTop = tab.scrollTop || 0;
+        }
+      }
+
+      function renderFilesView(tab) {
+        if (!tab || getActiveFilesTab() !== tab) return;
+        lastRenderedFilesTab = tab;
+        const mode = tab.loading
+          ? 'loading'
+          : (tab.editingFile ? 'editor' : (tab.viewingImage ? 'image' : 'tree'));
+        $('files-tree-view').hidden = mode !== 'tree';
+        $('files-loading-view').hidden = mode !== 'loading';
+        $('files-editor-view').hidden = mode !== 'editor';
+        $('files-image-view').hidden = mode !== 'image';
+        if (mode === 'loading') {
+          updateFilesLoadingDom(tab);
+          return;
+        }
+        if (mode === 'editor') {
+          const textarea = $('files-editor-textarea');
+          if (textarea.value !== tab.editingFile.content) textarea.value = tab.editingFile.content;
+          renderFilesEditorHeader(tab);
+          return;
+        }
+        if (mode === 'image') {
+          renderFilesImageView(tab);
+          return;
+        }
+        renderFilesBreadcrumb(tab);
+        renderFilesToolbar(tab);
+        renderFilesCreateBar(tab);
+        renderFilesTree(tab);
+      }
+
+      function renderFilesBreadcrumb(tab) {
+        const bar = $('files-breadcrumb');
+        const crumbs = [];
+        const segs = tab.rootPath ? tab.rootPath.split('/') : [];
+        const addCrumb = (label, path, isCurrent) => {
+          const b = createEl('button', isCurrent ? 'files-crumb is-current' : 'files-crumb', label);
+          b.type = 'button';
+          b.dataset.action = 'files-crumb';
+          b.dataset.path = path;
+          b.title = `/${path}`;
+          if (isCurrent) b.setAttribute('aria-current', 'location');
+          b.addEventListener('click', () => setFilesRoot(tab, path));
+          crumbs.push(b);
+        };
+        addCrumb('/', '', segs.length === 0);
+        let acc = '';
+        segs.forEach((seg, i) => {
+          crumbs.push(createEl('span', 'files-crumb-sep', '›'));
+          acc = acc ? `${acc}/${seg}` : seg;
+          addCrumb(seg, acc, i === segs.length - 1);
+        });
+        bar.replaceChildren(...crumbs);
+        bar.title = `/${tab.rootPath}`;
+        bar.scrollLeft = bar.scrollWidth;
+        for (const id of ['btn-files-jump-root', 'btn-files-jump-content']) {
+          const btn = $(id);
+          const target = btn.dataset.path || '';
+          btn.title = `${t('files-jump-to')} /${target}`;
+          btn.setAttribute('aria-pressed', String(tab.rootPath === target));
+        }
+      }
+
+      function renderFilesToolbar(tab) {
+        const busy = isFilesTabBusy(tab);
+        const setBtn = (id, label, disabled) => {
+          const btn = $(id);
+          btn.textContent = label;
+          btn.disabled = Boolean(disabled);
+        };
+        setBtn('btn-files-up', t('files-up'), tab.rootPath === '');
+        setBtn('btn-files-refresh', t('files-refresh'), busy);
+        setBtn('btn-files-upload', tab.uploading ? t('files-uploading') : t('files-upload'), busy);
+        setBtn('btn-files-new-file', t('files-new-file'), busy);
+        setBtn('btn-files-new-dir', t('files-new-dir'), busy);
+      }
+
+      function renderFilesCreateBar(tab) {
+        const bar = $('files-create-bar');
+        const create = tab.inlineCreate;
+        bar.hidden = !create;
+        if (!create) return;
+        const input = $('files-create-input');
+        if (input.value !== create.draft) input.value = create.draft;
+        const baseKey = create.mode === 'directory' ? 'files-placeholder-dir' : 'files-placeholder-file';
+        input.placeholder = `${t(baseKey)} · /${create.parent}`;
+        input.title = `${t('files-create-in')} /${create.parent}`;
+        input.disabled = tab.creating;
+        $('btn-files-create-ok').textContent = t('files-confirm');
+        $('btn-files-create-ok').disabled = tab.creating;
+        $('btn-files-create-cancel').textContent = t('btn-cancel');
+        $('btn-files-create-cancel').disabled = tab.creating;
+      }
+
+      function setFilesIndent(el, depth) {
+        el.style.setProperty('--indent', `${Math.min(depth, FILES_TREE_MAX_INDENT_LEVELS) * FILES_TREE_INDENT_PX}px`);
+      }
+
+      function buildFilesNote(depth, text, isError) {
+        const note = createEl('div', isError ? 'ft-note ft-guides is-error' : 'ft-note ft-guides', text);
+        note.setAttribute('role', isError ? 'alert' : 'note');
+        setFilesIndent(note, depth);
+        return note;
+      }
+
+      function visibleFilesItems(tab, parentPath) {
+        return tab.childrenByPath.get(parentPath) || [];
+      }
+
+      function findFilesEntry(tab, path) {
+        const items = tab.childrenByPath.get(parentColabFilePath(path)) || [];
+        return items.find(it => it.path === path) || null;
+      }
+
+      function isFilesEntryVisible(tab, path) {
+        if (!path || !isPathStrictlyUnder(path, tab.rootPath)) return false;
+        let parent = parentColabFilePath(path);
+        while (parent !== tab.rootPath) {
+          if (!tab.expandedPaths.has(parent)) return false;
+          if (!isPathStrictlyUnder(parent, tab.rootPath)) return false;
+          parent = parentColabFilePath(parent);
+        }
+        return visibleFilesItems(tab, parentColabFilePath(path)).some(it => it.path === path);
+      }
+
+      function getFilesTargetDir(tab) {
+        const sel = tab.selectedPath;
+        if (sel && isFilesEntryVisible(tab, sel)) {
+          const entry = findFilesEntry(tab, sel);
+          if (entry && entry.type === 'directory') return sel;
+        }
+        return tab.rootPath;
+      }
+
+      function buildFilesActionButton(action, label, iconPaths, disabled, onClick, extraClass) {
+        const btn = createEl('button', extraClass ? `ft-act ${extraClass}` : 'ft-act');
+        btn.type = 'button';
+        btn.dataset.action = action;
+        btn.title = label;
+        btn.setAttribute('aria-label', label);
+        btn.disabled = Boolean(disabled);
+        btn.appendChild(createSvgIcon(iconPaths));
+        btn.addEventListener('click', e => {
+          e.stopPropagation();
+          onClick();
+        });
+        return btn;
+      }
+
+      function buildFilesTreeRow(tab, item, depth) {
+        const isDir = item.type === 'directory';
+        const busy = isFilesTabBusy(tab);
+        const row = createEl('div', 'ft-row ft-guides');
+        row.setAttribute('role', 'treeitem');
+        row.dataset.path = item.path;
+        row.dataset.type = item.type;
+        setFilesIndent(row, depth);
+        const selected = tab.selectedPath === item.path || tab.renamingPath === item.path || tab.pendingDeletePath === item.path;
+        if (selected) {
+          row.classList.add('is-selected');
+          row.setAttribute('aria-selected', 'true');
+        }
+
+        if (isDir) {
+          const expanded = tab.expandedPaths.has(item.path);
+          row.setAttribute('aria-expanded', String(expanded));
+          const loading = expanded && tab.loadingPaths.has(item.path);
+          const chev = createEl('button', 'ft-chevron', loading ? '…' : (expanded ? '▾' : '▸'));
+          chev.type = 'button';
+          chev.dataset.action = 'files-toggle';
+          const chevLabel = expanded ? t('files-collapse-dir') : t('files-expand-dir');
+          chev.title = chevLabel;
+          chev.setAttribute('aria-label', `${chevLabel} ${item.name}`);
+          chev.addEventListener('click', e => {
+            e.stopPropagation();
+            toggleFilesDir(tab, item);
+          });
+          row.appendChild(chev);
+        } else {
+          row.appendChild(createEl('span', 'ft-spacer'));
+        }
+
+        const nameBtn = createEl('button', 'ft-name');
+        nameBtn.type = 'button';
+        nameBtn.dataset.action = isDir ? 'files-enter' : 'files-open-file';
+        nameBtn.title = `/${item.path}`;
+        nameBtn.disabled = !isDir && busy;
+        nameBtn.appendChild(createSvgIcon(isDir ? FILE_ICON_PATHS.folder : FILE_ICON_PATHS.file, isDir ? 'files-item-icon is-dir' : 'files-item-icon'));
+        nameBtn.appendChild(createEl('span', 'ft-name-text', item.name));
+        nameBtn.addEventListener('click', e => {
+          e.stopPropagation();
+          if (isDir) {
+            setFilesRoot(tab, item.path);
+          } else {
+            tab.selectedPath = item.path;
+            void openRemoteFile(tab, item);
+          }
+        });
+        row.appendChild(nameBtn);
+
+        if (!isDir) {
+          row.appendChild(createEl('span', 'ft-size', formatFileSize(item.size)));
+        }
+
+        const actions = createEl('div', 'ft-actions');
+        if (!isDir) {
+          const isDownloading = tab.downloadingPath === item.path;
+          actions.appendChild(buildFilesActionButton(
+            'files-download',
+            isDownloading ? t('files-downloading') : t('files-download'),
+            FILE_ICON_PATHS.download,
+            busy,
+            () => { void downloadRemoteFile(tab, item); }
+          ));
+        }
+        actions.appendChild(buildFilesActionButton(
+          'files-copy-path',
+          t('files-copy-path'),
+          FILE_ICON_PATHS.copy,
+          false,
+          () => { void copyFilesPath(item); }
+        ));
+        actions.appendChild(buildFilesActionButton(
+          'files-rename',
+          t('files-rename'),
+          FILE_ICON_PATHS.rename,
+          busy,
+          () => startFilesRename(tab, item)
+        ));
+        actions.appendChild(buildFilesActionButton(
+          'files-delete',
+          t('files-delete'),
+          FILE_ICON_PATHS.trash,
+          busy,
+          () => startFilesDelete(tab, item),
+          'is-danger'
+        ));
+        row.appendChild(actions);
+
+        row.addEventListener('click', () => {
+          if (tab.selectedPath === item.path) return;
+          tab.selectedPath = item.path;
+          renderFilesViewIfActive(tab);
+        });
+        return row;
+      }
+
+      function buildFilesRenameRow(tab, item, depth) {
+        const inline = createEl('div', 'ft-inline ft-guides');
+        setFilesIndent(inline, depth);
+        const input = createEl('input', 'input files-inline-input');
+        input.type = 'text';
+        input.autocomplete = 'off';
+        input.spellcheck = false;
+        input.dataset.action = 'files-rename-input';
+        input.placeholder = t('files-placeholder-rename');
+        input.value = tab.renameDraft;
+        input.disabled = tab.renaming;
+        input.addEventListener('input', () => {
+          tab.renameDraft = input.value;
+        });
+        input.addEventListener('keydown', e => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            void submitFilesRename(tab, item);
+          }
+        });
+        const saveBtn = createEl('button', 'btn btn-colab btn-xs', tab.renaming ? t('files-saving') : t('files-save'));
+        saveBtn.type = 'button';
+        saveBtn.dataset.action = 'files-rename-save';
+        saveBtn.disabled = tab.renaming;
+        saveBtn.addEventListener('click', () => { void submitFilesRename(tab, item); });
+        const cancelBtn = createEl('button', 'btn btn-secondary btn-xs', t('btn-cancel'));
+        cancelBtn.type = 'button';
+        cancelBtn.dataset.action = 'files-rename-cancel';
+        cancelBtn.disabled = tab.renaming;
+        cancelBtn.addEventListener('click', () => {
+          tab.renamingPath = null;
+          tab.renameDraft = '';
+          renderFilesViewIfActive(tab);
+        });
+        inline.appendChild(input);
+        inline.appendChild(saveBtn);
+        inline.appendChild(cancelBtn);
+        return inline;
+      }
+
+      function buildFilesDeleteRow(tab, item, depth) {
+        const inline = createEl('div', 'ft-inline ft-guides');
+        setFilesIndent(inline, depth);
+        const confirmBtn = createEl(
+          'button',
+          'btn btn-danger-solid btn-xs',
+          tab.deleting ? t('files-deleting') : t('files-confirm-delete')
+        );
+        confirmBtn.type = 'button';
+        confirmBtn.dataset.action = 'files-confirm-delete';
+        confirmBtn.disabled = tab.deleting;
+        confirmBtn.addEventListener('click', () => { void confirmFilesDelete(tab, item); });
+        const cancelBtn = createEl('button', 'btn btn-secondary btn-xs', t('btn-cancel'));
+        cancelBtn.type = 'button';
+        cancelBtn.dataset.action = 'files-delete-cancel';
+        cancelBtn.disabled = tab.deleting;
+        cancelBtn.addEventListener('click', () => {
+          tab.pendingDeletePath = null;
+          renderFilesViewIfActive(tab);
+        });
+        inline.appendChild(confirmBtn);
+        inline.appendChild(cancelBtn);
+        return inline;
+      }
+
+      function appendFilesTreeLevel(tab, parentPath, depth, out) {
+        const items = visibleFilesItems(tab, parentPath);
+        for (const item of items) {
+          out.appendChild(buildFilesTreeRow(tab, item, depth));
+          if (tab.renamingPath === item.path) {
+            out.appendChild(buildFilesRenameRow(tab, item, depth));
+          } else if (tab.pendingDeletePath === item.path) {
+            out.appendChild(buildFilesDeleteRow(tab, item, depth));
+          }
+          if (item.type !== 'directory' || !tab.expandedPaths.has(item.path)) continue;
+          const childDepth = depth + 1;
+          const err = tab.errorByPath.get(item.path);
+          const children = tab.childrenByPath.get(item.path);
+          if (err) out.appendChild(buildFilesNote(childDepth, err, true));
+          if (children) {
+            const count = appendFilesTreeLevel(tab, item.path, childDepth, out);
+            if (!count && !err) out.appendChild(buildFilesNote(childDepth, t('files-empty-dir'), false));
+          } else if (!err) {
+            out.appendChild(buildFilesNote(childDepth, t('files-loading'), false));
+            if (!tab.loadingPaths.has(item.path)) {
+              const dirPath = item.path;
+              queueMicrotask(() => { void loadFilesDir(tab, dirPath); });
+            }
+          }
+        }
+        return items.length;
+      }
+
+      function renderFilesTree(tab) {
+        const tree = $('files-tree');
+        const ae = document.activeElement;
+        const hadRenameFocus = Boolean(ae && ae.dataset && ae.dataset.action === 'files-rename-input' && tree.contains(ae));
+        const prevSel = hadRenameFocus ? [ae.selectionStart, ae.selectionEnd] : null;
+        const prevScroll = tree.scrollTop;
+        const root = tab.rootPath;
+        const rootItems = tab.childrenByPath.get(root);
+        const rootErr = tab.errorByPath.get(root);
+        const frag = document.createDocumentFragment();
+        if (!rootItems) {
+          if (rootErr) {
+            frag.appendChild(createEl('div', 'files-state is-error', rootErr));
+          } else {
+            frag.appendChild(createEl('div', 'files-state', t('files-loading')));
+            if (!tab.loadingPaths.has(root)) {
+              queueMicrotask(() => { void loadFilesDir(tab, root); });
+            }
+          }
+          tree.replaceChildren(frag);
+          return;
+        }
+        if (rootErr) frag.appendChild(buildFilesNote(0, rootErr, true));
+        const count = appendFilesTreeLevel(tab, root, 0, frag);
+        if (!count) frag.appendChild(createEl('div', 'files-state', t('files-empty')));
+        tree.replaceChildren(frag);
+        tree.scrollTop = prevScroll;
+
+        if (tab.renamingPath && !tab.renaming && (tab.focusRename || hadRenameFocus)) {
+          const input = tree.querySelector('[data-action="files-rename-input"]');
+          if (input) {
+            input.focus();
+            if (tab.focusRename) {
+              const dot = input.value.lastIndexOf('.');
+              input.setSelectionRange(0, dot > 0 ? dot : input.value.length);
+            } else if (prevSel) {
+              input.setSelectionRange(prevSel[0] ?? input.value.length, prevSel[1] ?? input.value.length);
+            }
+          }
+          tab.focusRename = false;
+        }
+      }
+
+      function renderFilesEditorHeader(tab) {
+        const ed = tab.editingFile;
+        if (!ed) return;
+        const dirty = ed.content !== ed.originalContent;
+        const nameEl = $('files-editor-name');
+        nameEl.textContent = dirty ? `${ed.name}*` : ed.name;
+        nameEl.title = `/${ed.path}`;
+        const saveBtn = $('btn-files-save');
+        saveBtn.textContent = ed.saving ? t('files-saving') : t('files-save');
+        saveBtn.disabled = ed.saving || !dirty;
+        const backBtn = $('btn-files-back');
+        backBtn.textContent = t('files-back');
+        backBtn.disabled = ed.saving;
+        $('files-editor-textarea').disabled = ed.saving;
+      }
+
+      async function loadFilesDir(tab, rawPath, options = {}) {
+        if (!isFilesTabAlive(tab)) return;
+        const path = normalizeFilesPath(rawPath);
+        if (!options.force && (tab.childrenByPath.has(path) || tab.loadingPaths.has(path))) return;
+        tab.reqSeq += 1;
+        const seq = tab.reqSeq;
+        tab.reqSeqByPath.set(path, seq);
+        tab.loadingPaths.add(path);
+        tab.errorByPath.delete(path);
+        renderFilesViewIfActive(tab);
+
+        let items = null;
+        let error = null;
+        try {
+          const res = await orca.plugin.request('colab.files.list', { id: tab.containerId, path });
+          if (res?.ok && Array.isArray(res.items)) {
+            items = sortFileItems(res.items
+              .filter(it => it && typeof it.name === 'string' && it.name && (it.type === 'directory' || it.type === 'file'))
+              .map(it => ({
+                name: it.name,
+                path: normalizeFilesPath(it.path) || joinColabFilePath(path, it.name),
+                type: it.type,
+                size: isFiniteNonNeg(it.size) ? it.size : null
+              })));
+          } else {
+            error = filesErrorText(res, 'files-err-list-fail');
+          }
+        } catch (err) {
+          error = formatRequestError(err);
+        }
+        if (!isFilesTabAlive(tab) || tab.reqSeqByPath.get(path) !== seq) return;
+        tab.reqSeqByPath.delete(path);
+        tab.loadingPaths.delete(path);
+        if (items) {
+          tab.childrenByPath.set(path, items);
+          tab.errorByPath.delete(path);
+        } else {
+          tab.errorByPath.set(path, error || t('files-err-list-fail'));
+        }
+        renderFilesViewIfActive(tab);
+      }
+
+      function setFilesRoot(tab, rawPath) {
+        if (!isFilesTabAlive(tab) || tab.editingFile) return;
+        const path = normalizeFilesPath(rawPath);
+        tab.rootPath = path;
+        tab.selectedPath = null;
+        tab.inlineCreate = null;
+        if (!tab.renaming) {
+          tab.renamingPath = null;
+          tab.renameDraft = '';
+        }
+        if (!tab.deleting) tab.pendingDeletePath = null;
+        tab.scrollTop = 0;
+        if (getActiveFilesTab() === tab) $('files-tree').scrollTop = 0;
+        if (!tab.childrenByPath.has(path) || tab.errorByPath.has(path)) {
+          void loadFilesDir(tab, path, { force: true });
+        } else {
+          renderFilesViewIfActive(tab);
+        }
+      }
+
+      function toggleFilesDir(tab, item) {
+        if (!isFilesTabAlive(tab)) return;
+        tab.selectedPath = item.path;
+        if (tab.expandedPaths.has(item.path)) {
+          tab.expandedPaths.delete(item.path);
+          renderFilesViewIfActive(tab);
+          return;
+        }
+        tab.expandedPaths.add(item.path);
+        if (!tab.childrenByPath.has(item.path) || tab.errorByPath.has(item.path)) {
+          void loadFilesDir(tab, item.path, { force: true });
+        } else {
+          renderFilesViewIfActive(tab);
+        }
+      }
+
+      function refreshFilesTab(tab) {
+        if (!isFilesTabAlive(tab) || isFilesTabBusy(tab)) return;
+        const root = tab.rootPath;
+        for (const key of Array.from(tab.childrenByPath.keys())) {
+          if (isPathStrictlyUnder(key, root) && !tab.expandedPaths.has(key)) tab.childrenByPath.delete(key);
+        }
+        const paths = [root, ...Array.from(tab.expandedPaths).filter(p => isPathStrictlyUnder(p, root))];
+        for (const p of paths) void loadFilesDir(tab, p, { force: true });
+      }
+
+      function refreshFilesDir(tab, dir, options = {}) {
+        if (!isFilesTabAlive(tab)) return Promise.resolve();
+        const path = normalizeFilesPath(dir);
+        if (options.expand && path !== tab.rootPath && isPathStrictlyUnder(path, tab.rootPath)) {
+          tab.expandedPaths.add(path);
+        }
+        return loadFilesDir(tab, path, { force: true });
+      }
+
+      function remapFilesPaths(tab, oldPath, newPath) {
+        const remap = p => (p === oldPath ? newPath : (p.startsWith(`${oldPath}/`) ? newPath + p.slice(oldPath.length) : p));
+        tab.expandedPaths = new Set(Array.from(tab.expandedPaths, remap));
+        const nextChildren = new Map();
+        for (const [key, items] of tab.childrenByPath) {
+          if (isPathWithin(key, oldPath)) {
+            nextChildren.set(remap(key), items.map(it => ({ ...it, path: remap(it.path) })));
+          } else {
+            nextChildren.set(key, items);
+          }
+        }
+        tab.childrenByPath = nextChildren;
+        for (const coll of [tab.errorByPath, tab.reqSeqByPath]) {
+          for (const key of Array.from(coll.keys())) {
+            if (isPathWithin(key, oldPath)) coll.delete(key);
+          }
+        }
+        for (const key of Array.from(tab.loadingPaths)) {
+          if (isPathWithin(key, oldPath)) tab.loadingPaths.delete(key);
+        }
+        if (tab.selectedPath) tab.selectedPath = remap(tab.selectedPath);
+      }
+
+      function purgeFilesPaths(tab, basePath) {
+        tab.expandedPaths = new Set(Array.from(tab.expandedPaths).filter(p => !isPathWithin(p, basePath)));
+        for (const coll of [tab.childrenByPath, tab.errorByPath, tab.reqSeqByPath]) {
+          for (const key of Array.from(coll.keys())) {
+            if (isPathWithin(key, basePath)) coll.delete(key);
+          }
+        }
+        for (const key of Array.from(tab.loadingPaths)) {
+          if (isPathWithin(key, basePath)) tab.loadingPaths.delete(key);
+        }
+        if (tab.selectedPath && isPathWithin(tab.selectedPath, basePath)) tab.selectedPath = null;
+        const parent = parentColabFilePath(basePath);
+        const siblings = tab.childrenByPath.get(parent);
+        if (siblings) tab.childrenByPath.set(parent, siblings.filter(it => it.path !== basePath));
+      }
+
+      async function copyFilesPath(item) {
+        const text = `/${item.path}`;
+        let copied = false;
+        try {
+          if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            await navigator.clipboard.writeText(text);
+            copied = true;
+          }
+        } catch {
+          copied = false;
+        }
+        if (!copied) {
+          try {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.setAttribute('readonly', '');
+            ta.style.position = 'fixed';
+            ta.style.top = '-1000px';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            copied = document.execCommand('copy');
+            ta.remove();
+          } catch {
+            copied = false;
+          }
+        }
+        showToast(copied ? `${t('toast-files-copied')}: ${text}` : t('files-err-copy-fail'));
+      }
+
+      function startFilesCreate(mode) {
+        const tab = getActiveFilesTab();
+        if (!tab || tab.editingFile || isFilesTabBusy(tab)) return;
+        tab.renamingPath = null;
+        tab.renameDraft = '';
+        tab.pendingDeletePath = null;
+        tab.inlineCreate = { mode, parent: getFilesTargetDir(tab), draft: '' };
+        renderFilesView(tab);
+        $('files-create-input').focus();
+      }
+
+      function cancelFilesCreate() {
+        const tab = getActiveFilesTab();
+        if (!tab || tab.creating) return;
+        tab.inlineCreate = null;
+        renderFilesView(tab);
+      }
+
+      async function submitFilesCreate(tab) {
+        if (!isFilesTabAlive(tab) || !tab.inlineCreate || tab.creating) return;
+        const name = String(tab.inlineCreate.draft ?? '').trim();
+        if (!isValidFileEntryName(name)) {
+          showToast(t('files-err-invalid-name'));
+          if (getActiveFilesTab() === tab) $('files-create-input').focus();
+          return;
+        }
+        const { mode, parent } = tab.inlineCreate;
+        const targetPath = joinColabFilePath(parent, name);
+        tab.creating = true;
+        renderFilesViewIfActive(tab);
+        try {
+          const res = mode === 'directory'
+            ? await orca.plugin.request('colab.files.mkdir', { id: tab.containerId, path: targetPath })
+            : await orca.plugin.request(
+              'colab.files.write',
+              { id: tab.containerId, path: targetPath, format: 'text', content: '' },
+              { timeoutMs: FILE_TRANSFER_IPC_TIMEOUT_MS }
+            );
+          if (!isFilesTabAlive(tab)) return;
+          tab.creating = false;
+          if (res?.ok) {
+            tab.inlineCreate = null;
+            tab.selectedPath = targetPath;
+            showToast(t(mode === 'directory' ? 'toast-files-created-dir' : 'toast-files-created-file'));
+            renderFilesViewIfActive(tab);
+            await refreshFilesDir(tab, parent, { expand: true });
+          } else {
+            renderFilesViewIfActive(tab);
+            showToast(filesErrorText(res, 'files-err-create-fail'));
+          }
+        } catch (err) {
+          if (!isFilesTabAlive(tab)) return;
+          tab.creating = false;
+          renderFilesViewIfActive(tab);
+          showToast(formatRequestError(err));
+        }
+      }
+
+      function startFilesRename(tab, item) {
+        if (!isFilesTabAlive(tab) || isFilesTabBusy(tab)) return;
+        tab.inlineCreate = null;
+        tab.pendingDeletePath = null;
+        tab.selectedPath = item.path;
+        tab.renamingPath = item.path;
+        tab.renameDraft = item.name;
+        tab.focusRename = true;
+        renderFilesViewIfActive(tab);
+      }
+
+      async function submitFilesRename(tab, item) {
+        if (!isFilesTabAlive(tab) || tab.renaming || tab.renamingPath !== item.path) return;
+        const newName = String(tab.renameDraft ?? '').trim();
+        if (!isValidFileEntryName(newName)) {
+          showToast(t('files-err-invalid-name'));
+          return;
+        }
+        if (newName === item.name) {
+          tab.renamingPath = null;
+          tab.renameDraft = '';
+          renderFilesViewIfActive(tab);
+          return;
+        }
+        const parent = parentColabFilePath(item.path);
+        const newPath = joinColabFilePath(parent, newName);
+        tab.renaming = true;
+        renderFilesViewIfActive(tab);
+        try {
+          const res = await orca.plugin.request('colab.files.rename', {
+            id: tab.containerId,
+            path: item.path,
+            newPath
+          });
+          if (!isFilesTabAlive(tab)) return;
+          tab.renaming = false;
+          if (res?.ok) {
+            remapFilesPaths(tab, item.path, newPath);
+            tab.renamingPath = null;
+            tab.renameDraft = '';
+            tab.selectedPath = newPath;
+            showToast(t('toast-files-renamed'));
+            renderFilesViewIfActive(tab);
+            await refreshFilesDir(tab, parent);
+          } else {
+            renderFilesViewIfActive(tab);
+            showToast(filesErrorText(res, 'files-err-rename-fail'));
+          }
+        } catch (err) {
+          if (!isFilesTabAlive(tab)) return;
+          tab.renaming = false;
+          renderFilesViewIfActive(tab);
+          showToast(formatRequestError(err));
+        }
+      }
+
+      function startFilesDelete(tab, item) {
+        if (!isFilesTabAlive(tab) || isFilesTabBusy(tab)) return;
+        tab.inlineCreate = null;
+        tab.renamingPath = null;
+        tab.renameDraft = '';
+        tab.selectedPath = item.path;
+        tab.pendingDeletePath = item.path;
+        renderFilesViewIfActive(tab);
+      }
+
+      async function confirmFilesDelete(tab, item) {
+        if (!isFilesTabAlive(tab) || tab.deleting || tab.pendingDeletePath !== item.path) return;
+        const parent = parentColabFilePath(item.path);
+        tab.deleting = true;
+        renderFilesViewIfActive(tab);
+        try {
+          const res = await orca.plugin.request('colab.files.delete', {
+            id: tab.containerId,
+            path: item.path
+          });
+          if (!isFilesTabAlive(tab)) return;
+          tab.deleting = false;
+          if (res?.ok) {
+            tab.pendingDeletePath = null;
+            purgeFilesPaths(tab, item.path);
+            showToast(t('toast-files-deleted'));
+            renderFilesViewIfActive(tab);
+            await refreshFilesDir(tab, parent);
+          } else {
+            renderFilesViewIfActive(tab);
+            showToast(filesErrorText(res, 'files-err-delete-fail'));
+          }
+        } catch (err) {
+          if (!isFilesTabAlive(tab)) return;
+          tab.deleting = false;
+          renderFilesViewIfActive(tab);
+          showToast(formatRequestError(err));
+        }
+      }
+
+      async function saveDownloadedBytes(suggestedName, mimeType, bytes) {
+        const safeName = (typeof suggestedName === 'string' && suggestedName) ? suggestedName : 'download';
+        const safeMime = (typeof mimeType === 'string' && mimeType.trim())
+          ? mimeType.trim()
+          : 'application/octet-stream';
+        if (typeof orca?.files?.saveAs === 'function') {
+          const saved = await orca.files.saveAs({
+            suggestedName: safeName,
+            mimeType: safeMime,
+            data: bytes
+          });
+          if (saved && (saved.status === 'cancelled' || saved.cancelled || saved.canceled)) return;
+          showToast(t('toast-files-downloaded'));
+        } else {
+          const blob = new Blob([bytes], { type: safeMime });
+          const url = URL.createObjectURL(blob);
+          try {
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = safeName;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+          } finally {
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+          }
+          showToast(t('toast-files-downloaded'));
+        }
+      }
+
+      async function openRemoteFile(tab, item) {
+        if (!isFilesTabAlive(tab) || tab.editingFile) return;
+        if (tab.uploading || tab.creating || tab.renaming || tab.deleting) return;
+        if (isFiniteNonNeg(item.size) && item.size > FILE_MAX_BYTES) {
+          showToast(t('files-err-too-large'));
+          return;
+        }
+        cancelFilesLoading(tab, { render: false });
+        revokeFilesImage(tab);
+        saveActiveFilesScroll();
+        const imageMime = getPreviewImageMime(item.name);
+        const kind = imageMime ? 'image' : 'text';
+        const mode = imageMime ? 'base64' : 'text';
+        const requestId = nextFilesRequestId(tab.containerId);
+        const controller = new AbortController();
+        const ld = {
+          requestId,
+          path: item.path,
+          name: item.name,
+          kind,
+          loaded: 0,
+          total: isFinitePos(item.size) ? (mode === 'base64' ? Math.ceil(item.size / 3) * 4 : item.size) : null,
+          controller,
+          cancelled: false
+        };
+        tab.openingPath = item.path;
+        tab.loading = ld;
+        renderFilesViewIfActive(tab);
+        try {
+          const res = await orca.plugin.request(
+            'colab.files.read',
+            {
+              id: tab.containerId,
+              path: item.path,
+              mode,
+              requestId
+            },
+            { timeoutMs: FILE_TRANSFER_IPC_TIMEOUT_MS, signal: controller.signal }
+          );
+          if (!isFilesTabAlive(tab) || ld.cancelled || tab.loading !== ld) return;
+          tab.loading = null;
+          tab.openingPath = null;
+          if (!res?.ok) {
+            renderFilesViewIfActive(tab);
+            if (res?.code === 'cancelled') return;
+            if (res?.code === 'binary') {
+              showToast(t('files-err-binary'));
+            } else if (res?.code === 'too_large') {
+              showToast(t('files-err-too-large'));
+            } else {
+              showToast(filesErrorText(res, 'files-err-read-fail'));
+            }
+            return;
+          }
+          if (kind === 'image') {
+            const bytes = base64ToUint8Array(res.content);
+            const mimeType = (typeof res.mimeType === 'string' && res.mimeType.trim())
+              ? res.mimeType.trim()
+              : imageMime;
+            const blob = new Blob([bytes], { type: mimeType });
+            const objectUrl = URL.createObjectURL(blob);
+            tab.viewingImage = {
+              path: typeof res.path === 'string' && res.path ? normalizeFilesPath(res.path) : item.path,
+              name: typeof res.name === 'string' && res.name ? res.name : item.name,
+              mimeType,
+              size: isFiniteNonNeg(res.size) ? res.size : bytes.byteLength,
+              bytes,
+              objectUrl,
+              loadFailed: false
+            };
+            renderFilesViewIfActive(tab);
+          } else {
+            const content = String(res.content ?? '');
+            tab.editingFile = {
+              path: typeof res.path === 'string' && res.path ? normalizeFilesPath(res.path) : item.path,
+              name: typeof res.name === 'string' && res.name ? res.name : item.name,
+              originalContent: content,
+              content,
+              isNotebook: Boolean(res.isNotebook),
+              saving: false,
+              savedOnce: false
+            };
+            renderFilesViewIfActive(tab);
+            if (getActiveFilesTab() === tab) {
+              const textarea = $('files-editor-textarea');
+              textarea.scrollTop = 0;
+              textarea.focus();
+            }
+          }
+        } catch (err) {
+          if (!isFilesTabAlive(tab) || ld.cancelled || tab.loading !== ld) return;
+          tab.loading = null;
+          tab.openingPath = null;
+          renderFilesViewIfActive(tab);
+          if (err?.name === 'AbortError' || err?.code === 'cancelled') return;
+          showToast(formatRequestError(err));
+        }
+      }
+
+      function closeFilesEditor(tab) {
+        const ed = tab && tab.editingFile;
+        if (!ed || ed.saving) return;
+        const shouldRefresh = Boolean(ed.savedOnce);
+        const parent = parentColabFilePath(ed.path);
+        tab.editingFile = null;
+        $('files-editor-textarea').value = '';
+        renderFilesViewIfActive(tab);
+        if (getActiveFilesTab() === tab) $('files-tree').scrollTop = tab.scrollTop || 0;
+        if (shouldRefresh) void refreshFilesDir(tab, parent);
+      }
+
+      async function saveFileEditor(tab) {
+        const ed = tab && tab.editingFile;
+        if (!isFilesTabAlive(tab) || !ed || ed.saving) return;
+        if (ed.content === ed.originalContent) return;
+        if (utf8ByteLength(ed.content) > FILE_TEXT_MAX_BYTES) {
+          showToast(t('files-err-save-too-large'));
+          return;
+        }
+        const content = ed.content;
+        ed.saving = true;
+        renderFilesViewIfActive(tab);
+        try {
+          const res = await orca.plugin.request(
+            'colab.files.write',
+            {
+              id: tab.containerId,
+              path: ed.path,
+              format: 'text',
+              content,
+              isNotebook: Boolean(ed.isNotebook)
+            },
+            { timeoutMs: FILE_TRANSFER_IPC_TIMEOUT_MS }
+          );
+          if (!isFilesTabAlive(tab) || tab.editingFile !== ed) return;
+          ed.saving = false;
+          if (res?.ok) {
+            ed.originalContent = content;
+            ed.savedOnce = true;
+            showToast(t('toast-files-saved'));
+          } else {
+            showToast(
+              res?.code === 'too_large'
+                ? t('files-err-save-too-large')
+                : filesErrorText(res, 'files-err-save-fail')
+            );
+          }
+          renderFilesViewIfActive(tab);
+        } catch (err) {
+          if (!isFilesTabAlive(tab) || tab.editingFile !== ed) return;
+          ed.saving = false;
+          renderFilesViewIfActive(tab);
+          showToast(formatRequestError(err));
+        }
+      }
+
+      async function downloadRemoteFile(tab, item) {
+        if (!isFilesTabAlive(tab) || isFilesTabBusy(tab)) return;
+        if (isFiniteNonNeg(item.size) && item.size > FILE_MAX_BYTES) {
+          showToast(t('files-err-download-too-large'));
+          return;
+        }
+        saveActiveFilesScroll();
+        const requestId = nextFilesRequestId(tab.containerId);
+        const controller = new AbortController();
+        const ld = {
+          requestId,
+          path: item.path,
+          name: item.name,
+          kind: 'download',
+          loaded: 0,
+          total: isFinitePos(item.size) ? Math.ceil(item.size / 3) * 4 : null,
+          controller,
+          cancelled: false
+        };
+        tab.downloadingPath = item.path;
+        tab.selectedPath = item.path;
+        tab.loading = ld;
+        renderFilesViewIfActive(tab);
+        try {
+          const res = await orca.plugin.request(
+            'colab.files.read',
+            {
+              id: tab.containerId,
+              path: item.path,
+              mode: 'base64',
+              requestId
+            },
+            { timeoutMs: FILE_TRANSFER_IPC_TIMEOUT_MS, signal: controller.signal }
+          );
+          if (!isFilesTabAlive(tab) || ld.cancelled || tab.loading !== ld) return;
+          tab.loading = null;
+          tab.downloadingPath = null;
+          renderFilesViewIfActive(tab);
+          if (!res?.ok) {
+            if (res?.code === 'cancelled') return;
+            showToast(
+              res?.code === 'too_large'
+                ? t('files-err-download-too-large')
+                : filesErrorText(res, 'files-err-download-fail')
+            );
+            return;
+          }
+          const bytes = base64ToUint8Array(res.content);
+          await saveDownloadedBytes(item.name, res.mimeType, bytes);
+        } catch (err) {
+          if (!isFilesTabAlive(tab) || ld.cancelled || tab.loading !== ld) return;
+          tab.loading = null;
+          tab.downloadingPath = null;
+          renderFilesViewIfActive(tab);
+          if (err?.name === 'AbortError' || err?.code === 'cancelled') return;
+          showToast(formatRequestError(err));
+        }
+      }
+
+      async function handleFilesUpload(tab, targetDir, fileList) {
+        const files = Array.from(fileList || []);
+        if (!files.length || !isFilesTabAlive(tab) || tab.uploading) return;
+        tab.uploading = true;
+        tab.inlineCreate = null;
+        tab.renamingPath = null;
+        tab.pendingDeletePath = null;
+        renderFilesViewIfActive(tab);
+
+        let uploadedCount = 0;
+        try {
+          for (const file of files) {
+            if (!isFilesTabAlive(tab)) return;
+            const name = String(file?.name ?? '').trim();
+            if (!isValidFileEntryName(name)) {
+              showToast(`${name || 'file'}: ${t('files-err-invalid-name')}`);
+              continue;
+            }
+            if (typeof file.size === 'number' && file.size > FILE_UPLOAD_MAX_BYTES) {
+              showToast(
+                state.lang === 'zh'
+                  ? `${name}：超过 30 MB 限制，已跳过`
+                  : `${name}: exceeds 30 MB limit, skipped`
+              );
+              continue;
+            }
+            try {
+              const buffer = await readFileAsArrayBuffer(file);
+              if (!isFilesTabAlive(tab)) return;
+              const b64 = arrayBufferToBase64(buffer);
+              const res = await orca.plugin.request(
+                'colab.files.write',
+                {
+                  id: tab.containerId,
+                  path: joinColabFilePath(targetDir, name),
+                  format: 'base64',
+                  content: b64
+                },
+                { timeoutMs: FILE_TRANSFER_IPC_TIMEOUT_MS }
+              );
+              if (!isFilesTabAlive(tab)) return;
+              if (res?.ok) {
+                uploadedCount += 1;
+              } else {
+                showToast(`${name}: ${filesErrorText(res, 'files-err-upload-fail')}`);
+              }
+            } catch (err) {
+              if (!isFilesTabAlive(tab)) return;
+              showToast(`${name}: ${formatRequestError(err)}`);
+            }
+          }
+        } finally {
+          const uploadInput = $('files-upload-input');
+          if (uploadInput) uploadInput.value = '';
+          if (isFilesTabAlive(tab)) {
+            tab.uploading = false;
+            renderFilesViewIfActive(tab);
+          }
+        }
+
+        if (!isFilesTabAlive(tab) || uploadedCount === 0) return;
+        showToast(
+          state.lang === 'zh'
+            ? `已上传 ${uploadedCount} 个文件`
+            : `Uploaded ${uploadedCount} ${uploadedCount === 1 ? 'file' : 'files'}`
+        );
+        await refreshFilesDir(tab, targetDir, { expand: true });
+      }
+
+      // Static files-view controls (operate on the active files tab)
+      for (const id of ['btn-files-jump-root', 'btn-files-jump-content']) {
+        $(id).addEventListener('click', e => {
+          const tab = getActiveFilesTab();
+          if (tab) setFilesRoot(tab, e.currentTarget.dataset.path || '');
+        });
+      }
+      $('btn-files-up').addEventListener('click', () => {
+        const tab = getActiveFilesTab();
+        if (!tab || tab.rootPath === '') return;
+        setFilesRoot(tab, parentColabFilePath(tab.rootPath));
+      });
+      $('btn-files-refresh').addEventListener('click', () => {
+        const tab = getActiveFilesTab();
+        if (tab) refreshFilesTab(tab);
+      });
+      $('btn-files-upload').addEventListener('click', () => {
+        const tab = getActiveFilesTab();
+        if (!tab || isFilesTabBusy(tab)) return;
+        filesUploadTarget = { containerId: tab.containerId, dir: getFilesTargetDir(tab) };
+        const input = $('files-upload-input');
+        input.value = '';
+        input.click();
+      });
+      $('files-upload-input').addEventListener('change', e => {
+        const input = e.target;
+        const target = filesUploadTarget;
+        filesUploadTarget = null;
+        const tab = target ? filesTabs.get(target.containerId) : null;
+        if (tab && input.files && input.files.length) {
+          void handleFilesUpload(tab, target.dir, input.files);
+        } else {
+          input.value = '';
+        }
+      });
+      $('btn-files-new-file').addEventListener('click', () => startFilesCreate('file'));
+      $('btn-files-new-dir').addEventListener('click', () => startFilesCreate('directory'));
+      $('files-create-input').addEventListener('input', e => {
+        const tab = getActiveFilesTab();
+        if (tab && tab.inlineCreate) tab.inlineCreate.draft = e.target.value;
+      });
+      $('files-create-input').addEventListener('keydown', e => {
+        if (e.key !== 'Enter') return;
+        e.preventDefault();
+        const tab = getActiveFilesTab();
+        if (tab) void submitFilesCreate(tab);
+      });
+      $('btn-files-create-ok').addEventListener('click', () => {
+        const tab = getActiveFilesTab();
+        if (tab) void submitFilesCreate(tab);
+      });
+      $('btn-files-create-cancel').addEventListener('click', cancelFilesCreate);
+      $('btn-files-back').addEventListener('click', () => {
+        closeFilesEditor(getActiveFilesTab());
+      });
+      $('btn-files-save').addEventListener('click', () => {
+        void saveFileEditor(getActiveFilesTab());
+      });
+      $('files-editor-textarea').addEventListener('input', e => {
+        const tab = getActiveFilesTab();
+        if (!tab || !tab.editingFile) return;
+        tab.editingFile.content = e.target.value;
+        renderFilesEditorHeader(tab);
+      });
+      $('files-editor-textarea').addEventListener('keydown', e => {
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+          e.preventDefault();
+          void saveFileEditor(getActiveFilesTab());
+        }
+      });
+      $('btn-files-loading-cancel').addEventListener('click', () => {
+        cancelFilesLoading(getActiveFilesTab());
+      });
+      $('btn-files-image-back').addEventListener('click', () => {
+        closeFilesImage(getActiveFilesTab());
+      });
+      $('btn-files-image-download').addEventListener('click', () => {
+        const tab = getActiveFilesTab();
+        const img = tab && tab.viewingImage;
+        if (!img) return;
+        void saveDownloadedBytes(img.name, img.mimeType, img.bytes).catch(err => {
+          showToast(formatRequestError(err));
+        });
+      });
+      $('files-image-img').addEventListener('error', () => {
+        const tab = getActiveFilesTab();
+        const img = tab && tab.viewingImage;
+        const src = $('files-image-img').getAttribute('src');
+        if (!img || !src || src !== img.objectUrl) return;
+        img.loadFailed = true;
+        renderFilesImageView(tab);
       });
 
       async function handleSaveScheduledRelease(id, rawValue) {
@@ -5156,6 +7491,7 @@
               state.mountingDriveIds.clear();
               state.mountedDriveIds.clear();
               state.pendingDriveConsent = null;
+              closeAllFilesTabs();
               state.userEmail = payload.profile.email;
               applyAuthScopes(payload.profile.scopes);
               applyAccountInfo(payload.account);
@@ -5200,6 +7536,9 @@
           });
           orca.plugin.on('colab.drive.status', payload => {
             handleDriveStatusEvent(payload);
+          });
+          orca.plugin.on('colab.files.progress', payload => {
+            handleFilesProgressEvent(payload);
           });
         }
 

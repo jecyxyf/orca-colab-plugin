@@ -16,7 +16,7 @@
 | 自动保存远程图表（PNG/JPEG） | ✅ | ❌ | — |
 | 一键“开机→跑完→自动关机”（`run`） | ✅ | ❌ | 跑完无论成败自动释放 |
 | 单条远程 shell 命令 | ✅ | ❌ | 对应 `ssh -- 命令` |
-| 文件管理（`ls/upload/download/rm/edit`） | ✅ | ❌ | 走 `/api/contents/` |
+| 文件管理（`ls/upload/download/rm/edit`） | ✅ | ✅ | 页签目录树（浏览/上传/下载/新建/重命名/删除/文本编辑/图片预览，统一 30 MB，带加载进度条与取消） |
 | 装 Python 包（`install`） | ✅ | ❌ | 支持 `pip` / `requirements.txt` |
 | 容器内 GCP 授权（`auth`） | ✅ | ❌ | 用于 BigQuery / GCS（需人工交互） |
 | 交互式 Python（`repl`） | ✅ | ❌ | — |

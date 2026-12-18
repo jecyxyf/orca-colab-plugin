@@ -13,6 +13,8 @@ import {
   stripXssiPrefix,
 } from './colab-oauth.ts';
 import {
+  FILE_BINARY_MAX_BYTES,
+  FILE_TEXT_MAX_BYTES,
   HIGH_MEM_MACHINES,
   assignRuntime,
   buildColabUrl,
@@ -22,6 +24,7 @@ import {
   isValidEndpoint,
   listAssignments,
   listKernels,
+  readColabFile,
   restartRuntimeKernels,
   unassignRuntime,
   verifyOrReleaseAssignment,
@@ -4635,6 +4638,1199 @@ describe('colab worker handlers', () => {
         assert.equal(s.includes('secret-proxy-drv-1'), false);
         assert.equal(s.includes('ya29.secret-access-token'), false);
       }
+    } finally {
+      await worker.deactivate();
+    }
+  });
+
+  test('colab.files list, read, write, mkdir, rename, and delete match Contents API contract and limits', async () => {
+    const now = 1_700_003_000_000;
+    const runtimeId = 'm-files-1';
+    const proxyBase = `https://8080-${runtimeId}.prod.colab.dev`;
+    const proxyToken = 'proxy-files-secret-tok-1';
+    const accessToken = 'ya29.files-access-secret-1';
+    const refreshToken = '1//files-refresh-secret-1';
+    const secrets = [proxyToken, accessToken, refreshToken] as const;
+
+    type RecordedCall = {
+      method: string;
+      url: string;
+      parsed: URL;
+      headers: Headers;
+      bodyText: string | null;
+      bodyJson: unknown;
+    };
+    const contentsCalls: RecordedCall[] = [];
+    let assignmentCalls = 0;
+
+    const jsonRes = (value: unknown, status = 200): Response =>
+      new Response(JSON.stringify(value), {
+        status,
+        headers: { 'Content-Type': 'application/json' },
+      });
+
+    const checkResponse = (res: unknown): void => {
+      assertNoUndefinedValues(res);
+      const serialized = JSON.stringify(res);
+      for (const secret of secrets) {
+        assert.equal(serialized.includes(secret), false, 'RPC response leaked a secret token');
+      }
+    };
+
+    const assertProxyHeadersAndUrl = (call: RecordedCall): void => {
+      assert.equal(call.parsed.origin, proxyBase);
+      assert.equal(call.headers.get('X-Colab-Runtime-Proxy-Token'), proxyToken);
+      assert.equal(call.headers.get('Authorization'), null);
+      assert.equal(call.url.includes(proxyToken), false, 'Proxy token must not appear in URL');
+      assert.equal(call.parsed.searchParams.has('colab-runtime-proxy-token'), false);
+      assert.equal(call.parsed.searchParams.has('token'), false);
+      assert.equal(call.parsed.searchParams.get('authuser'), '0');
+    };
+
+    const textMaxBytes = 30 * 1024 * 1024;
+    const binaryMaxBytes = 30 * 1024 * 1024;
+    assert.equal(FILE_TEXT_MAX_BYTES, textMaxBytes);
+    assert.equal(FILE_BINARY_MAX_BYTES, binaryMaxBytes);
+    let nextContentsHandler: (call: RecordedCall) => Response = () => new Response('', { status: 404 });
+
+    const host = makeSignedInHost({
+      accessToken,
+      refreshToken,
+      expiresAt: now + 86_400_000,
+    });
+    const worker = await mountWorker(
+      {
+        default: createWorkerRuntime({
+          nowFn: () => now,
+          fetchFn: async (input, init) => {
+            const url = String(input);
+            const method = init?.method ?? 'GET';
+            const parsed = new URL(url);
+            if (url.includes('/tun/m/assignments')) {
+              assignmentCalls += 1;
+              return xssiJson({
+                assignments: [
+                  {
+                    endpoint: runtimeId,
+                    accelerator: 'T4',
+                    variant: 1,
+                    machineShape: 0,
+                    runtimeProxyInfo: {
+                      url: proxyBase,
+                      token: proxyToken,
+                      tokenExpiresInSeconds: 3600,
+                    },
+                  },
+                ],
+              });
+            }
+            if (parsed.origin === proxyBase && parsed.pathname.startsWith('/api/contents/')) {
+              const bodyText = typeof init?.body === 'string' ? init.body : null;
+              let bodyJson: unknown = null;
+              if (bodyText !== null && bodyText.length > 0) {
+                bodyJson = JSON.parse(bodyText) as unknown;
+              }
+              const call: RecordedCall = {
+                method,
+                url,
+                parsed,
+                headers: new Headers(init?.headers),
+                bodyText,
+                bodyJson,
+              };
+              assertProxyHeadersAndUrl(call);
+              contentsCalls.push(call);
+              return nextContentsHandler(call);
+            }
+            return new Response('', { status: 404 });
+          },
+        }),
+      },
+      { host }
+    );
+
+    try {
+      // 1. colab.files.list: omitted, "", and "/" hit /api/contents/?authuser=0&content=1, sort & normalize entries.
+      const rootPayload = {
+        name: '',
+        path: '',
+        type: 'directory',
+        format: 'json',
+        content: [
+          { name: 'zebra.txt', path: 'zebra.txt', type: 'file', size: 12, last_modified: '2026-01-02T00:00:00Z' },
+          { name: 'notes.ipynb', path: 'notes.ipynb', type: 'notebook', size: null },
+          { name: 'Alpha.py', path: 'Alpha.py', type: 'file' },
+          { name: 'work', path: 'work', type: 'directory' },
+          { name: 'Data', path: 'Data', type: 'directory', size: null, last_modified: '2026-01-01T00:00:00Z' },
+        ],
+      };
+      nextContentsHandler = () => jsonRes(rootPayload);
+
+      for (const payload of [{ id: runtimeId }, { id: runtimeId, path: '' }, { id: runtimeId, path: '/' }]) {
+        contentsCalls.length = 0;
+        const res = (await worker.request('colab.files.list', payload)) as {
+          ok: boolean;
+          path: string;
+          items: Array<{ name: string; path: string; type: string; size: number | null; lastModified: string | null }>;
+        };
+        checkResponse(res);
+        assert.equal(res.ok, true);
+        assert.equal(res.path, '');
+        assert.equal(contentsCalls.length, 1);
+        assert.equal(contentsCalls[0].method, 'GET');
+        assert.equal(contentsCalls[0].parsed.pathname, '/api/contents/');
+        assert.deepEqual(Array.from(contentsCalls[0].parsed.searchParams.keys()).sort(), ['authuser', 'content']);
+        assert.equal(contentsCalls[0].parsed.searchParams.get('content'), '1');
+        assert.deepEqual(res.items, [
+          { name: 'Data', path: 'Data', type: 'directory', size: null, lastModified: '2026-01-01T00:00:00Z' },
+          { name: 'work', path: 'work', type: 'directory', size: null, lastModified: null },
+          { name: 'Alpha.py', path: 'Alpha.py', type: 'file', size: null, lastModified: null },
+          { name: 'notes.ipynb', path: 'notes.ipynb', type: 'file', size: null, lastModified: null },
+          { name: 'zebra.txt', path: 'zebra.txt', type: 'file', size: 12, lastModified: '2026-01-02T00:00:00Z' },
+        ]);
+      }
+      assert.equal(assignmentCalls, 1);
+
+      // Subdirectory path encodes each segment without encoding '/'.
+      contentsCalls.length = 0;
+      nextContentsHandler = () =>
+        jsonRes({
+          name: 'sub dir',
+          path: 'content/sub dir',
+          type: 'directory',
+          format: 'json',
+          content: [{ name: 'a.txt', path: 'content/sub dir/a.txt', type: 'file', size: 3 }],
+        });
+      const subRes = (await worker.request('colab.files.list', { id: runtimeId, path: 'content/sub dir' })) as {
+        ok: boolean;
+        path: string;
+        items: Array<{ name: string; path: string; type: string; size: number | null; lastModified: string | null }>;
+      };
+      checkResponse(subRes);
+      assert.equal(subRes.ok, true);
+      assert.equal(subRes.path, 'content/sub dir');
+      assert.equal(contentsCalls.length, 1);
+      assert.equal(contentsCalls[0].parsed.pathname, '/api/contents/content/sub%20dir');
+      assert.equal(contentsCalls[0].url.includes('/api/contents/content/sub%20dir'), true);
+      assert.equal(subRes.items.length, 1);
+      assert.equal(subRes.items[0].lastModified, null);
+
+      // Rejects non-directory response.
+      nextContentsHandler = () =>
+        jsonRes({ name: 'plain.txt', path: 'plain.txt', type: 'file', format: 'text', content: 'hi' });
+      const notDirRes = (await worker.request('colab.files.list', { id: runtimeId, path: 'plain.txt' })) as {
+        ok: boolean;
+        error?: string;
+      };
+      checkResponse(notDirRes);
+      assert.equal(notDirRes.ok, false);
+      assert.match(notDirRes.error ?? '', /not a directory/i);
+
+      // 2. colab.files.read (mode 'text' / default): checks content=0 first, then content=1.
+      contentsCalls.length = 0;
+      nextContentsHandler = call =>
+        call.parsed.searchParams.get('content') === '0'
+          ? jsonRes({
+              name: 'hello.txt',
+              path: 'content/hello.txt',
+              type: 'file',
+              format: null,
+              mimetype: 'text/plain',
+              size: 11,
+              content: null,
+            })
+          : jsonRes({
+              name: 'hello.txt',
+              path: 'content/hello.txt',
+              type: 'file',
+              format: 'text',
+              mimetype: 'text/plain',
+              size: 11,
+              content: 'hello world',
+            });
+      const readTextRes = (await worker.request('colab.files.read', { id: runtimeId, path: 'content/hello.txt' })) as {
+        ok: boolean;
+        path: string;
+        name: string;
+        format: string;
+        mimeType: string | null;
+        size: number;
+        content: string;
+        isNotebook?: boolean;
+      };
+      checkResponse(readTextRes);
+      assert.equal(readTextRes.ok, true);
+      assert.equal(readTextRes.path, 'content/hello.txt');
+      assert.equal(readTextRes.name, 'hello.txt');
+      assert.equal(readTextRes.format, 'text');
+      assert.equal(readTextRes.mimeType, 'text/plain');
+      assert.equal(readTextRes.size, 11);
+      assert.equal(readTextRes.content, 'hello world');
+      assert.equal(readTextRes.isNotebook, false);
+      assert.equal(contentsCalls.length, 2);
+      assert.equal(contentsCalls[0].parsed.pathname, '/api/contents/content/hello.txt');
+      assert.equal(contentsCalls[0].parsed.searchParams.get('content'), '0');
+      assert.equal(contentsCalls[1].parsed.pathname, '/api/contents/content/hello.txt');
+      assert.equal(contentsCalls[1].parsed.searchParams.get('content'), '1');
+
+      // JSON/notebook file is formatted with JSON.stringify(..., null, 2) and isNotebook: true.
+      const notebookObj = { cells: [{ cell_type: 'code', source: ['print(1)'] }], nbformat: 4, metadata: {} };
+      nextContentsHandler = () =>
+        jsonRes({
+          name: 'demo.ipynb',
+          path: 'content/demo.ipynb',
+          type: 'notebook',
+          format: 'json',
+          mimetype: null,
+          size: 99,
+          content: notebookObj,
+        });
+      const readNbRes = (await worker.request('colab.files.read', {
+        id: runtimeId,
+        path: 'content/demo.ipynb',
+        mode: 'text',
+      })) as {
+        ok: boolean;
+        format: string;
+        mimeType: string | null;
+        size: number;
+        content: string;
+        isNotebook?: boolean;
+      };
+      checkResponse(readNbRes);
+      assert.equal(readNbRes.ok, true);
+      assert.equal(readNbRes.format, 'text');
+      assert.equal(readNbRes.mimeType, null);
+      assert.equal(readNbRes.isNotebook, true);
+      assert.equal(readNbRes.content, JSON.stringify(notebookObj, null, 2));
+      assert.equal(typeof readNbRes.size, 'number');
+
+      // Binary format: 'base64' rejected with code 'binary'.
+      nextContentsHandler = () =>
+        jsonRes({ name: 'img.png', path: 'img.png', type: 'file', format: 'base64', size: 4, content: 'AQIDBA==' });
+      const binFmtRes = (await worker.request('colab.files.read', {
+        id: runtimeId,
+        path: 'img.png',
+        mode: 'text',
+      })) as { ok: boolean; code?: string };
+      checkResponse(binFmtRes);
+      assert.equal(binFmtRes.ok, false);
+      assert.equal(binFmtRes.code, 'binary');
+
+      // NUL byte in text content rejected with code 'binary'.
+      nextContentsHandler = () =>
+        jsonRes({ name: 'raw.dat', path: 'raw.dat', type: 'file', format: 'text', size: 5, content: 'ab\0cd' });
+      const nulRes = (await worker.request('colab.files.read', {
+        id: runtimeId,
+        path: 'raw.dat',
+        mode: 'text',
+      })) as { ok: boolean; code?: string };
+      checkResponse(nulRes);
+      assert.equal(nulRes.ok, false);
+      assert.equal(nulRes.code, 'binary');
+
+      // Text > 30 MiB rejected with code 'too_large' (short-circuits on content=0 meta, and checks content=1).
+      contentsCalls.length = 0;
+      nextContentsHandler = () =>
+        jsonRes({ name: 'big.txt', path: 'big.txt', type: 'file', format: null, size: textMaxBytes + 1, content: null });
+      const bigSizeRes = (await worker.request('colab.files.read', {
+        id: runtimeId,
+        path: 'big.txt',
+        mode: 'text',
+      })) as { ok: boolean; code?: string };
+      checkResponse(bigSizeRes);
+      assert.equal(bigSizeRes.ok, false);
+      assert.equal(bigSizeRes.code, 'too_large');
+      assert.equal(contentsCalls.length, 1);
+
+      contentsCalls.length = 0;
+      nextContentsHandler = call =>
+        call.parsed.searchParams.get('content') === '0'
+          ? jsonRes({ name: 'big2.txt', path: 'big2.txt', type: 'file', format: null, content: null })
+          : jsonRes({ name: 'big2.txt', path: 'big2.txt', type: 'file', format: 'text', content: 'x'.repeat(textMaxBytes + 1) });
+      const bigBodyRes = (await worker.request('colab.files.read', {
+        id: runtimeId,
+        path: 'big2.txt',
+        mode: 'text',
+      })) as { ok: boolean; code?: string };
+      checkResponse(bigBodyRes);
+      assert.equal(bigBodyRes.ok, false);
+      assert.equal(bigBodyRes.code, 'too_large');
+      assert.equal(contentsCalls.length, 2);
+
+      // Directory rejected with code 'is_directory' without issuing content=1.
+      contentsCalls.length = 0;
+      nextContentsHandler = () =>
+        jsonRes({ name: 'dir', path: 'dir', type: 'directory', format: 'json', content: [] });
+      const readDirRes = (await worker.request('colab.files.read', {
+        id: runtimeId,
+        path: 'dir',
+        mode: 'text',
+      })) as { ok: boolean; code?: string };
+      checkResponse(readDirRes);
+      assert.equal(readDirRes.ok, false);
+      assert.equal(readDirRes.code, 'is_directory');
+      assert.equal(contentsCalls.length, 1);
+
+      // 404 mapped to code 'not_found'.
+      nextContentsHandler = () => jsonRes({ message: 'No such file or directory' }, 404);
+      const read404Res = (await worker.request('colab.files.read', {
+        id: runtimeId,
+        path: 'missing.txt',
+        mode: 'text',
+      })) as { ok: boolean; code?: string };
+      checkResponse(read404Res);
+      assert.equal(read404Res.ok, false);
+      assert.equal(read404Res.code, 'not_found');
+
+      // 2b. colab.files.read (mode 'base64'): checks content=0 first, then type=file&format=base64&content=1.
+      contentsCalls.length = 0;
+      let b64Step = 0;
+      nextContentsHandler = () => {
+        b64Step += 1;
+        if (b64Step === 1) {
+          return jsonRes({
+            name: 'bin.dat',
+            path: 'content/bin.dat',
+            type: 'file',
+            format: null,
+            mimetype: 'application/octet-stream',
+            size: 4,
+            content: null,
+          });
+        }
+        return jsonRes({
+          name: 'bin.dat',
+          path: 'content/bin.dat',
+          type: 'file',
+          format: 'base64',
+          mimetype: 'application/octet-stream',
+          size: 4,
+          content: 'AQIDBA==',
+        });
+      };
+      const readB64Res = (await worker.request('colab.files.read', {
+        id: runtimeId,
+        path: 'content/bin.dat',
+        mode: 'base64',
+      })) as {
+        ok: boolean;
+        path: string;
+        name: string;
+        format: string;
+        mimeType: string | null;
+        size: number;
+        content: string;
+      };
+      checkResponse(readB64Res);
+      assert.equal(readB64Res.ok, true);
+      assert.equal(readB64Res.path, 'content/bin.dat');
+      assert.equal(readB64Res.name, 'bin.dat');
+      assert.equal(readB64Res.format, 'base64');
+      assert.equal(readB64Res.mimeType, 'application/octet-stream');
+      assert.equal(readB64Res.size, 4);
+      assert.equal(readB64Res.content, 'AQIDBA==');
+      assert.equal(contentsCalls.length, 2);
+      assert.equal(contentsCalls[0].method, 'GET');
+      assert.equal(contentsCalls[0].parsed.pathname, '/api/contents/content/bin.dat');
+      assert.deepEqual(Array.from(contentsCalls[0].parsed.searchParams.keys()).sort(), ['authuser', 'content']);
+      assert.equal(contentsCalls[0].parsed.searchParams.get('content'), '0');
+      assert.equal(contentsCalls[1].method, 'GET');
+      assert.equal(contentsCalls[1].parsed.pathname, '/api/contents/content/bin.dat');
+      assert.deepEqual(Array.from(contentsCalls[1].parsed.searchParams.keys()).sort(), [
+        'authuser',
+        'content',
+        'format',
+        'type',
+      ]);
+      assert.equal(contentsCalls[1].parsed.searchParams.get('type'), 'file');
+      assert.equal(contentsCalls[1].parsed.searchParams.get('format'), 'base64');
+      assert.equal(contentsCalls[1].parsed.searchParams.get('content'), '1');
+
+      // base64 mode rejects > 30 MiB without issuing second GET.
+      contentsCalls.length = 0;
+      nextContentsHandler = () =>
+        jsonRes({ name: 'huge.bin', path: 'huge.bin', type: 'file', size: binaryMaxBytes + 1, content: null });
+      const b64HugeRes = (await worker.request('colab.files.read', {
+        id: runtimeId,
+        path: 'huge.bin',
+        mode: 'base64',
+      })) as { ok: boolean; code?: string };
+      checkResponse(b64HugeRes);
+      assert.equal(b64HugeRes.ok, false);
+      assert.equal(b64HugeRes.code, 'too_large');
+      assert.equal(contentsCalls.length, 1);
+
+      // base64 mode rejects directory without issuing second GET.
+      contentsCalls.length = 0;
+      nextContentsHandler = () =>
+        jsonRes({ name: 'folder', path: 'folder', type: 'directory', content: null });
+      const b64DirRes = (await worker.request('colab.files.read', {
+        id: runtimeId,
+        path: 'folder',
+        mode: 'base64',
+      })) as { ok: boolean; code?: string };
+      checkResponse(b64DirRes);
+      assert.equal(b64DirRes.ok, false);
+      assert.equal(b64DirRes.code, 'is_directory');
+      assert.equal(contentsCalls.length, 1);
+
+      // Empty path rejected for read with code 'invalid_path'.
+      contentsCalls.length = 0;
+      const readEmptyRes = (await worker.request('colab.files.read', { id: runtimeId, path: '' })) as {
+        ok: boolean;
+        code?: string;
+      };
+      checkResponse(readEmptyRes);
+      assert.equal(readEmptyRes.ok, false);
+      assert.equal(readEmptyRes.code, 'invalid_path');
+      assert.equal(contentsCalls.length, 0);
+
+      // 3. colab.files.write: text, valid .ipynb, base64, size/format rejections, empty root rejection.
+      contentsCalls.length = 0;
+      nextContentsHandler = () => jsonRes({ name: 'note.txt', path: 'content/note.txt', type: 'file' }, 201);
+      const writeTextRes = (await worker.request('colab.files.write', {
+        id: runtimeId,
+        path: 'content/note.txt',
+        format: 'text',
+        content: 'hello save',
+      })) as { ok: boolean; path?: string };
+      checkResponse(writeTextRes);
+      assert.equal(writeTextRes.ok, true);
+      assert.equal(writeTextRes.path, 'content/note.txt');
+      assert.equal(contentsCalls.length, 1);
+      assert.equal(contentsCalls[0].method, 'PUT');
+      assert.equal(contentsCalls[0].parsed.pathname, '/api/contents/content/note.txt');
+      assert.deepEqual(contentsCalls[0].bodyJson, {
+        name: 'note.txt',
+        path: 'content/note.txt',
+        type: 'file',
+        format: 'text',
+        content: 'hello save',
+      });
+
+      contentsCalls.length = 0;
+      const nbToWrite = { cells: [], nbformat: 4 };
+      nextContentsHandler = () => jsonRes({ name: 'nb.ipynb', path: 'content/nb.ipynb', type: 'notebook' }, 200);
+      const writeNbRes = (await worker.request('colab.files.write', {
+        id: runtimeId,
+        path: 'content/nb.ipynb',
+        format: 'text',
+        content: JSON.stringify(nbToWrite),
+      })) as { ok: boolean; path?: string };
+      checkResponse(writeNbRes);
+      assert.equal(writeNbRes.ok, true);
+      assert.equal(writeNbRes.path, 'content/nb.ipynb');
+      assert.equal(contentsCalls.length, 1);
+      assert.equal(contentsCalls[0].method, 'PUT');
+      assert.deepEqual(contentsCalls[0].bodyJson, {
+        name: 'nb.ipynb',
+        path: 'content/nb.ipynb',
+        type: 'notebook',
+        format: 'json',
+        content: nbToWrite,
+      });
+
+      // Text > 30 MiB (ASCII and multi-byte UTF-8) rejected before PUT.
+      contentsCalls.length = 0;
+      for (const oversizedText of ['a'.repeat(textMaxBytes + 1), '中'.repeat(11_000_000)]) {
+        const res = (await worker.request('colab.files.write', {
+          id: runtimeId,
+          path: 'content/big.txt',
+          format: 'text',
+          content: oversizedText,
+        })) as { ok: boolean; error?: string };
+        checkResponse(res);
+        assert.equal(res.ok, false);
+        assert.ok(typeof res.error === 'string' && res.error.length > 0);
+      }
+      assert.equal(contentsCalls.length, 0);
+
+      // Valid base64 upload.
+      contentsCalls.length = 0;
+      nextContentsHandler = () => jsonRes({ name: 'up.bin', path: 'content/up.bin', type: 'file' }, 201);
+      const writeB64Res = (await worker.request('colab.files.write', {
+        id: runtimeId,
+        path: 'content/up.bin',
+        format: 'base64',
+        content: 'AQIDBA==',
+      })) as { ok: boolean; path?: string };
+      checkResponse(writeB64Res);
+      assert.equal(writeB64Res.ok, true);
+      assert.equal(writeB64Res.path, 'content/up.bin');
+      assert.equal(contentsCalls.length, 1);
+      assert.equal(contentsCalls[0].method, 'PUT');
+      assert.deepEqual(contentsCalls[0].bodyJson, {
+        name: 'up.bin',
+        path: 'content/up.bin',
+        type: 'file',
+        format: 'base64',
+        content: 'AQIDBA==',
+      });
+
+      // Invalid base64 & > 30 MiB base64 rejected before PUT.
+      contentsCalls.length = 0;
+      const oversizedBase64 = 'A'.repeat(41_943_044); // 31,457,283 raw bytes (> 30 MiB)
+      for (const badB64 of ['not!valid@base64', 'abc', oversizedBase64]) {
+        const res = (await worker.request('colab.files.write', {
+          id: runtimeId,
+          path: 'content/bad.bin',
+          format: 'base64',
+          content: badB64,
+        })) as { ok: boolean; error?: string };
+        checkResponse(res);
+        assert.equal(res.ok, false);
+        assert.ok(typeof res.error === 'string' && res.error.length > 0);
+      }
+      // Empty root path rejected for write.
+      for (const emptyPath of ['', '/']) {
+        const res = (await worker.request('colab.files.write', {
+          id: runtimeId,
+          path: emptyPath,
+          format: 'text',
+          content: 'x',
+        })) as { ok: boolean };
+        checkResponse(res);
+        assert.equal(res.ok, false);
+      }
+      assert.equal(contentsCalls.length, 0);
+
+      // 4. colab.files.mkdir: PUT { type: 'directory' }; rejects empty root "".
+      contentsCalls.length = 0;
+      nextContentsHandler = () => jsonRes({ name: 'new dir', path: 'content/new dir', type: 'directory' }, 201);
+      const mkdirRes = (await worker.request('colab.files.mkdir', {
+        id: runtimeId,
+        path: 'content/new dir',
+      })) as { ok: boolean; path?: string };
+      checkResponse(mkdirRes);
+      assert.equal(mkdirRes.ok, true);
+      assert.equal(mkdirRes.path, 'content/new dir');
+      assert.equal(contentsCalls.length, 1);
+      assert.equal(contentsCalls[0].method, 'PUT');
+      assert.equal(contentsCalls[0].parsed.pathname, '/api/contents/content/new%20dir');
+      assert.deepEqual(contentsCalls[0].bodyJson, { type: 'directory' });
+
+      contentsCalls.length = 0;
+      for (const emptyPath of ['', '/']) {
+        const res = (await worker.request('colab.files.mkdir', { id: runtimeId, path: emptyPath })) as { ok: boolean };
+        checkResponse(res);
+        assert.equal(res.ok, false);
+      }
+      assert.equal(contentsCalls.length, 0);
+
+      // 5. colab.files.rename: PATCH { path: newPath }; rejects empty root "" on either side.
+      contentsCalls.length = 0;
+      nextContentsHandler = () => jsonRes({ name: 'new name.txt', path: 'content/new name.txt', type: 'file' }, 200);
+      const renameRes = (await worker.request('colab.files.rename', {
+        id: runtimeId,
+        path: 'content/old name.txt',
+        newPath: 'content/new name.txt',
+      })) as { ok: boolean; path?: string };
+      checkResponse(renameRes);
+      assert.equal(renameRes.ok, true);
+      assert.equal(renameRes.path, 'content/new name.txt');
+      assert.equal(contentsCalls.length, 1);
+      assert.equal(contentsCalls[0].method, 'PATCH');
+      assert.equal(contentsCalls[0].parsed.pathname, '/api/contents/content/old%20name.txt');
+      assert.deepEqual(contentsCalls[0].bodyJson, { path: 'content/new name.txt' });
+
+      contentsCalls.length = 0;
+      for (const pair of [
+        { path: '', newPath: 'content/a.txt' },
+        { path: 'content/a.txt', newPath: '' },
+        { path: '/', newPath: 'content/a.txt' },
+        { path: 'content/a.txt', newPath: '/' },
+      ]) {
+        const res = (await worker.request('colab.files.rename', { id: runtimeId, ...pair })) as { ok: boolean };
+        checkResponse(res);
+        assert.equal(res.ok, false);
+      }
+      assert.equal(contentsCalls.length, 0);
+
+      // 6. colab.files.delete: DELETE accepts 204 empty body; rejects empty root "".
+      contentsCalls.length = 0;
+      nextContentsHandler = () => new Response(null, { status: 204 });
+      const delRes = (await worker.request('colab.files.delete', {
+        id: runtimeId,
+        path: 'content/del me.txt',
+      })) as { ok: boolean; path?: string };
+      checkResponse(delRes);
+      assert.equal(delRes.ok, true);
+      assert.equal(delRes.path, 'content/del me.txt');
+      assert.equal(contentsCalls.length, 1);
+      assert.equal(contentsCalls[0].method, 'DELETE');
+      assert.equal(contentsCalls[0].parsed.pathname, '/api/contents/content/del%20me.txt');
+
+      contentsCalls.length = 0;
+      for (const emptyPath of ['', '/']) {
+        const res = (await worker.request('colab.files.delete', { id: runtimeId, path: emptyPath })) as { ok: boolean };
+        checkResponse(res);
+        assert.equal(res.ok, false);
+      }
+      assert.equal(contentsCalls.length, 0);
+    } finally {
+      await worker.deactivate();
+    }
+  });
+
+  test('colab.files rejects path traversal, injection, and invalid runtime IDs without calling proxy', async () => {
+    const now = 1_700_003_100_000;
+    const runtimeId = 'm-files-sec';
+    const proxyBase = `https://8080-${runtimeId}.prod.colab.dev`;
+    const proxyToken = 'proxy-sec-secret-tok';
+    const accessToken = 'ya29.sec-access-secret';
+    let proxyHits = 0;
+
+    const host = makeSignedInHost({ accessToken, expiresAt: now + 86_400_000 });
+    const worker = await mountWorker(
+      {
+        default: createWorkerRuntime({
+          nowFn: () => now,
+          fetchFn: async input => {
+            const url = String(input);
+            if (url.includes('/tun/m/assignments')) {
+              return xssiJson({
+                assignments: [
+                  {
+                    endpoint: runtimeId,
+                    accelerator: 'NONE',
+                    variant: 0,
+                    machineShape: 0,
+                    runtimeProxyInfo: { url: proxyBase, token: proxyToken, tokenExpiresInSeconds: 3600 },
+                  },
+                ],
+              });
+            }
+            if (url.includes('/api/contents')) {
+              proxyHits += 1;
+            }
+            return new Response('', { status: 500 });
+          },
+        }),
+      },
+      { host }
+    );
+
+    try {
+      const badPaths = ['../etc/passwd', 'content/../secret', 'a\\b', 'a\0b', '.'];
+      for (const bad of badPaths) {
+        const cases: Array<{ method: string; payload: Record<string, unknown>; requireCode: boolean }> = [
+          { method: 'colab.files.list', payload: { id: runtimeId, path: bad }, requireCode: false },
+          { method: 'colab.files.read', payload: { id: runtimeId, path: bad, mode: 'text' }, requireCode: true },
+          { method: 'colab.files.write', payload: { id: runtimeId, path: bad, format: 'text', content: 'x' }, requireCode: false },
+          { method: 'colab.files.mkdir', payload: { id: runtimeId, path: bad }, requireCode: false },
+          { method: 'colab.files.rename', payload: { id: runtimeId, path: bad, newPath: 'ok.txt' }, requireCode: false },
+          { method: 'colab.files.rename', payload: { id: runtimeId, path: 'ok.txt', newPath: bad }, requireCode: false },
+          { method: 'colab.files.delete', payload: { id: runtimeId, path: bad }, requireCode: false },
+        ];
+        for (const c of cases) {
+          const res = (await worker.request(c.method, c.payload)) as { ok: boolean; code?: string; error?: string };
+          assertNoUndefinedValues(res);
+          assert.equal(res.ok, false, `Expected ${c.method} to reject ${JSON.stringify(bad)}`);
+          if (c.requireCode || res.code !== undefined) {
+            assert.equal(res.code, 'invalid_path', `Expected invalid_path for ${c.method} ${JSON.stringify(bad)}`);
+          }
+          const serialized = JSON.stringify(res);
+          assert.equal(serialized.includes(proxyToken), false);
+          assert.equal(serialized.includes(accessToken), false);
+        }
+      }
+
+      const badIdRes = (await worker.request('colab.files.read', { id: '../evil', path: 'ok.txt' })) as {
+        ok: boolean;
+        code?: string;
+      };
+      assertNoUndefinedValues(badIdRes);
+      assert.equal(badIdRes.ok, false);
+      assert.equal(badIdRes.code, 'invalid_path');
+      assert.equal(proxyHits, 0);
+    } finally {
+      await worker.deactivate();
+    }
+
+    // Signed-out worker returns ok: false without calling fetch.
+    let signedOutFetches = 0;
+    const signedOutWorker = await mountWorker(
+      {
+        default: createWorkerRuntime({
+          nowFn: () => now,
+          fetchFn: async () => {
+            signedOutFetches += 1;
+            return new Response('', { status: 200 });
+          },
+        }),
+      },
+      { host: mockHost({}) }
+    );
+    try {
+      const res = (await signedOutWorker.request('colab.files.read', { id: runtimeId, path: 'a.txt' })) as {
+        ok: boolean;
+        code?: string;
+      };
+      assertNoUndefinedValues(res);
+      assert.equal(res.ok, false);
+      assert.equal(res.code, 'not_signed_in');
+      assert.equal(signedOutFetches, 0);
+    } finally {
+      await signedOutWorker.deactivate();
+    }
+  });
+
+  test('colab.files retries once on 401/403 after refreshing proxy credentials and never leaks tokens', async () => {
+    const now = 1_700_003_200_000;
+    const runtimeId = 'm-files-auth';
+    const proxyBase = `https://8080-${runtimeId}.prod.colab.dev`;
+    const accessToken = 'ya29.retry-access-secret';
+    const refreshToken = '1//retry-refresh-secret';
+    const tokensByAttempt = [
+      'proxy-tok-secret-v1',
+      'proxy-tok-secret-v2',
+      'proxy-tok-secret-v3',
+      'proxy-tok-secret-v4',
+    ];
+    const allSecrets = [accessToken, refreshToken, ...tokensByAttempt];
+    let assignmentCalls = 0;
+    const seenProxyTokens: Array<string | null> = [];
+    let mode: 'retry-401' | 'retry-403' | 'always-401' | 'throw-secret' | 'http-500-secret' = 'retry-401';
+
+    const assertClean = (res: unknown): void => {
+      assertNoUndefinedValues(res);
+      const serialized = JSON.stringify(res);
+      for (const secret of allSecrets) {
+        assert.equal(serialized.includes(secret), false, 'Secret token leaked into RPC response');
+      }
+    };
+
+    const host = makeSignedInHost({ accessToken, refreshToken, expiresAt: now + 86_400_000 });
+    const worker = await mountWorker(
+      {
+        default: createWorkerRuntime({
+          nowFn: () => now,
+          fetchFn: async (input, init) => {
+            const url = String(input);
+            if (url.includes('/tun/m/assignments')) {
+              const tok = tokensByAttempt[Math.min(assignmentCalls, tokensByAttempt.length - 1)];
+              assignmentCalls += 1;
+              return xssiJson({
+                assignments: [
+                  {
+                    endpoint: runtimeId,
+                    accelerator: 'T4',
+                    variant: 1,
+                    machineShape: 0,
+                    runtimeProxyInfo: { url: proxyBase, token: tok, tokenExpiresInSeconds: 3600 },
+                  },
+                ],
+              });
+            }
+            if (url.startsWith(`${proxyBase}/api/contents/`)) {
+              const hdrToken = new Headers(init?.headers).get('X-Colab-Runtime-Proxy-Token');
+              seenProxyTokens.push(hdrToken);
+              assert.equal(url.includes(hdrToken ?? '__none__'), false);
+              if (mode === 'retry-401' && hdrToken === tokensByAttempt[0]) {
+                return new Response(`expired X-Colab-Runtime-Proxy-Token: ${hdrToken}`, { status: 401 });
+              }
+              if (mode === 'retry-403' && hdrToken === tokensByAttempt[1]) {
+                return new Response(`forbidden token=${hdrToken}`, { status: 403 });
+              }
+              if (mode === 'always-401') {
+                return new Response(`unauthorized ${hdrToken} Bearer ${accessToken}`, { status: 401 });
+              }
+              if (mode === 'throw-secret') {
+                throw new Error(`network failure for ${hdrToken} Bearer ${accessToken}`);
+              }
+              if (mode === 'http-500-secret') {
+                return new Response(`internal error ${hdrToken} Bearer ${accessToken}`, { status: 500 });
+              }
+              return new Response(
+                JSON.stringify({ name: '', path: '', type: 'directory', format: 'json', content: [] }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } }
+              );
+            }
+            return new Response('', { status: 404 });
+          },
+        }),
+      },
+      { host }
+    );
+
+    try {
+      // 401 triggers refresh via /tun/m/assignments and retries with v2 token.
+      mode = 'retry-401';
+      const res401 = (await worker.request('colab.files.list', { id: runtimeId, path: '' })) as {
+        ok: boolean;
+        items?: unknown[];
+      };
+      assertClean(res401);
+      assert.equal(res401.ok, true);
+      assert.equal(assignmentCalls, 2);
+      assert.deepEqual(seenProxyTokens, [tokensByAttempt[0], tokensByAttempt[1]]);
+
+      // 403 triggers refresh and retries with v3 token.
+      mode = 'retry-403';
+      seenProxyTokens.length = 0;
+      const res403 = (await worker.request('colab.files.list', { id: runtimeId, path: '' })) as { ok: boolean };
+      assertClean(res403);
+      assert.equal(res403.ok, true);
+      assert.equal(assignmentCalls, 3);
+      assert.deepEqual(seenProxyTokens, [tokensByAttempt[1], tokensByAttempt[2]]);
+
+      // Persistent 401 retries only once and never leaks tokens.
+      mode = 'always-401';
+      seenProxyTokens.length = 0;
+      const callsBefore = assignmentCalls;
+      const resAlways = (await worker.request('colab.files.list', { id: runtimeId, path: '' })) as {
+        ok: boolean;
+        error?: string;
+      };
+      assertClean(resAlways);
+      assert.equal(resAlways.ok, false);
+      assert.ok(typeof resAlways.error === 'string' && resAlways.error.length > 0);
+      assert.equal(assignmentCalls, callsBefore + 1);
+      assert.equal(seenProxyTokens.length, 2);
+
+      // Thrown network error and HTTP 500 body never leak proxy or access tokens.
+      for (const errMode of ['throw-secret', 'http-500-secret'] as const) {
+        mode = errMode;
+        const errRes = (await worker.request('colab.files.list', { id: runtimeId, path: '' })) as {
+          ok: boolean;
+          error?: string;
+        };
+        assertClean(errRes);
+        assert.equal(errRes.ok, false);
+        assert.ok(typeof errRes.error === 'string' && errRes.error.length > 0);
+      }
+    } finally {
+      await worker.deactivate();
+    }
+  });
+
+  test('colab.files.read streams progress events, handles gzip/overflow/no-getReader, and supports cancel & ctx.signal', async () => {
+    const now = 1_700_003_300_000;
+    const runtimeId = 'm-files-prog';
+    const proxyBase = `https://8080-${runtimeId}.prod.colab.dev`;
+    const proxyToken = 'proxy-prog-secret-tok';
+    const accessToken = 'ya29.prog-access-secret';
+
+    // 1. Direct readColabFile: Content-Length progress, gzip fallback + total:null overflow, wire-overflow, no-getReader, pre-aborted.
+    const makeMeta = (size: number | null) =>
+      new Response(JSON.stringify({ name: 'f.txt', path: 'f.txt', type: 'file', size, content: null }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+
+    // 1a. Trusted Content-Length (identity/absent) reports exact total.
+    const clBody = Buffer.from(JSON.stringify({ name: 'f.txt', path: 'f.txt', type: 'file', format: 'text', size: 5, content: 'hello' }));
+    const clEvents: Array<{ loaded: number; total: number | null }> = [];
+    const clRes = await readColabFile({
+      proxyUrl: proxyBase,
+      proxyToken,
+      path: 'f.txt',
+      mode: 'text',
+      onProgress: p => clEvents.push(p),
+      fetchFn: async input => {
+        const u = new URL(String(input));
+        if (u.searchParams.get('content') === '0') return makeMeta(5);
+        return new Response(clBody, {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', 'Content-Length': String(clBody.byteLength) },
+        });
+      },
+    });
+    assert.equal(clRes.ok, true);
+    assert.deepEqual(clEvents[0], { loaded: 0, total: clBody.byteLength });
+    assert.deepEqual(clEvents[clEvents.length - 1], { loaded: clBody.byteLength, total: clBody.byteLength });
+
+    // 1b. gzip ignores Content-Length, falls back to metaSize estimate, and flips total to null once loaded > estimate.
+    const gzBody = Buffer.from(JSON.stringify({ name: 'f.txt', path: 'f.txt', type: 'file', format: 'text', size: 10, content: '0123456789' }));
+    const gzEvents: Array<{ loaded: number; total: number | null }> = [];
+    const gzRes = await readColabFile({
+      proxyUrl: proxyBase,
+      proxyToken,
+      path: 'f.txt',
+      mode: 'text',
+      onProgress: p => gzEvents.push(p),
+      fetchFn: async input => {
+        const u = new URL(String(input));
+        if (u.searchParams.get('content') === '0') return makeMeta(10);
+        return new Response(gzBody, {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', 'Content-Encoding': 'gzip', 'Content-Length': '999999' },
+        });
+      },
+    });
+    assert.equal(gzRes.ok, true);
+    assert.deepEqual(gzEvents[0], { loaded: 0, total: 10 });
+    assert.deepEqual(gzEvents[gzEvents.length - 1], { loaded: gzBody.byteLength, total: null });
+
+    // 1c. Wire overflow (> 2 * FILE_BINARY_MAX_BYTES = 60 MiB) cancels reader and returns too_large.
+    const oneMiB = new Uint8Array(1024 * 1024);
+    let wireReads = 0;
+    let wireCancelled = false;
+    const wireRes = await readColabFile({
+      proxyUrl: proxyBase,
+      proxyToken,
+      path: 'bomb.txt',
+      mode: 'text',
+      fetchFn: async input => {
+        const u = new URL(String(input));
+        if (u.searchParams.get('content') === '0') return makeMeta(null);
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          body: {
+            getReader: () => ({
+              read: async () => {
+                wireReads += 1;
+                return { done: false, value: oneMiB };
+              },
+              cancel: async () => {
+                wireCancelled = true;
+              },
+              releaseLock: () => {},
+            }),
+          },
+        } as unknown as Response;
+      },
+    });
+    assert.equal(wireRes.ok, false);
+    if (!wireRes.ok) assert.equal(wireRes.code, 'too_large');
+    assert.equal(wireCancelled, true);
+    assert.equal(wireReads, 61);
+
+    // 1d. Fallback when response.body has no getReader.
+    const noReaderRes = await readColabFile({
+      proxyUrl: proxyBase,
+      proxyToken,
+      path: 'f.txt',
+      mode: 'text',
+      fetchFn: async input => {
+        const u = new URL(String(input));
+        if (u.searchParams.get('content') === '0') return makeMeta(2);
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          body: null,
+          text: async () => JSON.stringify({ name: 'f.txt', path: 'f.txt', type: 'file', format: 'text', size: 2, content: 'ok' }),
+        } as unknown as Response;
+      },
+    });
+    assert.equal(noReaderRes.ok, true);
+    if (noReaderRes.ok) assert.equal(noReaderRes.content, 'ok');
+
+    // 1e. Pre-aborted signal issues zero fetches.
+    let preAbortFetches = 0;
+    const preAc = new AbortController();
+    preAc.abort();
+    const preRes = await readColabFile({
+      proxyUrl: proxyBase,
+      proxyToken,
+      path: 'f.txt',
+      signal: preAc.signal,
+      fetchFn: async () => {
+        preAbortFetches += 1;
+        return makeMeta(1);
+      },
+    });
+    assert.deepEqual(preRes, { ok: false, code: 'cancelled', error: 'File read cancelled' });
+    assert.equal(preAbortFetches, 0);
+
+    // 2. Worker RPC: colab.files.progress events (no undefined, only when requestId set), cancel idempotency,
+    //    duplicate requestId replacement, and ctx.signal abort.
+    type PendingStream = {
+      started: Promise<void>;
+      cancelled: () => boolean;
+      finish: (payload: unknown) => void;
+    };
+    const makeControlledResponse = (): { response: Response; stream: PendingStream } => {
+      let resolveStarted!: () => void;
+      const started = new Promise<void>(r => { resolveStarted = r; });
+      let resolveFinish!: (payload: unknown) => void;
+      const finishPromise = new Promise<unknown>(r => { resolveFinish = r; });
+      let resolveCancel!: () => void;
+      const cancelPromise = new Promise<void>(r => { resolveCancel = r; });
+      let isCancelled = false;
+      let sent = false;
+      const response = {
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'Content-Type': 'application/json' }),
+        body: {
+          getReader: () => ({
+            read: async () => {
+              resolveStarted();
+              if (isCancelled || sent) return { done: true, value: undefined };
+              const payload = await Promise.race([
+                finishPromise.then(p => ({ kind: 'data' as const, p })),
+                cancelPromise.then(() => ({ kind: 'cancel' as const })),
+              ]);
+              if (payload.kind === 'cancel' || isCancelled) return { done: true, value: undefined };
+              sent = true;
+              return { done: false, value: new Uint8Array(Buffer.from(JSON.stringify(payload.p))) };
+            },
+            cancel: async () => {
+              isCancelled = true;
+              resolveCancel();
+            },
+            releaseLock: () => {},
+          }),
+        },
+      } as unknown as Response;
+      return { response, stream: { started, cancelled: () => isCancelled, finish: resolveFinish } };
+    };
+
+    let nextDataResponse!: () => Response;
+    let capturedReadHandler: ((input: unknown, ctx?: { signal?: AbortSignal }) => Promise<unknown>) | undefined;
+    const host = makeSignedInHost({ accessToken, expiresAt: now + 86_400_000 });
+    const runtime = createWorkerRuntime({
+      nowFn: () => now,
+      fetchFn: async input => {
+        const url = String(input);
+        if (url.includes('/tun/m/assignments')) {
+          return xssiJson({
+            assignments: [
+              {
+                endpoint: runtimeId,
+                accelerator: 'NONE',
+                variant: 0,
+                machineShape: 0,
+                runtimeProxyInfo: { url: proxyBase, token: proxyToken, tokenExpiresInSeconds: 3600 },
+              },
+            ],
+          });
+        }
+        const parsed = new URL(url);
+        if (parsed.pathname.startsWith('/api/contents/')) {
+          if (parsed.searchParams.get('content') === '0') {
+            return makeMeta(4);
+          }
+          return nextDataResponse();
+        }
+        return new Response('', { status: 404 });
+      },
+    });
+    const worker = await mountWorker(
+      {
+        default: orca => {
+          const panelsProxy = new Proxy(
+            {},
+            {
+              get(_t, pProp) {
+                if (pProp === 'handle') {
+                  return (name: string, fn: (input: unknown, ctx?: { signal?: AbortSignal }) => Promise<unknown>) => {
+                    if (name === 'colab.files.read') capturedReadHandler = fn;
+                    return (orca.panels.handle as (n: string, f: typeof fn) => unknown).call(orca.panels, name, fn);
+                  };
+                }
+                const val = Reflect.get(orca.panels, pProp, orca.panels);
+                return typeof val === 'function' ? val.bind(orca.panels) : val;
+              },
+            }
+          );
+          const wrapped = new Proxy(
+            {},
+            {
+              get(_t, prop) {
+                if (prop === 'panels') return panelsProxy;
+                const val = Reflect.get(orca, prop, orca);
+                return typeof val === 'function' ? val.bind(orca) : val;
+              },
+            }
+          ) as typeof orca;
+          return runtime(wrapped);
+        },
+      },
+      { host }
+    );
+
+    try {
+      // 2a. Emits colab.files.progress when requestId is set; none when omitted.
+      const bodyObj = { name: 'a.txt', path: 'a.txt', type: 'file', format: 'text', size: 4, content: 'abcd' };
+      const bodyBuf = Buffer.from(JSON.stringify(bodyObj));
+      nextDataResponse = () =>
+        new Response(bodyBuf, {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', 'Content-Length': String(bodyBuf.byteLength) },
+        });
+      const rWithId = await worker.request('colab.files.read', { id: runtimeId, path: 'a.txt', mode: 'text', requestId: 'req-1' });
+      assertNoUndefinedValues(rWithId);
+      const prog1 = worker.posts.filter(p => p.event === 'colab.files.progress');
+      assert.ok(prog1.length >= 2);
+      for (const p of prog1) {
+        assertNoUndefinedValues(p.payload);
+        assert.equal(JSON.stringify(p.payload).includes(proxyToken), false);
+      }
+      assert.deepEqual(prog1[0].payload, { requestId: 'req-1', id: runtimeId, path: 'a.txt', loaded: 0, total: bodyBuf.byteLength });
+      assert.deepEqual(prog1[prog1.length - 1].payload, {
+        requestId: 'req-1',
+        id: runtimeId,
+        path: 'a.txt',
+        loaded: bodyBuf.byteLength,
+        total: bodyBuf.byteLength,
+      });
+
+      const countBeforeNoId = worker.posts.filter(p => p.event === 'colab.files.progress').length;
+      await worker.request('colab.files.read', { id: runtimeId, path: 'a.txt', mode: 'text' });
+      assert.equal(worker.posts.filter(p => p.event === 'colab.files.progress').length, countBeforeNoId);
+
+      // 2b. colab.files.cancel aborts active read and is idempotent.
+      const cUnknown = await worker.request('colab.files.cancel', { requestId: 'missing' });
+      assert.deepEqual(cUnknown, { ok: true, cancelled: false });
+      const cEmpty = await worker.request('colab.files.cancel', { requestId: '' });
+      assert.deepEqual(cEmpty, { ok: true, cancelled: false });
+
+      const controlled1 = makeControlledResponse();
+      nextDataResponse = () => controlled1.response;
+      const inflight1 = worker.request('colab.files.read', { id: runtimeId, path: 'slow.txt', requestId: 'req-cancel' });
+      await controlled1.stream.started;
+      const cOk = await worker.request('colab.files.cancel', { requestId: 'req-cancel' });
+      assert.deepEqual(cOk, { ok: true, cancelled: true });
+      const cAgain = await worker.request('colab.files.cancel', { requestId: 'req-cancel' });
+      assert.deepEqual(cAgain, { ok: true, cancelled: false });
+      const inflight1Res = await inflight1;
+      assertNoUndefinedValues(inflight1Res);
+      assert.deepEqual(inflight1Res, { ok: false, code: 'cancelled', error: 'File read cancelled' });
+      assert.equal(controlled1.stream.cancelled(), true);
+
+      // 2c. Duplicate active requestId aborts & replaces prior read without clobbering the replacement's entry.
+      const dupA = makeControlledResponse();
+      const dupB = makeControlledResponse();
+      let dupTurn = 0;
+      nextDataResponse = () => {
+        dupTurn += 1;
+        return dupTurn === 1 ? dupA.response : dupB.response;
+      };
+      const reqA = worker.request('colab.files.read', { id: runtimeId, path: 'a.txt', requestId: 'req-dup' });
+      await dupA.stream.started;
+      const reqB = worker.request('colab.files.read', { id: runtimeId, path: 'a.txt', requestId: 'req-dup' });
+      await dupB.stream.started;
+      assert.deepEqual(await reqA, { ok: false, code: 'cancelled', error: 'File read cancelled' });
+      assert.equal(dupA.stream.cancelled(), true);
+      dupB.stream.finish(bodyObj);
+      const resB = (await reqB) as { ok: boolean; content?: string };
+      assertNoUndefinedValues(resB);
+      assert.equal(resB.ok, true);
+      assert.equal(resB.content, 'abcd');
+      assert.deepEqual(await worker.request('colab.files.cancel', { requestId: 'req-dup' }), { ok: true, cancelled: false });
+
+      // 2d. ctx.signal abort cancels read handler cleanly (mid-flight and pre-aborted).
+      assert.ok(capturedReadHandler, 'Expected colab.files.read handler to be registered');
+      const preCtx = new AbortController();
+      preCtx.abort();
+      assert.deepEqual(
+        await capturedReadHandler({ id: runtimeId, path: 'a.txt' }, { signal: preCtx.signal }),
+        { ok: false, code: 'cancelled', error: 'File read cancelled' }
+      );
+      const ctxStream = makeControlledResponse();
+      nextDataResponse = () => ctxStream.response;
+      const ctxAc = new AbortController();
+      const ctxReq = capturedReadHandler({ id: runtimeId, path: 'a.txt', requestId: 'req-ctx' }, { signal: ctxAc.signal });
+      await ctxStream.stream.started;
+      ctxAc.abort();
+      assert.deepEqual(await ctxReq, { ok: false, code: 'cancelled', error: 'File read cancelled' });
+      assert.equal(ctxStream.stream.cancelled(), true);
     } finally {
       await worker.deactivate();
     }

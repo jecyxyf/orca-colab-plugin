@@ -223,11 +223,11 @@ export async function parseColabJsonValueSafe(res: Response): Promise<unknown | 
   }
 }
 
-function redactSensitiveText(text: string, secrets?: readonly string[]): string {
+export function redactSensitiveText(text: string, secrets?: readonly string[]): string {
   let safe = text
     .replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]')
     .replace(/\b(X-Goog-Colab-Token|X-Colab-Runtime-Proxy-Token|Authorization)\s*[:=]\s*\S+/gi, '$1: [redacted]')
-    .replace(/([?&](?:nbh|token|access_token|refresh_token|client_secret|code|key)=)[^&\s#]+/gi, '$1[redacted]')
+    .replace(/([?&](?:nbh|token|access_token|refresh_token|client_secret|code|key|colab-runtime-proxy-token)=)[^&\s#]+/gi, '$1[redacted]')
     .replace(/(https?:\/\/)([^:@\s/]+):([^@\s/]+)@/gi, '$1[redacted]@');
   if (secrets) {
     for (const secret of secrets) {
@@ -1577,4 +1577,734 @@ export async function executeKernelCode(params: {
       }
     });
   });
+}
+
+export const FILE_TEXT_MAX_BYTES = 30 * 1024 * 1024;
+export const FILE_BINARY_MAX_BYTES = 30 * 1024 * 1024;
+
+const FILE_TRANSFER_DEFAULT_TIMEOUT_MS = 120_000;
+const FILE_PROGRESS_THROTTLE_MS = 80;
+const FILE_BINARY_MAX_BASE64_CHARS = Math.ceil(FILE_BINARY_MAX_BYTES / 3) * 4;
+const FILE_BINARY_MAX_RAW_BASE64_CHARS = FILE_BINARY_MAX_BASE64_CHARS * 2;
+const FILE_PATH_FORBIDDEN_RE = /[\u0000-\u001F\u007F\\]/;
+const BASE64_PADDED_RE = /^[A-Za-z0-9+/]*={0,2}$/;
+
+export type ColabFileErrorCode =
+  | 'invalid_path'
+  | 'not_signed_in'
+  | 'not_found'
+  | 'is_directory'
+  | 'binary'
+  | 'too_large'
+  | 'invalid_content'
+  | 'cancelled';
+
+export type ColabFileEntry = {
+  name: string;
+  path: string;
+  type: 'directory' | 'file';
+  size: number | null;
+  lastModified: string | null;
+};
+
+export type ColabFileFailure = {
+  ok: false;
+  status?: number;
+  code?: ColabFileErrorCode;
+  error: string;
+};
+
+export type ListColabFilesResult =
+  | { ok: true; path: string; items: ColabFileEntry[] }
+  | ColabFileFailure;
+
+export type ReadColabFileTextResult = {
+  ok: true;
+  path: string;
+  name: string;
+  format: 'text';
+  mimeType: string | null;
+  size: number;
+  content: string;
+  isNotebook: boolean;
+};
+
+export type ReadColabFileBase64Result = {
+  ok: true;
+  path: string;
+  name: string;
+  format: 'base64';
+  mimeType: string | null;
+  size: number;
+  content: string;
+};
+
+export type ReadColabFileResult =
+  | ReadColabFileTextResult
+  | ReadColabFileBase64Result
+  | ColabFileFailure;
+
+export type ColabFilePathResult =
+  | { ok: true; path: string }
+  | ColabFileFailure;
+
+type ColabFileWritePayload =
+  | { name: string; path: string; type: 'notebook'; format: 'json'; content: unknown }
+  | { name: string; path: string; type: 'file'; format: 'text' | 'base64'; content: string };
+
+function splitColabFilePath(raw: unknown): string[] | null {
+  if (typeof raw !== 'string') return null;
+  if (FILE_PATH_FORBIDDEN_RE.test(raw)) return null;
+  const trimmed = raw.replace(/^\/+|\/+$/g, '');
+  if (!trimmed) return [];
+  const segments = trimmed.split('/').filter(Boolean);
+  for (const seg of segments) {
+    if (seg === '.' || seg === '..') return null;
+  }
+  return segments;
+}
+
+/**
+ * Validate and normalize a Colab VM-relative path for Jupyter Contents URLs.
+ * Accepts '' or '/' as '' (VM root), rejects control chars/NUL, backslashes, and '.'/'..'
+ * segments, collapses repeated '/', and URL-encodes each segment joined by '/'.
+ */
+export function normalizeColabFilePath(raw: unknown): string | null {
+  const segments = splitColabFilePath(raw);
+  if (segments === null) return null;
+  return segments.map(encodeURIComponent).join('/');
+}
+
+/** Validate and return the canonical unencoded VM-relative path ('' for root), or null if invalid. */
+export function sanitizeColabFilePath(raw: unknown): string | null {
+  const segments = splitColabFilePath(raw);
+  if (segments === null) return null;
+  return segments.join('/');
+}
+
+function buildContentsUrl(base: string, encodedPath: string, query?: Record<string, string>): string {
+  const params = new URLSearchParams({ authuser: '0', ...(query ?? {}) });
+  return `${base}/api/contents/${encodedPath}?${params.toString()}`;
+}
+
+function inspectBase64Content(
+  raw: string
+): { ok: true; content: string; byteLength: number } | { ok: false; code: 'too_large' | 'invalid_content'; error: string } {
+  if (raw.length > FILE_BINARY_MAX_RAW_BASE64_CHARS) {
+    return { ok: false, code: 'too_large', error: `File exceeds ${FILE_BINARY_MAX_BYTES} bytes limit` };
+  }
+  const hasWhitespace = /\s/.test(raw);
+  if (!hasWhitespace && raw.length > FILE_BINARY_MAX_BASE64_CHARS) {
+    return { ok: false, code: 'too_large', error: `File exceeds ${FILE_BINARY_MAX_BYTES} bytes limit` };
+  }
+  const cleaned = hasWhitespace ? raw.replace(/\s+/g, '') : raw;
+  if (cleaned.length > FILE_BINARY_MAX_BASE64_CHARS) {
+    return { ok: false, code: 'too_large', error: `File exceeds ${FILE_BINARY_MAX_BYTES} bytes limit` };
+  }
+  if (cleaned.length % 4 !== 0 || !BASE64_PADDED_RE.test(cleaned)) {
+    return { ok: false, code: 'invalid_content', error: 'Invalid base64 content' };
+  }
+  const padding = cleaned.endsWith('==') ? 2 : (cleaned.endsWith('=') ? 1 : 0);
+  const byteLength = (cleaned.length / 4) * 3 - padding;
+  if (byteLength > FILE_BINARY_MAX_BYTES) {
+    return { ok: false, code: 'too_large', error: `File exceeds ${FILE_BINARY_MAX_BYTES} bytes limit` };
+  }
+  return { ok: true, content: cleaned, byteLength };
+}
+
+async function contentsHttpFailure(res: Response, proxyToken: string): Promise<ColabFileFailure> {
+  const data = await parseColabJsonSafe(res);
+  const detail = (typeof data?.message === 'string' && data.message.trim())
+    || (typeof data?.reason === 'string' && data.reason.trim())
+    || (typeof data?.error === 'string' && data.error.trim())
+    || '';
+  const msg = detail ? `HTTP ${res.status}: ${detail.slice(0, 200)}` : `HTTP ${res.status}`;
+  return {
+    ok: false,
+    status: res.status,
+    ...(res.status === 404 ? { code: 'not_found' as const } : {}),
+    error: redactSensitiveText(msg, [proxyToken]),
+  };
+}
+
+/** Validate and build the Jupyter Contents API write payload without performing network I/O. */
+export function prepareColabFileWrite(params: {
+  path: unknown;
+  format?: 'text' | 'base64';
+  content: unknown;
+  isNotebook?: boolean;
+}):
+  | { ok: true; path: string; encodedPath: string; format: 'text' | 'base64'; payload: ColabFileWritePayload }
+  | { ok: false; code: ColabFileErrorCode; error: string } {
+  const segments = splitColabFilePath(params.path);
+  if (segments === null || segments.length === 0) {
+    return { ok: false, code: 'invalid_path', error: 'Invalid or empty file path' };
+  }
+  if (typeof params.content !== 'string') {
+    return { ok: false, code: 'invalid_content', error: 'File content must be a string' };
+  }
+  const format = params.format ?? 'text';
+  if (format !== 'text' && format !== 'base64') {
+    return { ok: false, code: 'invalid_content', error: 'Invalid file format' };
+  }
+
+  const cleanPath = segments.join('/');
+  const encodedPath = segments.map(encodeURIComponent).join('/');
+  const name = segments[segments.length - 1];
+
+  if (format === 'base64') {
+    const checked = inspectBase64Content(params.content);
+    if (!checked.ok) {
+      return checked;
+    }
+    return {
+      ok: true,
+      path: cleanPath,
+      encodedPath,
+      format,
+      payload: { name, path: cleanPath, type: 'file', format: 'base64', content: checked.content },
+    };
+  }
+
+  if (Buffer.byteLength(params.content, 'utf8') > FILE_TEXT_MAX_BYTES) {
+    return { ok: false, code: 'too_large', error: `File exceeds ${FILE_TEXT_MAX_BYTES} bytes text limit` };
+  }
+  if (params.isNotebook || cleanPath.endsWith('.ipynb')) {
+    try {
+      const parsed: unknown = JSON.parse(params.content);
+      if (parsed !== null && typeof parsed === 'object') {
+        return {
+          ok: true,
+          path: cleanPath,
+          encodedPath,
+          format,
+          payload: { name, path: cleanPath, type: 'notebook', format: 'json', content: parsed },
+        };
+      }
+    } catch {
+      // Fall back to saving invalid notebook JSON as a plain text file.
+    }
+  }
+  return {
+    ok: true,
+    path: cleanPath,
+    encodedPath,
+    format,
+    payload: { name, path: cleanPath, type: 'file', format: 'text', content: params.content },
+  };
+}
+
+/** List directory entries from a Colab runtime via the Jupyter Contents API. */
+export async function listColabFiles(params: {
+  fetchFn?: FetchLike;
+  proxyUrl: string;
+  proxyToken: string;
+  path?: string;
+  timeoutMs?: number;
+}): Promise<ListColabFilesResult> {
+  const base = normalizeTrustedProxyBase(params.proxyUrl);
+  if (!base) {
+    return { ok: false, error: 'Untrusted runtime proxy URL' };
+  }
+  const segments = splitColabFilePath(params.path ?? '');
+  if (segments === null) {
+    return { ok: false, code: 'invalid_path', error: 'Invalid file path' };
+  }
+  const cleanPath = segments.join('/');
+  const encodedPath = segments.map(encodeURIComponent).join('/');
+  const fetchFn = params.fetchFn ?? fetch;
+  const timeoutMs = params.timeoutMs ?? 15_000;
+
+  try {
+    const res = await fetchFn(buildContentsUrl(base, encodedPath, { content: '1' }), {
+      method: 'GET',
+      headers: buildProxyHeaders(params.proxyToken),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) {
+      return await contentsHttpFailure(res, params.proxyToken);
+    }
+    const data = await parseColabJsonSafe(res);
+    if (!data) {
+      return { ok: false, status: res.status, error: 'Invalid contents response JSON' };
+    }
+    if (data.type !== 'directory') {
+      return { ok: false, error: 'Path is not a directory' };
+    }
+    const rawItems = Array.isArray(data.content) ? data.content : [];
+    const items: ColabFileEntry[] = [];
+    for (const entry of rawItems) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+      const item = entry as Record<string, unknown>;
+      const name = typeof item.name === 'string' ? item.name : '';
+      if (!name || name === '.' || name === '..' || name.includes('/') || FILE_PATH_FORBIDDEN_RE.test(name)) {
+        continue;
+      }
+      const rawItemPath = typeof item.path === 'string'
+        ? item.path
+        : (cleanPath ? `${cleanPath}/${name}` : name);
+      const itemPath = sanitizeColabFilePath(rawItemPath);
+      if (!itemPath) continue;
+      const rawSize = readFiniteNumber(item.size);
+      items.push({
+        name,
+        path: itemPath,
+        type: item.type === 'directory' ? 'directory' : 'file',
+        size: rawSize !== null && rawSize >= 0 ? rawSize : null,
+        lastModified: typeof item.last_modified === 'string' && item.last_modified ? item.last_modified : null,
+      });
+    }
+    items.sort((a, b) => {
+      if (a.type !== b.type) return a.type === 'directory' ? -1 : 1;
+      const cmp = a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+      return cmp !== 0 ? cmp : a.name.localeCompare(b.name);
+    });
+    return { ok: true, path: cleanPath, items };
+  } catch (err) {
+    return { ok: false, error: errorMessage(err, [params.proxyToken]) };
+  }
+}
+
+function createLinkedAbortSignal(
+  timeoutMs: number,
+  external?: AbortSignal
+): { signal: AbortSignal; cleanup: () => void } {
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    const err = new Error('Request timed out');
+    err.name = 'TimeoutError';
+    controller.abort(err);
+  }, timeoutMs);
+  if (typeof (timer as { unref?: () => void }).unref === 'function') {
+    (timer as { unref: () => void }).unref();
+  }
+  const onExternalAbort = () => controller.abort(external?.reason);
+  if (external) {
+    if (external.aborted) {
+      controller.abort(external.reason);
+    } else {
+      external.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timer);
+      external?.removeEventListener('abort', onExternalAbort);
+    },
+  };
+}
+
+/** Read a remote file as UTF-8 text (or formatted JSON notebook) or base64 via Jupyter Contents API. */
+export async function readColabFile(params: {
+  fetchFn?: FetchLike;
+  proxyUrl: string;
+  proxyToken: string;
+  path: string;
+  mode?: 'text' | 'base64';
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  onProgress?: (p: { loaded: number; total: number | null }) => void;
+}): Promise<ReadColabFileResult> {
+  const cancelledFailure = (): ColabFileFailure => ({
+    ok: false,
+    code: 'cancelled',
+    error: 'File read cancelled',
+  });
+  if (params.signal?.aborted) {
+    return cancelledFailure();
+  }
+  const base = normalizeTrustedProxyBase(params.proxyUrl);
+  if (!base) {
+    return { ok: false, error: 'Untrusted runtime proxy URL' };
+  }
+  const segments = splitColabFilePath(params.path);
+  if (segments === null || segments.length === 0) {
+    return { ok: false, code: 'invalid_path', error: 'Invalid or empty file path' };
+  }
+  const mode = params.mode ?? 'text';
+  const cleanPath = segments.join('/');
+  const encodedPath = segments.map(encodeURIComponent).join('/');
+  const fallbackName = segments[segments.length - 1];
+  const fetchFn = params.fetchFn ?? fetch;
+  const timeoutMs = params.timeoutMs ?? FILE_TRANSFER_DEFAULT_TIMEOUT_MS;
+  const maxBytes = mode === 'base64' ? FILE_BINARY_MAX_BYTES : FILE_TEXT_MAX_BYTES;
+  const headers = buildProxyHeaders(params.proxyToken);
+
+  try {
+    let meta: Record<string, unknown> | null = null;
+    const metaSig = createLinkedAbortSignal(Math.min(timeoutMs, 15_000), params.signal);
+    try {
+      const metaRes = await fetchFn(buildContentsUrl(base, encodedPath, { content: '0' }), {
+        method: 'GET',
+        headers,
+        signal: metaSig.signal,
+      });
+      if (params.signal?.aborted) return cancelledFailure();
+      if (!metaRes.ok) {
+        return await contentsHttpFailure(metaRes, params.proxyToken);
+      }
+      meta = await parseColabJsonSafe(metaRes);
+      if (params.signal?.aborted) return cancelledFailure();
+      if (!meta) {
+        return { ok: false, status: metaRes.status, error: 'Invalid contents response JSON' };
+      }
+    } finally {
+      metaSig.cleanup();
+    }
+
+    if (meta.type === 'directory') {
+      return { ok: false, code: 'is_directory', error: 'Path is a directory' };
+    }
+    const metaSize = readFiniteNumber(meta.size);
+    if (metaSize !== null && metaSize > maxBytes) {
+      return {
+        ok: false,
+        code: 'too_large',
+        error: mode === 'base64'
+          ? `File exceeds ${FILE_BINARY_MAX_BYTES} bytes limit`
+          : `File exceeds ${FILE_TEXT_MAX_BYTES} bytes text limit`,
+      };
+    }
+
+    let data: Record<string, unknown> | null = null;
+    let dataStatus = 200;
+    const dataSig = createLinkedAbortSignal(timeoutMs, params.signal);
+    try {
+      const query = mode === 'base64'
+        ? { type: 'file', format: 'base64', content: '1' }
+        : { content: '1' };
+      const dataRes = await fetchFn(buildContentsUrl(base, encodedPath, query), {
+        method: 'GET',
+        headers,
+        signal: dataSig.signal,
+      });
+      dataStatus = dataRes.status;
+      if (params.signal?.aborted) return cancelledFailure();
+      if (!dataRes.ok) {
+        return await contentsHttpFailure(dataRes, params.proxyToken);
+      }
+
+      const encoding = dataRes.headers?.get('content-encoding')?.trim().toLowerCase() ?? '';
+      const rawLen = dataRes.headers?.get('content-length')?.trim() ?? '';
+      const parsedLen = /^\d+$/.test(rawLen) ? Number(rawLen) : NaN;
+      const hasTrustedLen = (!encoding || encoding === 'identity') && Number.isFinite(parsedLen) && parsedLen > 0;
+      const estimatedTotal = hasTrustedLen
+        ? parsedLen
+        : (metaSize !== null && metaSize > 0
+            ? (mode === 'base64' ? Math.ceil(metaSize / 3) * 4 : metaSize)
+            : null);
+
+      let lastEmittedLoaded = -1;
+      const emitProgress = (loaded: number) => {
+        if (!params.onProgress || params.signal?.aborted) return;
+        lastEmittedLoaded = loaded;
+        const total = estimatedTotal !== null && loaded > estimatedTotal ? null : estimatedTotal;
+        params.onProgress({ loaded, total });
+      };
+      emitProgress(0);
+
+      if (typeof dataRes.body?.getReader === 'function') {
+        const reader = dataRes.body.getReader();
+        const maxWireBytes = FILE_BINARY_MAX_BYTES * 2;
+        const chunks: Uint8Array[] = [];
+        let loaded = 0;
+        let lastEmitAt = Date.now();
+        const onReaderAbort = () => {
+          void reader.cancel().catch(() => {});
+        };
+        if (dataSig.signal.aborted) {
+          onReaderAbort();
+        } else {
+          dataSig.signal.addEventListener('abort', onReaderAbort, { once: true });
+        }
+        try {
+          while (true) {
+            if (params.signal?.aborted) {
+              await reader.cancel().catch(() => {});
+              return cancelledFailure();
+            }
+            if (dataSig.signal.aborted) {
+              await reader.cancel().catch(() => {});
+              throw dataSig.signal.reason ?? Object.assign(new Error('Request timed out'), { name: 'TimeoutError' });
+            }
+            const step = await reader.read();
+            if (step.done) break;
+            const value = step.value;
+            if (value && value.byteLength > 0) {
+              loaded += value.byteLength;
+              if (loaded > maxWireBytes) {
+                await reader.cancel().catch(() => {});
+                return { ok: false, code: 'too_large', error: `File exceeds ${maxBytes} bytes limit` };
+              }
+              chunks.push(value);
+              const now = Date.now();
+              if (now - lastEmitAt >= FILE_PROGRESS_THROTTLE_MS) {
+                lastEmitAt = now;
+                emitProgress(loaded);
+              }
+            }
+          }
+        } finally {
+          dataSig.signal.removeEventListener('abort', onReaderAbort);
+          try { reader.releaseLock(); } catch {}
+        }
+        if (params.signal?.aborted) return cancelledFailure();
+        if (dataSig.signal.aborted) {
+          throw dataSig.signal.reason ?? Object.assign(new Error('Request timed out'), { name: 'TimeoutError' });
+        }
+        if (loaded !== lastEmittedLoaded) {
+          emitProgress(loaded);
+        }
+        try {
+          const cleaned = stripXssiPrefix(Buffer.concat(chunks).toString('utf8')).trim();
+          const parsed: unknown = cleaned ? JSON.parse(cleaned) : null;
+          data = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+            ? (parsed as Record<string, unknown>)
+            : null;
+        } catch {
+          data = null;
+        }
+      } else {
+        data = await parseColabJsonSafe(dataRes);
+        if (params.signal?.aborted) return cancelledFailure();
+      }
+    } finally {
+      dataSig.cleanup();
+    }
+
+    if (!data) {
+      return { ok: false, status: dataStatus, error: 'Invalid contents response JSON' };
+    }
+    if (data.type === 'directory') {
+      return { ok: false, code: 'is_directory', error: 'Path is a directory' };
+    }
+    const name = (typeof data.name === 'string' && data.name)
+      || (typeof meta.name === 'string' && meta.name)
+      || fallbackName;
+    const mimeType = (typeof data.mimetype === 'string' && data.mimetype)
+      || (typeof meta.mimetype === 'string' && meta.mimetype)
+      || null;
+
+    if (mode === 'base64') {
+      if (data.format !== 'base64' || typeof data.content !== 'string') {
+        return { ok: false, error: 'Runtime did not return base64 file content' };
+      }
+      const checked = inspectBase64Content(data.content);
+      if (!checked.ok) {
+        return checked.code === 'too_large'
+          ? { ok: false, code: 'too_large', error: checked.error }
+          : { ok: false, error: 'Runtime returned invalid base64 content' };
+      }
+      return {
+        ok: true,
+        path: cleanPath,
+        name,
+        format: 'base64',
+        mimeType,
+        size: checked.byteLength,
+        content: checked.content,
+      };
+    }
+
+    const reportedSize = readFiniteNumber(data.size);
+    if (reportedSize !== null && reportedSize > FILE_TEXT_MAX_BYTES) {
+      return { ok: false, code: 'too_large', error: `File exceeds ${FILE_TEXT_MAX_BYTES} bytes text limit` };
+    }
+    if (data.format === 'base64') {
+      return { ok: false, code: 'binary', error: 'Binary files cannot be opened as text' };
+    }
+    const content = data.format === 'json'
+      ? JSON.stringify(data.content ?? null, null, 2)
+      : String(data.content ?? '');
+    if (content.includes('\0')) {
+      return { ok: false, code: 'binary', error: 'Binary files cannot be opened as text' };
+    }
+    const byteLength = Buffer.byteLength(content, 'utf8');
+    if (byteLength > FILE_TEXT_MAX_BYTES) {
+      return { ok: false, code: 'too_large', error: `File exceeds ${FILE_TEXT_MAX_BYTES} bytes text limit` };
+    }
+    const isNotebook = data.type === 'notebook' || cleanPath.endsWith('.ipynb');
+    const resolvedSize = reportedSize !== null && reportedSize >= 0
+      ? reportedSize
+      : (metaSize !== null && metaSize >= 0 ? metaSize : byteLength);
+    return {
+      ok: true,
+      path: cleanPath,
+      name,
+      format: 'text',
+      mimeType,
+      size: resolvedSize,
+      content,
+      isNotebook,
+    };
+  } catch (err) {
+    if (params.signal?.aborted) {
+      return cancelledFailure();
+    }
+    return { ok: false, error: errorMessage(err, [params.proxyToken]) };
+  }
+}
+
+/** Write (create or overwrite) a remote file via Jupyter Contents API PUT. */
+export async function writeColabFile(params: {
+  fetchFn?: FetchLike;
+  proxyUrl: string;
+  proxyToken: string;
+  path: string;
+  format?: 'text' | 'base64';
+  content: string;
+  isNotebook?: boolean;
+  timeoutMs?: number;
+}): Promise<ColabFilePathResult> {
+  const base = normalizeTrustedProxyBase(params.proxyUrl);
+  if (!base) {
+    return { ok: false, error: 'Untrusted runtime proxy URL' };
+  }
+  const prepared = prepareColabFileWrite(params);
+  if (!prepared.ok) {
+    return prepared;
+  }
+  const fetchFn = params.fetchFn ?? fetch;
+  const timeoutMs = params.timeoutMs ?? FILE_TRANSFER_DEFAULT_TIMEOUT_MS;
+
+  try {
+    const res = await fetchFn(buildContentsUrl(base, prepared.encodedPath), {
+      method: 'PUT',
+      headers: {
+        ...buildProxyHeaders(params.proxyToken),
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(prepared.payload),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) {
+      return await contentsHttpFailure(res, params.proxyToken);
+    }
+    await res.body?.cancel().catch(() => {});
+    return { ok: true, path: prepared.path };
+  } catch (err) {
+    return { ok: false, error: errorMessage(err, [params.proxyToken]) };
+  }
+}
+
+/** Create a remote directory via Jupyter Contents API PUT. */
+export async function mkdirColab(params: {
+  fetchFn?: FetchLike;
+  proxyUrl: string;
+  proxyToken: string;
+  path: string;
+  timeoutMs?: number;
+}): Promise<ColabFilePathResult> {
+  const base = normalizeTrustedProxyBase(params.proxyUrl);
+  if (!base) {
+    return { ok: false, error: 'Untrusted runtime proxy URL' };
+  }
+  const segments = splitColabFilePath(params.path);
+  if (segments === null || segments.length === 0) {
+    return { ok: false, code: 'invalid_path', error: 'Invalid or empty directory path' };
+  }
+  const cleanPath = segments.join('/');
+  const encodedPath = segments.map(encodeURIComponent).join('/');
+  const fetchFn = params.fetchFn ?? fetch;
+  const timeoutMs = params.timeoutMs ?? 15_000;
+
+  try {
+    const res = await fetchFn(buildContentsUrl(base, encodedPath), {
+      method: 'PUT',
+      headers: {
+        ...buildProxyHeaders(params.proxyToken),
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ type: 'directory' }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) {
+      return await contentsHttpFailure(res, params.proxyToken);
+    }
+    await res.body?.cancel().catch(() => {});
+    return { ok: true, path: cleanPath };
+  } catch (err) {
+    return { ok: false, error: errorMessage(err, [params.proxyToken]) };
+  }
+}
+
+/** Rename or move a remote file or directory via Jupyter Contents API PATCH. */
+export async function renameColabFile(params: {
+  fetchFn?: FetchLike;
+  proxyUrl: string;
+  proxyToken: string;
+  path: string;
+  newPath: string;
+  timeoutMs?: number;
+}): Promise<ColabFilePathResult> {
+  const base = normalizeTrustedProxyBase(params.proxyUrl);
+  if (!base) {
+    return { ok: false, error: 'Untrusted runtime proxy URL' };
+  }
+  const segments = splitColabFilePath(params.path);
+  const newSegments = splitColabFilePath(params.newPath);
+  if (segments === null || segments.length === 0 || newSegments === null || newSegments.length === 0) {
+    return { ok: false, code: 'invalid_path', error: 'Invalid or empty file path' };
+  }
+  const encodedPath = segments.map(encodeURIComponent).join('/');
+  const cleanNewPath = newSegments.join('/');
+  const fetchFn = params.fetchFn ?? fetch;
+  const timeoutMs = params.timeoutMs ?? 15_000;
+
+  try {
+    const res = await fetchFn(buildContentsUrl(base, encodedPath), {
+      method: 'PATCH',
+      headers: {
+        ...buildProxyHeaders(params.proxyToken),
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ path: cleanNewPath }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) {
+      return await contentsHttpFailure(res, params.proxyToken);
+    }
+    await res.body?.cancel().catch(() => {});
+    return { ok: true, path: cleanNewPath };
+  } catch (err) {
+    return { ok: false, error: errorMessage(err, [params.proxyToken]) };
+  }
+}
+
+/** Delete a remote file or directory via Jupyter Contents API DELETE. */
+export async function deleteColabFile(params: {
+  fetchFn?: FetchLike;
+  proxyUrl: string;
+  proxyToken: string;
+  path: string;
+  timeoutMs?: number;
+}): Promise<ColabFilePathResult> {
+  const base = normalizeTrustedProxyBase(params.proxyUrl);
+  if (!base) {
+    return { ok: false, error: 'Untrusted runtime proxy URL' };
+  }
+  const segments = splitColabFilePath(params.path);
+  if (segments === null || segments.length === 0) {
+    return { ok: false, code: 'invalid_path', error: 'Invalid or empty file path' };
+  }
+  const cleanPath = segments.join('/');
+  const encodedPath = segments.map(encodeURIComponent).join('/');
+  const fetchFn = params.fetchFn ?? fetch;
+  const timeoutMs = params.timeoutMs ?? 15_000;
+
+  try {
+    const res = await fetchFn(buildContentsUrl(base, encodedPath), {
+      method: 'DELETE',
+      headers: buildProxyHeaders(params.proxyToken),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) {
+      return await contentsHttpFailure(res, params.proxyToken);
+    }
+    await res.body?.cancel().catch(() => {});
+    return { ok: true, path: cleanPath };
+  } catch (err) {
+    return { ok: false, error: errorMessage(err, [params.proxyToken]) };
+  }
 }

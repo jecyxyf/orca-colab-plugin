@@ -27,19 +27,30 @@ import {
   PROXY_REFRESH_WINDOW_MS,
   assignRuntime,
   buildColabUrl,
+  deleteColabFile,
   ensureKernel,
   executeKernelCode,
   fetchRuntimeResourceSnapshot,
   isTrustedProxyUrl,
   isValidEndpoint,
   listAssignments,
+  listColabFiles,
+  mkdirColab,
   parseAccelerator,
   parseVariant,
+  prepareColabFileWrite,
   propagateColabCredentials,
+  readColabFile,
+  redactSensitiveText,
+  renameColabFile,
   restartRuntimeKernels,
+  sanitizeColabFilePath,
   unassignRuntime,
   verifyOrReleaseAssignment,
+  writeColabFile,
   type AssignOutcome,
+  type ColabFileErrorCode,
+  type ColabFileFailure,
   type KernelWebSocketCtor,
   type ListedAssignment,
   type ResourceSnapshot,
@@ -555,6 +566,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   const mountedDriveIds = new Set<string>();
   const mountingDriveIds = new Set<string>();
   const pendingDriveConsent = new Map<string, { runtimeId: string; redirectUri: string }>();
+  const activeFileReads = new Map<string, { controller: AbortController }>();
 
   function emitLog(
     _orca: OrcaWorkerApi | null | undefined,
@@ -2337,11 +2349,70 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     }
   }
 
+  async function runWithRuntimeProxy<T extends { ok: true }>(
+    orca: OrcaWorkerApi,
+    id: string,
+    op: (proxy: RuntimeProxyCredentials) => Promise<T | ColabFileFailure>,
+    precheck?: () => { ok: false; code?: ColabFileErrorCode; error: string } | null,
+    signal?: AbortSignal
+  ): Promise<T | { ok: false; code?: ColabFileErrorCode; error: string }> {
+    const cancelled = () => ({ ok: false as const, code: 'cancelled' as const, error: 'File read cancelled' });
+    if (signal?.aborted) return cancelled();
+    if (!id || !isValidEndpoint(id)) {
+      return { ok: false, code: 'invalid_path', error: 'Invalid runtime ID' };
+    }
+    const settings = await loadSettings(orca);
+    if (signal?.aborted) return cancelled();
+    const auth = await ensureValidTokens(orca, settings);
+    if (signal?.aborted) return cancelled();
+    if (!auth.tokens) {
+      return { ok: false, code: 'not_signed_in', error: redactSensitiveText(auth.error ?? 'Not signed in') };
+    }
+    if (precheck) {
+      const checkErr = precheck();
+      if (checkErr) return checkErr;
+    }
+    const accessToken = auth.tokens.accessToken;
+    const baseSecrets = auth.tokens.refreshToken ? [accessToken, auth.tokens.refreshToken] : [accessToken];
+    const creds = await ensureProxyCredentials(id, accessToken);
+    if (signal?.aborted) return cancelled();
+    if ('error' in creds) {
+      return { ok: false, error: redactSensitiveText(creds.error, baseSecrets) };
+    }
+
+    let proxy = creds.proxy;
+    let res = await op(proxy);
+    if (signal?.aborted) return cancelled();
+    if (!res.ok && (res.status === 401 || res.status === 403)) {
+      const refreshed = await refreshProxyCache(accessToken);
+      if (signal?.aborted) return cancelled();
+      const nextProxy = proxyCache.get(id);
+      if (!nextProxy) {
+        const rawErr = refreshed.ok ? 'Runtime not found' : (refreshed.error ?? res.error ?? 'Runtime not found');
+        return { ok: false, error: redactSensitiveText(rawErr, [...baseSecrets, proxy.token]) };
+      }
+      proxy = nextProxy;
+      res = await op(proxy);
+      if (signal?.aborted) return cancelled();
+    }
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        ...(res.code ? { code: res.code } : {}),
+        error: redactSensitiveText(res.error, [...baseSecrets, creds.proxy.token, proxy.token]),
+      };
+    }
+    return res;
+  }
+
   return function activate(orca: OrcaWorkerApi) {
     disposed = false;
     activeOrca = orca;
     const cleanup = () => {
       disposed = true;
+      for (const entry of activeFileReads.values()) entry.controller.abort();
+      activeFileReads.clear();
       clearScheduleTimer();
       closeTerminalBridgeServer();
       proxyRefreshRetryAt.clear();
@@ -3231,6 +3302,183 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       const obj = asRecord(input);
       const id = typeof obj.id === 'string' ? obj.id.trim() : '';
       return await mountDriveForRuntime(orca, id, { skipDryRun: Boolean(obj.skipDryRun) });
+    });
+
+    orca.panels.handle('colab.files.list', async input => {
+      const obj = asRecord(input);
+      const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+      const rawPath = obj.path === undefined ? '' : obj.path;
+      const cleanPath = sanitizeColabFilePath(rawPath);
+      if (cleanPath === null) {
+        return { ok: false, code: 'invalid_path', error: 'Invalid file path' };
+      }
+      return await runWithRuntimeProxy(orca, id, proxy =>
+        listColabFiles({ fetchFn, proxyUrl: proxy.url, proxyToken: proxy.token, path: cleanPath })
+      );
+    });
+
+    orca.panels.handle('colab.files.read', async (input, ctx) => {
+      const obj = asRecord(input);
+      const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+      const cleanPath = sanitizeColabFilePath(obj.path);
+      if (!cleanPath) {
+        return { ok: false, code: 'invalid_path', error: 'Invalid or empty file path' };
+      }
+      const mode = obj.mode === undefined ? 'text' : obj.mode;
+      if (mode !== 'text' && mode !== 'base64') {
+        return { ok: false, code: 'invalid_content', error: 'Invalid read mode' };
+      }
+      const rawReqId = typeof obj.requestId === 'string' ? obj.requestId.trim() : '';
+      const requestId = rawReqId.length >= 1 && rawReqId.length <= 128 ? rawReqId : null;
+      const controller = new AbortController();
+      const ctxSignal = ctx?.signal;
+      const onCtxAbort = () => controller.abort(ctxSignal?.reason);
+      if (ctxSignal) {
+        if (ctxSignal.aborted) {
+          controller.abort(ctxSignal.reason);
+        } else {
+          ctxSignal.addEventListener('abort', onCtxAbort, { once: true });
+        }
+      }
+      if (requestId) {
+        const prev = activeFileReads.get(requestId);
+        if (prev) prev.controller.abort();
+        activeFileReads.set(requestId, { controller });
+      }
+      try {
+        if (controller.signal.aborted) {
+          return { ok: false, code: 'cancelled', error: 'File read cancelled' };
+        }
+        return await runWithRuntimeProxy(
+          orca,
+          id,
+          proxy => readColabFile({
+            fetchFn,
+            proxyUrl: proxy.url,
+            proxyToken: proxy.token,
+            path: cleanPath,
+            mode,
+            signal: controller.signal,
+            ...(requestId ? {
+              onProgress: ({ loaded, total }) => {
+                if (controller.signal.aborted || disposed) return;
+                try {
+                  orca.panels.post('colab.files.progress', {
+                    requestId,
+                    id,
+                    path: cleanPath,
+                    loaded,
+                    total: typeof total === 'number' && Number.isFinite(total) ? total : null,
+                  });
+                } catch {
+                  // Ignore when no panel is open.
+                }
+              },
+            } : {}),
+          }),
+          undefined,
+          controller.signal
+        );
+      } finally {
+        ctxSignal?.removeEventListener('abort', onCtxAbort);
+        if (requestId && activeFileReads.get(requestId)?.controller === controller) {
+          activeFileReads.delete(requestId);
+        }
+      }
+    });
+
+    orca.panels.handle('colab.files.cancel', async input => {
+      const obj = asRecord(input);
+      const rawReqId = typeof obj.requestId === 'string' ? obj.requestId.trim() : '';
+      const requestId = rawReqId.length >= 1 && rawReqId.length <= 128 ? rawReqId : '';
+      if (!requestId) {
+        return { ok: true, cancelled: false };
+      }
+      const entry = activeFileReads.get(requestId);
+      if (!entry) {
+        return { ok: true, cancelled: false };
+      }
+      activeFileReads.delete(requestId);
+      entry.controller.abort();
+      return { ok: true, cancelled: true };
+    });
+
+    orca.panels.handle('colab.files.write', async input => {
+      const obj = asRecord(input);
+      const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+      const cleanPath = sanitizeColabFilePath(obj.path);
+      if (!cleanPath) {
+        return { ok: false, code: 'invalid_path', error: 'Invalid or empty file path' };
+      }
+      const format = obj.format === undefined ? 'text' : obj.format;
+      if (format !== 'text' && format !== 'base64') {
+        return { ok: false, code: 'invalid_content', error: 'Invalid file format' };
+      }
+      if (typeof obj.content !== 'string') {
+        return { ok: false, code: 'invalid_content', error: 'File content must be a string' };
+      }
+      const content = obj.content;
+      const isNotebook = obj.isNotebook === true;
+      return await runWithRuntimeProxy(
+        orca,
+        id,
+        proxy => writeColabFile({
+          fetchFn,
+          proxyUrl: proxy.url,
+          proxyToken: proxy.token,
+          path: cleanPath,
+          format,
+          content,
+          isNotebook,
+        }),
+        () => {
+          const check = prepareColabFileWrite({ path: cleanPath, format, content, isNotebook });
+          return check.ok ? null : { ok: false, code: check.code, error: check.error };
+        }
+      );
+    });
+
+    orca.panels.handle('colab.files.mkdir', async input => {
+      const obj = asRecord(input);
+      const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+      const cleanPath = sanitizeColabFilePath(obj.path);
+      if (!cleanPath) {
+        return { ok: false, code: 'invalid_path', error: 'Invalid or empty directory path' };
+      }
+      return await runWithRuntimeProxy(orca, id, proxy =>
+        mkdirColab({ fetchFn, proxyUrl: proxy.url, proxyToken: proxy.token, path: cleanPath })
+      );
+    });
+
+    orca.panels.handle('colab.files.rename', async input => {
+      const obj = asRecord(input);
+      const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+      const cleanPath = sanitizeColabFilePath(obj.path);
+      const cleanNewPath = sanitizeColabFilePath(obj.newPath);
+      if (!cleanPath || !cleanNewPath) {
+        return { ok: false, code: 'invalid_path', error: 'Invalid or empty file path' };
+      }
+      return await runWithRuntimeProxy(orca, id, proxy =>
+        renameColabFile({
+          fetchFn,
+          proxyUrl: proxy.url,
+          proxyToken: proxy.token,
+          path: cleanPath,
+          newPath: cleanNewPath,
+        })
+      );
+    });
+
+    orca.panels.handle('colab.files.delete', async input => {
+      const obj = asRecord(input);
+      const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+      const cleanPath = sanitizeColabFilePath(obj.path);
+      if (!cleanPath) {
+        return { ok: false, code: 'invalid_path', error: 'Invalid or empty file path' };
+      }
+      return await runWithRuntimeProxy(orca, id, proxy =>
+        deleteColabFile({ fetchFn, proxyUrl: proxy.url, proxyToken: proxy.token, path: cleanPath })
+      );
     });
 
     orca.panels.handle('colab.connectivity.check', async () => {
