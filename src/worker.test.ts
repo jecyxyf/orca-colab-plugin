@@ -3566,4 +3566,105 @@ describe('colab worker handlers', () => {
       await w2.deactivate();
     }
   });
+
+  test('colab.bootstrap({ fast: true }) returns cached snapshot with zero network calls and clears on sign-out', async () => {
+    const now = 1_700_000_500_000;
+    let fetchCalls = 0;
+    const host = makeSignedInHost({ expiresAt: now + 86_400_000 });
+    const worker = await mountWorker(
+      {
+        default: createWorkerRuntime({
+          nowFn: () => now,
+          fetchFn: async input => {
+            fetchCalls += 1;
+            const url = String(input);
+            if (url.includes('/tun/m/ccu-info')) {
+              return xssiJson({ currentBalance: 321, eligibleGpus: ['T4'], consumptionRateHourly: 0.08, assignmentsCount: 1 });
+            }
+            if (url.includes('/tun/m/assignments')) {
+              return xssiJson({
+                assignments: [
+                  {
+                    endpoint: 'm-fast-1',
+                    accelerator: 'NONE',
+                    variant: 0,
+                    machineShape: 0,
+                    runtimeProxyInfo: {
+                      url: 'https://8080-m-fast-1.prod.colab.dev',
+                      token: 'secret-fast-proxy-token',
+                      tokenExpiresInSeconds: 3600,
+                    },
+                  },
+                ],
+              });
+            }
+            if (url.includes('/api/colab/resources')) {
+              return xssiJson({
+                memory: { totalBytes: 13_636_521_164, freeBytes: 12_000_000_000 },
+                disks: [{ filesystem: { label: 'kernel', totalBytes: 242_450_907_136, usedBytes: 100_000_000 } }],
+                gpus: [],
+              });
+            }
+            if (url.includes('/api/kernels')) {
+              return new Response(JSON.stringify([]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+            }
+            return new Response('ok', { status: 200 });
+          },
+        }),
+      },
+      { host }
+    );
+
+    try {
+      // Warm caches via full bootstrap + resources + rename + connectivity.
+      await worker.request('colab.bootstrap');
+      await worker.request('colab.runtimes.resources', { ids: ['m-fast-1'] });
+      await worker.request('colab.runtimes.rename', { id: 'm-fast-1', name: '秒开测试' });
+      await worker.request('colab.connectivity.check');
+
+      const beforeFast = fetchCalls;
+      const fastBoot = (await worker.request('colab.bootstrap', { fast: true })) as {
+        signedIn: boolean;
+        stale: boolean;
+        account: { cuBalance: number } | null;
+        runtimes: Array<{ id: string }>;
+        resources: Record<string, { memoryTotalBytes: number }>;
+        hardwareProfiles: Record<string, { rateHourly?: number }>;
+        runtimeAliases: Record<string, string>;
+        lastConnectivity: { ok: boolean } | null;
+      };
+      assert.equal(fetchCalls, beforeFast, 'fast bootstrap must not make remote network calls');
+      assert.equal(fastBoot.signedIn, true);
+      assert.equal(fastBoot.stale, true);
+      assert.equal(fastBoot.account?.cuBalance, 321);
+      assert.deepEqual(fastBoot.runtimes.map(r => r.id), ['m-fast-1']);
+      assert.equal(fastBoot.resources['m-fast-1']?.memoryTotalBytes, 13_636_521_164);
+      assert.equal(fastBoot.hardwareProfiles['NONE:std']?.rateHourly, 0.08);
+      assert.equal(fastBoot.runtimeAliases['m-fast-1'], '秒开测试');
+      assert.equal(fastBoot.lastConnectivity?.ok, true);
+      assert.equal(JSON.stringify(fastBoot).includes('secret-fast-proxy-token'), false);
+      assert.equal(JSON.stringify(fastBoot).includes('prod.colab.dev'), false);
+      assertNoUndefinedValues(fastBoot);
+
+      // Sign-out clears in-memory caches and fast bootstrap reports signed out with 0 fetches.
+      await worker.request('colab.auth.signout');
+      const beforeOut = fetchCalls;
+      const outBoot = (await worker.request('colab.bootstrap', { fast: true })) as {
+        signedIn: boolean;
+        stale: boolean;
+        account: unknown;
+        runtimes: unknown[];
+        resources: Record<string, unknown>;
+      };
+      assert.equal(fetchCalls, beforeOut);
+      assert.equal(outBoot.signedIn, false);
+      assert.equal(outBoot.stale, false);
+      assert.equal(outBoot.account, null);
+      assert.deepEqual(outBoot.runtimes, []);
+      assert.deepEqual(outBoot.resources, {});
+      assertNoUndefinedValues(outBoot);
+    } finally {
+      await worker.deactivate();
+    }
+  });
 });

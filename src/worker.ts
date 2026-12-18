@@ -279,6 +279,8 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   const proxyCache = new Map<string, RuntimeProxyCredentials>();
   const firstSeenAtMap = new Map<string, number>();
   const runtimeMetaCache = new Map<string, { accelerator: string; highRam: boolean }>();
+  let lastRuntimes: RuntimeSummary[] | null = null;
+  const lastResources = new Map<string, ResourceSnapshot>();
   let lastBurnSnapshot: { gen: number; ids: Map<string, string>; totalRate: number } | null = null;
   let hardwareProfilesCache: HardwareProfilesMap | null = null;
   let runtimeAliasesCache: RuntimeAliasesMap | null = null;
@@ -320,9 +322,30 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     proxyCache.clear();
     firstSeenAtMap.clear();
     runtimeMetaCache.clear();
+    lastRuntimes = null;
+    lastResources.clear();
     lastBurnSnapshot = null;
     proxyRefreshPromise = null;
     runtimeTrackingLoaded = false;
+  }
+
+  function setLastRuntimes(runtimes: readonly RuntimeSummary[]): void {
+    const active = new Set<string>();
+    lastRuntimes = runtimes.map(rt => {
+      active.add(rt.id);
+      return { ...rt };
+    });
+    for (const id of Array.from(lastResources.keys())) {
+      if (!active.has(id)) lastResources.delete(id);
+    }
+  }
+
+  function cloneLastResources(): Record<string, ResourceSnapshot> {
+    const out: Record<string, ResourceSnapshot> = {};
+    for (const [id, snap] of lastResources.entries()) {
+      out[id] = snap;
+    }
+    return out;
   }
 
   async function ensureRuntimeTrackingLoaded(orca: OrcaWorkerApi | null | undefined): Promise<void> {
@@ -849,6 +872,9 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       persistRuntimeTracking(orca),
       pruneRuntimeAliases(orca, new Set(summaries.map(item => item.id))),
     ]);
+    if (gen === authGeneration) {
+      setLastRuntimes(summaries);
+    }
     return { ok: true, runtimes: summaries, error: null };
   }
 
@@ -1128,6 +1154,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         accelerator: normalizeTargetAccelerator(runtime.accelerator),
         highRam: Boolean(runtime.highRam),
       });
+      setLastRuntimes(runtimes);
     }
 
     const hardwareProfiles = await recordBurnRateObservation(params.orca, gen, runtimes, account);
@@ -1170,7 +1197,40 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   }
 
   return function activate(orca: OrcaWorkerApi) {
-    orca.panels.handle('colab.bootstrap', async () => {
+    orca.panels.handle('colab.bootstrap', async input => {
+      const fast = asRecord(input).fast === true;
+      if (fast) {
+        const [settings, storedSecret, hardwareProfilesRaw, runtimeAliasesRaw, profile] = await Promise.all([
+          loadSettings(orca),
+          readSecret(orca, SECRET_CUSTOM_SECRET_KEY),
+          loadHardwareProfiles(orca),
+          loadRuntimeAliases(orca),
+          loadProfile(orca),
+        ]);
+        const tokens = memoryTokens ?? await loadTokens(orca);
+        const hasCustomSecret = Boolean(storedSecret || memoryCustomSecret);
+        const hasToken = Boolean(tokens && (nowFn() < tokens.expiresAt || tokens.refreshToken));
+        const hasSession = Boolean(hasToken && profile && profile.email);
+        return {
+          signedIn: hasSession,
+          profile: hasSession ? profile : null,
+          account: hasSession ? lastAccountInfo : null,
+          runtimes: hasSession && lastRuntimes ? lastRuntimes.map(rt => ({ ...rt })) : [],
+          resources: hasSession ? cloneLastResources() : {},
+          runtimesError: null,
+          hardwareProfiles: cloneHardwareProfiles(hardwareProfilesRaw),
+          runtimeAliases: cloneRuntimeAliases(runtimeAliasesRaw),
+          authError: null,
+          pendingAuthUrl: pendingAuth?.authUrl ?? null,
+          settings: {
+            ...settings,
+            hasCustomSecret,
+          },
+          lastConnectivity,
+          stale: hasToken,
+        };
+      }
+
       const settings = await loadSettings(orca);
       const storedSecret = await readSecret(orca, SECRET_CUSTOM_SECRET_KEY);
       const hasCustomSecret = Boolean(storedSecret || memoryCustomSecret);
@@ -1202,6 +1262,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         profile: auth.profile,
         account,
         runtimes,
+        resources: auth.signedIn ? cloneLastResources() : {},
         runtimesError,
         hardwareProfiles,
         runtimeAliases,
@@ -1212,6 +1273,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
           hasCustomSecret,
         },
         lastConnectivity,
+        stale: false,
       };
     });
 
@@ -1297,6 +1359,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         return [id, { error: first.error }];
       };
 
+      const gen = authGeneration;
       const entries = await Promise.all(requestedIds.map(fetchOne));
       const account = lastAccountInfo;
       const hardwareProfiles = await recordSpecObservations(orca, entries);
@@ -1304,6 +1367,9 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       const resources: Record<string, ResourceSnapshot | { error: string }> = {};
       for (const [id, value] of entries) {
         resources[id] = value;
+        if (gen === authGeneration && !('error' in value)) {
+          lastResources.set(id, value);
+        }
       }
 
       return { resources, account, hardwareProfiles, fetchedAt };
@@ -1508,6 +1574,10 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       proxyCache.delete(id);
       firstSeenAtMap.delete(id);
       runtimeMetaCache.delete(id);
+      lastResources.delete(id);
+      if (lastRuntimes) {
+        lastRuntimes = lastRuntimes.filter(rt => rt.id !== id);
+      }
 
       emitLog(orca, 'info', 'runtimes.restartContainer.released', {
         oldId: id,

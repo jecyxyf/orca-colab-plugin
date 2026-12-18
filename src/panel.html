@@ -372,7 +372,45 @@
     }
 
     .btn-colab:hover:not(:disabled) { filter: brightness(1.06); }
-    #btn-start-runtime { font-variant-numeric: tabular-nums; }
+    #btn-start-runtime,
+    #btn-auto-apply { font-variant-numeric: tabular-nums; }
+
+    .auto-apply-box {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+    }
+
+    .auto-apply-inputs {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px;
+    }
+
+    .auto-apply-field {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .auto-apply-label {
+      font-size: 12px;
+      color: var(--muted);
+      white-space: nowrap;
+      flex: none;
+    }
+
+    .auto-apply-input {
+      height: 28px;
+      padding: 0 7px;
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+      min-width: 0;
+      width: 100%;
+    }
 
     .btn-primary {
       background: var(--primary);
@@ -1365,6 +1403,19 @@
             </div>
             <button class="btn btn-colab btn-full" id="btn-start-runtime" type="button"></button>
             <div class="launch-note" id="launch-disabled-note" hidden></div>
+            <div class="auto-apply-box" id="auto-apply-box">
+              <div class="auto-apply-inputs">
+                <label class="auto-apply-field">
+                  <span class="auto-apply-label" data-i18n="label-retry-interval">间隔(秒)</span>
+                  <input class="input auto-apply-input" id="input-retry-interval" type="number" min="10" max="3600" step="1" value="180" inputmode="numeric">
+                </label>
+                <label class="auto-apply-field">
+                  <span class="auto-apply-label" data-i18n="label-retry-max">最大次数</span>
+                  <input class="input auto-apply-input" id="input-retry-max" type="number" min="1" max="100" step="1" value="10" inputmode="numeric">
+                </label>
+              </div>
+              <button class="btn btn-secondary btn-full" id="btn-auto-apply" type="button" data-i18n="btn-auto-apply">循环启动colab</button>
+            </div>
           </div>
         </article>
 
@@ -1506,6 +1557,13 @@
           'btn-starting-rt': '启动中...',
           'btn-starting-label': '启动中',
           'btn-confirming-rt': '确认结果中...',
+          'label-retry-interval': '间隔(秒)',
+          'label-retry-max': '最大次数',
+          'btn-auto-apply': '循环启动colab',
+          'toast-auto-apply-stopped': '已停止自动申请',
+          'toast-auto-apply-stopping': '当前请求结束后将停止',
+          'auto-apply-exhausted': '已达到最大尝试次数，仍未申请到容器',
+          'auto-apply-halted-prefix': '已停止自动申请：',
           'btn-refresh-runtimes': '刷新容器列表',
           'btn-open-colab': '终端',
           'btn-restart': '重启内核',
@@ -1601,6 +1659,13 @@
           'btn-starting-rt': 'Launching...',
           'btn-starting-label': 'Launching',
           'btn-confirming-rt': 'Confirming...',
+          'label-retry-interval': 'Interval (s)',
+          'label-retry-max': 'Max tries',
+          'btn-auto-apply': 'Loop Launch Colab',
+          'toast-auto-apply-stopped': 'Stopped auto apply',
+          'toast-auto-apply-stopping': 'Will stop after current attempt',
+          'auto-apply-exhausted': 'Reached max attempts without getting a runtime',
+          'auto-apply-halted-prefix': 'Stopped auto apply: ',
           'btn-refresh-runtimes': 'Refresh runtimes',
           'btn-open-colab': 'Terminal',
           'btn-restart': 'Restart kernel',
@@ -1816,6 +1881,15 @@
       const RUNTIME_LIST_POLL_MS = 45000;
       const RUNTIME_ASSIGN_TIMEOUT_MS = 60_000;
       const RUNTIME_PROVISION_IPC_TIMEOUT_MS = 95_000;
+      const AUTO_APPLY_DEFAULT_INTERVAL_SEC = 180;
+      const AUTO_APPLY_MIN_INTERVAL_SEC = 10;
+      const AUTO_APPLY_MAX_INTERVAL_SEC = 3600;
+      const AUTO_APPLY_DEFAULT_MAX_ATTEMPTS = 10;
+      const AUTO_APPLY_MIN_ATTEMPTS = 1;
+      const AUTO_APPLY_MAX_ATTEMPTS = 100;
+      const AUTO_APPLY_STOP_OUTCOMES = new Set(['captcha', 'quota', 'too_many', 'denylisted', 'mismatch']);
+      const PANEL_SNAPSHOT_KEY = 'colab.panelSnapshot.v1';
+      const PANEL_SNAPSHOT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
       const COLAB_URL_PREFIX = 'https://colab.research.google.com/';
       const KNOWN_ACCEL_MAP = {
         '': 'NONE',
@@ -1857,6 +1931,15 @@
         runtimesLoading: false,
         launching: false,
         launchDeadlineAt: null,
+        autoApply: {
+          active: false,
+          phase: 'idle', // 'idle' | 'requesting' | 'waiting'
+          attempt: 0,
+          maxAttempts: AUTO_APPLY_DEFAULT_MAX_ATTEMPTS,
+          intervalSec: AUTO_APPLY_DEFAULT_INTERVAL_SEC,
+          nextAttemptAt: null,
+          cancelRequested: false
+        },
         hw: 'T4',
         highRam: true,
         allowSpecMismatch: false,
@@ -1894,6 +1977,10 @@
       let launchCountdownTimer = null;
       let lastLaunchCountdownSec = null;
       let isRenderingContainers = false;
+      let autoApplyRunId = 0;
+      let autoApplyWaitTimer = null;
+      let autoApplyTickTimer = null;
+      let autoApplyWaitResolve = null;
 
       function createEl(tag, className, text) {
         const el = document.createElement(tag);
@@ -1975,6 +2062,11 @@
         const banner = $('error-banner');
         const recheckBtn = $('btn-error-recheck');
         const dismissBtn = $('btn-error-dismiss');
+        const showBetweenCards = !isOut && !state.connectivityError && state.appError?.kind === 'general';
+        const anchor = showBetweenCards ? $('card-active-containers') : $('view-workspace');
+        if (banner && anchor && banner.nextElementSibling !== anchor) {
+          anchor.before(banner);
+        }
         if (state.connectivityError) {
           banner.hidden = false;
           $('error-title').textContent = t('err-title');
@@ -2113,6 +2205,128 @@
         return changed;
       }
 
+      function applyResourcesMap(resources) {
+        if (!resources || typeof resources !== 'object' || Array.isArray(resources)) return;
+        const validIds = new Set(state.containers.map(c => c.id));
+        for (const key of Object.keys(resources)) {
+          if (!validIds.has(key)) continue;
+          if (!Object.prototype.hasOwnProperty.call(resources, key)) continue;
+          state.resourcesById[key] = resources[key];
+        }
+      }
+
+      function clearPanelSnapshot() {
+        try {
+          localStorage.removeItem(PANEL_SNAPSHOT_KEY);
+        } catch {
+          // Ignore storage restrictions.
+        }
+      }
+
+      function savePanelSnapshot() {
+        if (!hasWorkerBridge) return;
+        if (!isSignedIn() || !state.userEmail) {
+          clearPanelSnapshot();
+          return;
+        }
+        try {
+          const safeResources = {};
+          for (const c of state.containers) {
+            if (!c.isRemote) continue;
+            const entry = state.resourcesById[c.id];
+            if (!entry || typeof entry !== 'object' || typeof entry.error === 'string') continue;
+            safeResources[c.id] = {
+              memoryUsedBytes: entry.memoryUsedBytes,
+              memoryTotalBytes: entry.memoryTotalBytes,
+              diskUsedBytes: entry.diskUsedBytes,
+              diskTotalBytes: entry.diskTotalBytes,
+              diskLabel: entry.diskLabel,
+              kernelCount: entry.kernelCount,
+              activeKernelCount: entry.activeKernelCount,
+              gpus: Array.isArray(entry.gpus) ? entry.gpus.map(g => ({
+                name: g?.name,
+                memoryUsedBytes: g?.memoryUsedBytes,
+                memoryTotalBytes: g?.memoryTotalBytes,
+                gpuUtilization: g?.gpuUtilization
+              })) : []
+            };
+          }
+          const snapshot = {
+            savedAt: Date.now(),
+            signedIn: true,
+            userEmail: state.userEmail,
+            driveAuthorized: Boolean(state.driveAuthorized),
+            settings: {
+              authMode: state.authMode,
+              customClientId: state.customClientId,
+              mountDrive: Boolean(state.mountDrive),
+              highRam: Boolean(state.highRam),
+              allowSpecMismatch: Boolean(state.allowSpecMismatch),
+              hw: state.hw,
+              lang: state.lang,
+              hasCustomSecret: Boolean(state.hasCustomSecret)
+            },
+            account: {
+              cuBalance: state.cuRemaining,
+              eligibleModels: Array.isArray(state.eligibleModels) ? state.eligibleModels : null,
+              consumptionRateHourly: state.consumptionRateHourly,
+              assignmentsCount: state.assignmentsCount
+            },
+            runtimes: state.containers.filter(c => c.isRemote).map(c => ({
+              id: c.id,
+              accelerator: c.accelerator,
+              variant: c.variant,
+              highRam: Boolean(c.highRam),
+              firstSeenAt: c.firstSeenAt,
+              colabUrl: c.colabUrl
+            })),
+            hardwareProfiles: state.hardwareProfiles || {},
+            runtimeAliases: state.runtimeAliases || {},
+            resourcesById: safeResources,
+            lastConnectivity: state.connectivityOk !== null
+              ? { ok: Boolean(state.connectivityOk), pingMs: state.pingMs }
+              : null
+          };
+          localStorage.setItem(PANEL_SNAPSHOT_KEY, JSON.stringify(snapshot));
+        } catch {
+          // Ignore quota or storage restrictions.
+        }
+      }
+
+      function hydratePanelSnapshot() {
+        if (!hasWorkerBridge) return false;
+        try {
+          const raw = localStorage.getItem(PANEL_SNAPSHOT_KEY);
+          if (!raw) return false;
+          const snap = JSON.parse(raw);
+          if (!snap || typeof snap !== 'object' || snap.signedIn !== true) return false;
+          if (typeof snap.savedAt !== 'number' || !Number.isFinite(snap.savedAt)) return false;
+          if (Date.now() - snap.savedAt > PANEL_SNAPSHOT_MAX_AGE_MS) {
+            clearPanelSnapshot();
+            return false;
+          }
+          if (typeof snap.userEmail !== 'string' || !snap.userEmail.trim()) return false;
+          applySavedSettings(snap.settings);
+          state.userEmail = snap.userEmail;
+          state.driveAuthorized = Boolean(snap.driveAuthorized);
+          applyAccountInfo(snap.account);
+          applyHardwareProfiles(snap.hardwareProfiles);
+          applyRuntimeAliases(snap.runtimeAliases);
+          state.preview = 'idle';
+          syncRuntimes(Array.isArray(snap.runtimes) ? snap.runtimes : []);
+          applyResourcesMap(snap.resourcesById);
+          if (snap.lastConnectivity && typeof snap.lastConnectivity === 'object') {
+            state.connectivityOk = Boolean(snap.lastConnectivity.ok);
+            state.pingMs = typeof snap.lastConnectivity.pingMs === 'number' ? snap.lastConnectivity.pingMs : null;
+          }
+          state.bootstrapLoaded = true;
+          return true;
+        } catch {
+          clearPanelSnapshot();
+          return false;
+        }
+      }
+
       function applyRuntimeAliases(aliases) {
         if (!aliases || typeof aliases !== 'object' || Array.isArray(aliases)) return false;
         const next = Object.create(null);
@@ -2249,6 +2463,7 @@
             } else {
               delete state.runtimeAliases[id];
             }
+            savePanelSnapshot();
           } else {
             showToast(res?.error || t('toast-rename-fail'));
           }
@@ -2407,6 +2622,7 @@
             lastLaunchCountdownSec = remainingSec;
             const btn = $('btn-start-runtime');
             if (btn) btn.textContent = formatLaunchButtonText();
+            if (state.autoApply.active) renderAutoApplyControls(getDisplayHardware());
           }
           if (remainingSec === 0) {
             clearInterval(launchCountdownTimer);
@@ -2422,12 +2638,113 @@
         syncLaunchCountdownTimer();
       }
 
+      function clampInt(raw, min, max, fallback) {
+        const n = Number.parseInt(String(raw ?? '').trim(), 10);
+        if (!Number.isFinite(n)) return fallback;
+        return Math.max(min, Math.min(max, n));
+      }
+
+      function clearAutoApplyWaitTimers(completed = false) {
+        if (autoApplyWaitTimer !== null) {
+          clearTimeout(autoApplyWaitTimer);
+          autoApplyWaitTimer = null;
+        }
+        if (autoApplyTickTimer !== null) {
+          clearInterval(autoApplyTickTimer);
+          autoApplyTickTimer = null;
+        }
+        state.autoApply.nextAttemptAt = null;
+        if (autoApplyWaitResolve) {
+          const resolve = autoApplyWaitResolve;
+          autoApplyWaitResolve = null;
+          resolve(completed);
+        }
+      }
+
+      function stopAutoApply() {
+        autoApplyRunId += 1;
+        state.autoApply.active = false;
+        state.autoApply.phase = 'idle';
+        state.autoApply.attempt = 0;
+        state.autoApply.cancelRequested = false;
+        clearAutoApplyWaitTimers(false);
+      }
+
+      function waitForAutoApplyInterval(runId, epoch, intervalSec) {
+        clearAutoApplyWaitTimers(false);
+        const deadline = Date.now() + intervalSec * 1000;
+        state.autoApply.phase = 'waiting';
+        state.autoApply.nextAttemptAt = deadline;
+        renderAutoApplyControls(getDisplayHardware());
+        return new Promise(resolve => {
+          autoApplyWaitResolve = resolve;
+          const finishIfDue = () => {
+            if (runId !== autoApplyRunId || epoch !== authSessionEpoch || !state.autoApply.active || state.autoApply.cancelRequested) {
+              clearAutoApplyWaitTimers(false);
+              return;
+            }
+            if (Date.now() >= deadline) {
+              clearAutoApplyWaitTimers(true);
+              return;
+            }
+            renderAutoApplyControls(getDisplayHardware());
+          };
+          autoApplyWaitTimer = setTimeout(finishIfDue, intervalSec * 1000);
+          autoApplyTickTimer = setInterval(finishIfDue, 250);
+        });
+      }
+
+      function formatAutoApplyButtonText() {
+        const aa = state.autoApply;
+        const isZh = state.lang === 'zh';
+        if (!aa.active) return t('btn-auto-apply');
+        const progress = `${aa.attempt}/${aa.maxAttempts}`;
+        if (aa.cancelRequested && aa.phase === 'requesting') {
+          return isZh ? `停止中 (${progress})...` : `Stopping (${progress})...`;
+        }
+        if (aa.phase === 'requesting') {
+          const rem = getLaunchRemainingSeconds();
+          if (rem === 0) {
+            return isZh ? `停止 (${progress} · 确认中...)` : `Stop (${progress} · Confirming...)`;
+          }
+          const sec = rem ?? Math.round(RUNTIME_ASSIGN_TIMEOUT_MS / 1000);
+          return isZh ? `停止 (${progress} · 申请中 ${sec}s)` : `Stop (${progress} · ${sec}s)`;
+        }
+        if (aa.phase === 'waiting' && typeof aa.nextAttemptAt === 'number') {
+          const waitRem = Math.max(1, Math.ceil((aa.nextAttemptAt - Date.now()) / 1000));
+          return isZh ? `停止 (${progress} · ${waitRem}s 后重试)` : `Stop (${progress} · retry in ${waitRem}s)`;
+        }
+        return isZh ? `停止 (${progress})` : `Stop (${progress})`;
+      }
+
+      function renderAutoApplyControls(displayHw) {
+        const btn = $('btn-auto-apply');
+        const intervalInput = $('input-retry-interval');
+        const maxInput = $('input-retry-max');
+        if (!btn) return;
+        const aa = state.autoApply;
+        const hwAvailable = getHardwareStatus(displayHw) === 'available';
+        if (intervalInput) intervalInput.disabled = aa.active || !isSignedIn();
+        if (maxInput) maxInput.disabled = aa.active || !isSignedIn();
+        if (aa.active) {
+          btn.className = 'btn btn-warn btn-full';
+          btn.disabled = Boolean(aa.cancelRequested && aa.phase === 'requesting');
+          btn.textContent = formatAutoApplyButtonText();
+          btn.setAttribute('aria-busy', String(aa.phase === 'requesting'));
+        } else {
+          btn.className = 'btn btn-secondary btn-full';
+          btn.disabled = state.launching || !isSignedIn() || !hwAvailable;
+          btn.textContent = t('btn-auto-apply');
+          btn.setAttribute('aria-busy', 'false');
+        }
+      }
+
       function renderLaunchButton(displayHw) {
         const btn = $('btn-start-runtime');
         const note = $('launch-disabled-note');
         const hwStatus = getHardwareStatus(displayHw);
         const hwAvailable = hwStatus === 'available';
-        const canLaunch = !state.launching && isSignedIn() && hwAvailable;
+        const canLaunch = !state.launching && !state.autoApply.active && isSignedIn() && hwAvailable;
         btn.disabled = !canLaunch;
         btn.textContent = formatLaunchButtonText();
         lastLaunchCountdownSec = getLaunchRemainingSeconds();
@@ -2443,6 +2760,7 @@
         }
         note.hidden = true;
         note.textContent = '';
+        renderAutoApplyControls(displayHw);
       }
 
       function renderHardware() {
@@ -3144,6 +3462,7 @@
           syncPollingTimers();
           renderHardware();
           renderStatusAndCards();
+          savePanelSnapshot();
         }
         return synced;
       }
@@ -3214,9 +3533,12 @@
         showToast(msg);
       }
 
-      async function handleStartRuntime() {
+      async function handleStartRuntime(options = {}) {
+        const fromAutoApply = Boolean(options?.fromAutoApply);
         const hwObj = getDisplayHardware();
-        if (state.launching || !isSignedIn() || getHardwareStatus(hwObj) !== 'available') return;
+        if (state.launching || (!fromAutoApply && state.autoApply.active) || !isSignedIn() || getHardwareStatus(hwObj) !== 'available') {
+          return { ok: false, outcome: 'skipped', created: false, error: '' };
+        }
 
         if (!hasWorkerBridge) {
           const hi = effectiveHighRam(hwObj);
@@ -3242,10 +3564,11 @@
           renderContainers();
           setPreview('running');
           showToast(state.lang === 'zh' ? `界面预览：已开启 ${hwObj.name} 容器` : `UI preview: launched ${hwObj.name} container`);
-          return;
+          return { ok: true, outcome: 'ok', created: true, error: '' };
         }
 
         const epoch = authSessionEpoch;
+        const beforeIds = new Set(state.containers.map(c => c.id));
         const payload = {
           hw: hwObj.id,
           highRam: effectiveHighRam(hwObj),
@@ -3257,18 +3580,22 @@
         renderLaunchButton(hwObj);
 
         let succeeded = false;
+        let outcome = 'error';
+        let shouldPromptRecaptcha = false;
+        let lastError = '';
         let shouldRefreshAfterError = false;
         try {
           const res = await orca.plugin.request('colab.runtimes.start', payload, {
             timeoutMs: RUNTIME_PROVISION_IPC_TIMEOUT_MS
           });
-          if (epoch !== authSessionEpoch) return;
+          if (epoch !== authSessionEpoch) return { ok: false, outcome: 'aborted', created: false, error: '' };
 
           runtimeMutationEpoch += 1;
           stopLaunchCountdown();
           state.launching = false;
           if (res?.ok) {
             succeeded = true;
+            outcome = 'ok';
             if (state.appError?.kind === 'general') state.appError = null;
             if (Array.isArray(res.runtimes) || res.runtime) {
               state.runtimesError = null;
@@ -3279,22 +3606,33 @@
             const launched = res.runtime && typeof res.runtime === 'object' ? mapRuntimeSummary(res.runtime) : null;
             const launchedLabel = launched?.hwName || hwObj.name;
             const notice = typeof res.notice === 'string' && res.notice.trim() ? res.notice.trim() : '';
-            showToast(
-              notice || (state.lang === 'zh' ? `已启动 ${launchedLabel} 容器` : `Launched ${launchedLabel} runtime`)
-            );
+            if (!fromAutoApply) {
+              showToast(
+                notice || (state.lang === 'zh' ? `已启动 ${launchedLabel} 容器` : `Launched ${launchedLabel} runtime`)
+              );
+            }
           } else {
+            outcome = typeof res?.outcome === 'string' ? res.outcome : 'error';
+            shouldPromptRecaptcha = res?.shouldPromptRecaptcha === true;
             if (Array.isArray(res?.runtimes)) {
               state.runtimesError = null;
             }
             applyRuntimeActionSync(res);
             renderContainers();
-            showRuntimeActionError(formatRuntimeOutcomeError(res, 'toast-start-fail'));
+            lastError = formatRuntimeOutcomeError(res, 'toast-start-fail');
+            if (!fromAutoApply) {
+              showRuntimeActionError(lastError);
+            }
           }
         } catch (err) {
-          if (epoch !== authSessionEpoch) return;
+          if (epoch !== authSessionEpoch) return { ok: false, outcome: 'aborted', created: false, error: '' };
           runtimeMutationEpoch += 1;
+          outcome = isTimeoutError(err) ? 'timeout' : 'error';
           shouldRefreshAfterError = true;
-          showRuntimeActionError(formatRequestError(err, 'err-provision-timeout'));
+          lastError = formatRequestError(err, 'err-provision-timeout');
+          if (!fromAutoApply) {
+            showRuntimeActionError(lastError);
+          }
         } finally {
           if (epoch === authSessionEpoch) {
             stopLaunchCountdown();
@@ -3304,9 +3642,118 @@
         }
 
         if (shouldRefreshAfterError && epoch === authSessionEpoch && isSignedIn()) {
-          void refreshRuntimes({ includeResources: true, queueIfInFlight: true });
+          if (fromAutoApply) {
+            await refreshRuntimes({ includeResources: true, queueIfInFlight: true });
+          } else {
+            void refreshRuntimes({ includeResources: true, queueIfInFlight: true });
+          }
         } else if (succeeded && epoch === authSessionEpoch && isSignedIn() && state.containers.length > 0 && isVisible()) {
           void refreshResources();
+        }
+        const created = succeeded || state.containers.some(c => !beforeIds.has(c.id));
+        return { ok: succeeded, outcome, created, shouldPromptRecaptcha, error: lastError };
+      }
+
+      async function handleAutoApplyClick() {
+        const aa = state.autoApply;
+        if (aa.active) {
+          if (aa.phase === 'waiting') {
+            stopAutoApply();
+            renderLaunchButton(getDisplayHardware());
+            showToast(t('toast-auto-apply-stopped'));
+          } else if (!aa.cancelRequested) {
+            aa.cancelRequested = true;
+            renderAutoApplyControls(getDisplayHardware());
+            showToast(t('toast-auto-apply-stopping'));
+          }
+          return;
+        }
+
+        const hwObj = getDisplayHardware();
+        if (state.launching || !isSignedIn() || getHardwareStatus(hwObj) !== 'available') return;
+
+        const intervalInput = $('input-retry-interval');
+        const maxInput = $('input-retry-max');
+        const intervalSec = clampInt(intervalInput?.value, AUTO_APPLY_MIN_INTERVAL_SEC, AUTO_APPLY_MAX_INTERVAL_SEC, AUTO_APPLY_DEFAULT_INTERVAL_SEC);
+        const maxAttempts = clampInt(maxInput?.value, AUTO_APPLY_MIN_ATTEMPTS, AUTO_APPLY_MAX_ATTEMPTS, AUTO_APPLY_DEFAULT_MAX_ATTEMPTS);
+        if (intervalInput) intervalInput.value = String(intervalSec);
+        if (maxInput) maxInput.value = String(maxAttempts);
+
+        const runId = ++autoApplyRunId;
+        const epoch = authSessionEpoch;
+        aa.active = true;
+        aa.phase = 'requesting';
+        aa.attempt = 0;
+        aa.maxAttempts = maxAttempts;
+        aa.intervalSec = intervalSec;
+        aa.nextAttemptAt = null;
+        aa.cancelRequested = false;
+        if (state.appError?.kind === 'general') {
+          state.appError = null;
+          renderStatusAndCards();
+        }
+        renderLaunchButton(hwObj);
+
+        let lastError = '';
+        let stopReason = 'exhausted';
+        for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+          if (runId !== autoApplyRunId || epoch !== authSessionEpoch || !aa.active || aa.cancelRequested) {
+            stopReason = 'cancelled';
+            break;
+          }
+          aa.attempt = attempt;
+          aa.phase = 'requesting';
+          renderAutoApplyControls(getDisplayHardware());
+
+          const result = await handleStartRuntime({ fromAutoApply: true });
+          if (runId !== autoApplyRunId || epoch !== authSessionEpoch || !aa.active) {
+            return;
+          }
+          if (result.ok || result.created) {
+            stopReason = 'succeeded';
+            stopAutoApply();
+            renderLaunchButton(getDisplayHardware());
+            showToast(state.lang === 'zh'
+              ? `第 ${attempt}/${maxAttempts} 次申请成功`
+              : `Succeeded on attempt ${attempt}/${maxAttempts}`);
+            return;
+          }
+          lastError = result.error || lastError;
+          if (aa.cancelRequested) {
+            stopReason = 'cancelled';
+            break;
+          }
+          if (result.shouldPromptRecaptcha || AUTO_APPLY_STOP_OUTCOMES.has(result.outcome)) {
+            stopReason = 'fatal';
+            break;
+          }
+          if (attempt < maxAttempts) {
+            const waited = await waitForAutoApplyInterval(runId, epoch, intervalSec);
+            if (!waited || runId !== autoApplyRunId || epoch !== authSessionEpoch || !aa.active || aa.cancelRequested) {
+              stopReason = 'cancelled';
+              break;
+            }
+          }
+        }
+
+        if (runId !== autoApplyRunId || epoch !== authSessionEpoch) return;
+        const doneAttempts = aa.attempt;
+        stopAutoApply();
+        renderLaunchButton(getDisplayHardware());
+        if (stopReason === 'cancelled') {
+          showToast(t('toast-auto-apply-stopped'));
+        } else if (stopReason === 'fatal') {
+          const msg = lastError ? `${t('auto-apply-halted-prefix')}${lastError}` : t('toast-auto-apply-stopped');
+          state.appError = { kind: 'general', message: msg };
+          renderStatusAndCards();
+          showToast(msg);
+        } else if (stopReason === 'exhausted') {
+          const msg = state.lang === 'zh'
+            ? `已尝试 ${doneAttempts}/${maxAttempts} 次，仍未申请到容器${lastError ? `（${lastError}）` : ''}`
+            : `${t('auto-apply-exhausted')} (${doneAttempts}/${maxAttempts})${lastError ? ` (${lastError})` : ''}`;
+          state.appError = { kind: 'general', message: msg };
+          renderStatusAndCards();
+          showToast(msg);
         }
       }
 
@@ -3631,15 +4078,7 @@
         try {
           const res = await orca.plugin.request('colab.runtimes.resources', { ids });
           if (epoch !== authSessionEpoch) return;
-          if (res?.resources && typeof res.resources === 'object' && !Array.isArray(res.resources)) {
-            const validIds = new Set(state.containers.map(c => c.id));
-            for (const key of Object.keys(res.resources)) {
-              if (!validIds.has(key)) continue;
-              if (Object.prototype.hasOwnProperty.call(res.resources, key)) {
-                state.resourcesById[key] = res.resources[key];
-              }
-            }
-          }
+          applyResourcesMap(res?.resources);
           let needHwRender = false;
           if (res?.account && typeof res.account === 'object') {
             applyAccountInfo(res.account);
@@ -3654,6 +4093,7 @@
             renderHardware();
           }
           renderContainers();
+          savePanelSnapshot();
         } catch {
           // Keep last known metrics on transient polling error.
         } finally {
@@ -3728,6 +4168,7 @@
               renderStatusAndCards();
               renderContainers();
               syncPollingTimers();
+              if (!state.runtimesError) savePanelSnapshot();
             }
           }
         }
@@ -3746,7 +4187,9 @@
         authSessionEpoch += 1;
         runtimeMutationEpoch += 1;
         pendingRuntimesRefresh = null;
+        clearPanelSnapshot();
         stopPolling();
+        stopAutoApply();
         stopLaunchCountdown();
         state.userEmail = hasWorkerBridge ? '' : 'jecy.demo@gmail.com';
         state.authPending = false;
@@ -3789,6 +4232,7 @@
 
       function persistUiSettings() {
         if (!hasWorkerBridge) return;
+        savePanelSnapshot();
         void orca.plugin.request('colab.settings.save', {
           authMode: state.authMode,
           customClientId: state.customClientId,
@@ -3976,6 +4420,9 @@
       $('btn-start-runtime').addEventListener('click', () => {
         void handleStartRuntime();
       });
+      $('btn-auto-apply').addEventListener('click', () => {
+        void handleAutoApplyClick();
+      });
 
       // Switches
       $('btn-toggle-containers').addEventListener('click', () => {
@@ -4033,6 +4480,7 @@
           state.connectivityOk = Boolean(res?.ok);
           state.pingMs = typeof res?.pingMs === 'number' ? res.pingMs : null;
           state.connectivityError = res?.ok ? null : (res?.error || t('err-desc'));
+          if (res?.ok) savePanelSnapshot();
         } catch (err) {
           state.connectivityOk = false;
           state.pingMs = null;
@@ -4070,8 +4518,11 @@
 
       window.addEventListener('pagehide', () => {
         stopPolling();
+        stopAutoApply();
         stopLaunchCountdown();
       });
+
+      const hydratedFromCache = hydratePanelSnapshot();
 
       async function initWorkerBridge() {
         if (!hasWorkerBridge) return;
@@ -4086,6 +4537,7 @@
               runtimeMutationEpoch += 1;
               pendingRuntimesRefresh = null;
               stopPolling();
+              stopAutoApply();
               stopLaunchCountdown();
               state.launching = false;
               state.editingRuntimeId = null;
@@ -4109,6 +4561,7 @@
               syncRuntimes(Array.isArray(payload.runtimes) ? payload.runtimes : []);
               state.appError = null;
               renderAll();
+              savePanelSnapshot();
               syncPollingTimers();
               if (state.containers.length > 0 && isVisible()) {
                 void refreshResources();
@@ -4127,27 +4580,46 @@
         }
 
         try {
-          const boot = await orca.plugin.request('colab.bootstrap');
+          let boot = await orca.plugin.request('colab.bootstrap', { fast: true });
+          if (boot?.signedIn === false && boot?.stale === true) {
+            boot = await orca.plugin.request('colab.bootstrap');
+          }
           state.bootstrapLoaded = true;
           applySavedSettings(boot?.settings);
           if (boot?.pendingAuthUrl) {
             state.authPending = true;
             state.pendingAuthUrl = boot.pendingAuthUrl;
           }
+          let keepHydrated = false;
           if (boot?.signedIn && boot?.profile?.email) {
-            authSessionEpoch += 1;
-            runtimeMutationEpoch += 1;
-            pendingRuntimesRefresh = null;
+            const sameUser = hydratedFromCache && state.userEmail === boot.profile.email;
+            const workerHasWarmData = Boolean(boot.account) || (Array.isArray(boot.runtimes) && boot.runtimes.length > 0);
+            keepHydrated = sameUser && boot.stale === true && !workerHasWarmData;
+            if (!sameUser || !hasActiveRuntimeMutation()) {
+              authSessionEpoch += 1;
+              runtimeMutationEpoch += 1;
+              pendingRuntimesRefresh = null;
+            }
             state.userEmail = boot.profile.email;
             applyAuthScopes(boot.profile.scopes);
-            applyAccountInfo(boot.account);
-            applyHardwareProfiles(boot.hardwareProfiles);
-            applyRuntimeAliases(boot.runtimeAliases);
-            state.runtimesError = typeof boot.runtimesError === 'string' && boot.runtimesError
-              ? boot.runtimesError
-              : null;
-            state.preview = 'idle';
-            syncRuntimes(Array.isArray(boot.runtimes) ? boot.runtimes : []);
+            if (!keepHydrated) {
+              applyAccountInfo(boot.account);
+              applyHardwareProfiles(boot.hardwareProfiles);
+              applyRuntimeAliases(boot.runtimeAliases);
+              state.runtimesError = typeof boot.runtimesError === 'string' && boot.runtimesError
+                ? boot.runtimesError
+                : null;
+              state.preview = 'idle';
+              syncRuntimes(Array.isArray(boot.runtimes) ? boot.runtimes : []);
+              applyResourcesMap(boot.resources);
+            } else {
+              if (boot.hardwareProfiles && Object.keys(boot.hardwareProfiles).length > 0) {
+                applyHardwareProfiles(boot.hardwareProfiles);
+              }
+              if (boot.runtimeAliases && Object.keys(boot.runtimeAliases).length > 0) {
+                applyRuntimeAliases(boot.runtimeAliases);
+              }
+            }
           } else {
             resetSignedOutState();
             state.preview = 'signed-out';
@@ -4161,8 +4633,13 @@
             state.connectivityError = boot.lastConnectivity.ok ? null : (boot.lastConnectivity.error || t('err-desc'));
           }
           renderAll();
+          if (isSignedIn() && !keepHydrated) {
+            savePanelSnapshot();
+          }
           syncPollingTimers();
-          if (isSignedIn() && state.containers.length > 0 && isVisible()) {
+          if (isSignedIn() && boot?.stale === true) {
+            void refreshRuntimes({ includeResources: true });
+          } else if (isSignedIn() && state.containers.length > 0 && isVisible()) {
             void refreshResources();
           }
           if (!boot?.lastConnectivity) {
