@@ -4355,20 +4355,12 @@ describe('colab worker handlers', () => {
     assert.equal(stdoutBuf.includes('ref-secret-xyz'), false);
   });
 
-  test('local init script template, Drive mount consent/handshake, skip when already mounted, and upload to /content/colab-drive-init.py', async () => {
-    const fs = await import('node:fs/promises');
-    const os = await import('node:os');
-    const path = await import('node:path');
-    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'orca-init-test-'));
-    const initScriptPath = path.join(tmpDir, 'orca-colab-plugin', 'colab-drive-init.py');
-    const revealed: string[] = [];
-
+  test('on-demand Drive mount uses dryrun=true GET / actual dryrun POST, skipDryRun, alreadyMounted, consent_incomplete, and never auto-triggers', async () => {
     const now = 1_700_002_000_000;
     const consentUrl = 'https://accounts.google.com/o/oauth2/v2/auth?client_id=test&scope=drive';
-    let dryRunMode: 'consent' | 'ok' = 'consent';
+    let postMode: 'consent' | 'ok' = 'consent';
     let remoteAlreadyMounted = false;
-    let startupMode: 'ok' | 'error' = 'ok';
-    const propCalls: Array<{ method: string; dryRun: boolean; authType: string }> = [];
+    const propCalls: Array<{ method: string; dryRun: boolean }> = [];
     const executedCodes: string[] = [];
     const inputReplies: Array<Record<string, unknown>> = [];
     let kernelListEmpty = true;
@@ -4376,13 +4368,9 @@ describe('colab worker handlers', () => {
 
     class FakeKernelWs {
       readyState = 0;
-      url: string;
-      headers: Record<string, string>;
       private listeners = new Map<string, Array<(ev: unknown) => void>>();
       private _pendingMountParentId?: string;
-      constructor(url: string, opts?: { headers?: Record<string, string> }) {
-        this.url = url;
-        this.headers = opts?.headers ?? {};
+      constructor(_url: string, _opts?: { headers?: Record<string, string> }) {
         queueMicrotask(() => {
           this.readyState = 1;
           this.emit('open', {});
@@ -4406,48 +4394,13 @@ describe('colab worker handlers', () => {
           const code = String(msg.content?.code ?? '');
           const parentId = msg.header.msg_id ?? '';
           executedCodes.push(code);
-          if (code.includes('__ORCA_DRV__')) {
-            if (remoteAlreadyMounted) {
-              queueMicrotask(() => {
-                this.emit('message', {
-                  data: JSON.stringify({
-                    header: { msg_type: 'stream' },
-                    parent_header: { msg_id: parentId },
-                    content: { name: 'stdout', text: '__ORCA_DRV__:already_mounted\n' },
-                  }),
-                });
-                this.emit('message', {
-                  data: JSON.stringify({
-                    header: { msg_type: 'execute_reply' },
-                    parent_header: { msg_id: parentId },
-                    content: { status: 'ok' },
-                  }),
-                });
-              });
-              return;
-            }
-            this._pendingMountParentId = parentId;
+          if (remoteAlreadyMounted) {
             queueMicrotask(() => {
-              this.emit('message', {
-                data: JSON.stringify({
-                  header: { msg_type: 'colab_request' },
-                  metadata: { colab_request_type: 'request_auth', colab_msg_id: 7 },
-                  content: { request: { authType: 'dfs_ephemeral' } },
-                }),
-              });
-            });
-          } else if (code.includes('__ORCA_STARTUP__')) {
-            queueMicrotask(() => {
-              const marker = remoteAlreadyMounted && code.includes('already_mounted')
-                ? { status: 'already_mounted' }
-                : startupMode === 'ok'
-                  ? { status: 'ok', code: 0, output: 'ready' }
-                  : { status: 'error', code: 2, output: 'boom ya29.secret-access-token' };
               this.emit('message', {
                 data: JSON.stringify({
                   header: { msg_type: 'stream' },
                   parent_header: { msg_id: parentId },
-                  content: { name: 'stdout', text: `__ORCA_STARTUP__:${JSON.stringify(marker)}\n` },
+                  content: { name: 'stdout', text: '__ORCA_DRV__:already_mounted\n' },
                 }),
               });
               this.emit('message', {
@@ -4458,23 +4411,37 @@ describe('colab worker handlers', () => {
                 }),
               });
             });
+            return;
           }
-        } else if (msg.header?.msg_type === 'input_reply') {
-          inputReplies.push(msg as unknown as Record<string, unknown>);
-          const parentId = this._pendingMountParentId ?? '';
+          this._pendingMountParentId = parentId;
           queueMicrotask(() => {
             this.emit('message', {
               data: JSON.stringify({
-                header: { msg_type: 'stream' },
-                parent_header: { msg_id: parentId },
-                content: { name: 'stdout', text: '__ORCA_DRV__:mounted_now\n' },
+                header: { msg_type: 'colab_request' },
+                metadata: { colab_request_type: 'request_auth', colab_msg_id: 7 },
+                content: { request: { authType: 'dfs_ephemeral' } },
               }),
             });
+          });
+        } else if (msg.header?.msg_type === 'input_reply') {
+          inputReplies.push(msg as unknown as Record<string, unknown>);
+          const parentId = this._pendingMountParentId ?? '';
+          const replyErr = (msg.content?.value as { error?: string } | undefined)?.error;
+          queueMicrotask(() => {
+            if (!replyErr) {
+              this.emit('message', {
+                data: JSON.stringify({
+                  header: { msg_type: 'stream' },
+                  parent_header: { msg_id: parentId },
+                  content: { name: 'stdout', text: '__ORCA_DRV__:mounted_now\n' },
+                }),
+              });
+            }
             this.emit('message', {
               data: JSON.stringify({
                 header: { msg_type: 'execute_reply' },
                 parent_header: { msg_id: parentId },
-                content: { status: 'ok' },
+                content: { status: replyErr ? 'error' : 'ok' },
               }),
             });
           });
@@ -4530,8 +4497,6 @@ describe('colab worker handlers', () => {
         default: createWorkerRuntime({
           nowFn: () => now,
           WebSocketImpl: FakeKernelWs,
-          initScriptPath,
-          revealFileFn: p => revealed.push(p),
           fetchFn: async (input, init) => {
             const url = String(input);
             const method = init?.method ?? 'GET';
@@ -4544,22 +4509,18 @@ describe('colab worker handlers', () => {
             if (url.includes('/tun/m/credentials-propagation/')) {
               const parsed = new URL(url);
               assert.equal(parsed.pathname, '/tun/m/credentials-propagation/m-drv-1');
-              assert.equal(parsed.searchParams.get('authuser'), '0');
-              assert.equal(parsed.searchParams.get('version'), '2');
-              assert.equal(parsed.searchParams.get('propagate'), 'true');
-              assert.equal(parsed.searchParams.get('record'), 'false');
               const dryRun = parsed.searchParams.get('dryrun') === 'true';
-              const authType = parsed.searchParams.get('authtype') ?? '';
-              assert.equal(authType, 'dfs_ephemeral');
-              propCalls.push({ method, dryRun, authType });
+              propCalls.push({ method, dryRun });
               if (method === 'GET') {
+                // XSRF preflight GET must always use dryrun=true.
+                assert.equal(dryRun, true);
                 return xssiJson({ token: 'xsrf-prop-1' });
               }
               const hdrs = new Headers(init?.headers);
               assert.equal(hdrs.get('x-goog-colab-token'), 'xsrf-prop-1');
               assert.ok(init?.body instanceof FormData);
               assert.equal(init.body.get('file_id'), 'empty.ipynb');
-              if (dryRun && dryRunMode === 'consent') {
+              if (postMode === 'consent') {
                 return xssiJson({ success: false, unauthorized_redirect_uri: consentUrl });
               }
               return xssiJson({ success: true });
@@ -4590,31 +4551,22 @@ describe('colab worker handlers', () => {
     );
 
     try {
-      // 1. Bootstrap reports initScriptPath and autoRunInitScript=true; openInitScript creates template and reveals it.
-      const boot = (await worker.request('colab.bootstrap')) as {
-        settings: { autoRunInitScript: boolean; initScriptPath: string };
-      };
-      assert.equal(boot.settings.autoRunInitScript, true);
-      assert.equal(boot.settings.initScriptPath, initScriptPath);
+      // 1. Bootstrap does not expose initScriptPath or autoRunInitScript.
+      const boot = (await worker.request('colab.bootstrap')) as { settings: Record<string, unknown> };
+      assert.equal('initScriptPath' in boot.settings, false);
+      assert.equal('autoRunInitScript' in boot.settings, false);
 
-      const opened = (await worker.request('colab.settings.openInitScript')) as { ok: boolean; path: string };
-      assert.deepEqual(opened, { ok: true, path: initScriptPath });
-      assert.deepEqual(revealed, [initScriptPath]);
-      const tpl = await fs.readFile(initScriptPath, 'utf8');
-      assert.equal(tpl.includes('# Orca Colab'), true);
-
-      // 2. Comment-only template skips without opening any kernel.
-      const skipEmpty = (await worker.request('colab.runtimes.runStartupScript', { id: 'm-drv-1' })) as { ok: boolean; status: string };
-      assert.deepEqual(skipEmpty, { ok: true, status: 'skipped' });
+      // 2. Neither runtimes.start nor runtimes.openTerminal auto-triggers Drive mount.
+      await worker.request('colab.runtimes.start', { hw: 'NONE', highRam: false });
+      const openRes = (await worker.request('colab.runtimes.openTerminal', { id: 'm-drv-1' })) as { ok: boolean };
+      assert.equal(openRes.ok, true);
+      await new Promise(r => setTimeout(r, 30));
+      assert.equal(propCalls.length, 0);
       assert.equal(executedCodes.length, 0);
 
-      // 3. Write real script (existing file must NOT be overwritten on openInitScript).
-      await fs.writeFile(initScriptPath, '# init\r\nprint("hello-colab")\r\n', 'utf8');
-      await worker.request('colab.settings.openInitScript');
-      assert.equal((await fs.readFile(initScriptPath, 'utf8')).includes('hello-colab'), true);
-
-      // 4. First-time mount returns consentRequired and emits colab.drive.status (consent_required).
-      const consentRes = (await worker.request('colab.runtimes.mountDrive', { id: 'm-drv-1', runStartupScript: true })) as {
+      // 3. First mountDrive runs GET(dryrun=true) + POST(dryrun=true) and returns consentRequired.
+      postMode = 'consent';
+      const consentRes = (await worker.request('colab.runtimes.mountDrive', { id: 'm-drv-1' })) as {
         ok: boolean;
         consentRequired?: boolean;
         redirectUri?: string;
@@ -4622,96 +4574,69 @@ describe('colab worker handlers', () => {
       assert.equal(consentRes.ok, false);
       assert.equal(consentRes.consentRequired, true);
       assert.equal(consentRes.redirectUri, consentUrl);
+      assert.deepEqual(propCalls, [
+        { method: 'GET', dryRun: true },
+        { method: 'POST', dryRun: true },
+      ]);
       assertNoUndefinedValues(consentRes);
 
-      // 5. After consent, unmounted container mounts, answers colab_request, uploads base64 script to /content/colab-drive-init.py, and runs it.
-      dryRunMode = 'ok';
+      // 4. Returning from browser without approving (skipDryRun=true, dryrun=false still returns redirect) returns consent_incomplete error.
+      propCalls.length = 0;
+      const incomplete = (await worker.request('colab.runtimes.mountDrive', { id: 'm-drv-1', skipDryRun: true })) as {
+        ok: boolean;
+        code?: string;
+        consentRequired?: boolean;
+        error?: string;
+      };
+      assert.equal(incomplete.ok, false);
+      assert.equal(incomplete.code, 'consent_incomplete');
+      assert.equal(incomplete.consentRequired, undefined);
+      assert.deepEqual(propCalls, [
+        { method: 'GET', dryRun: true },
+        { method: 'POST', dryRun: false },
+      ]);
+      assertNoUndefinedValues(incomplete);
+
+      // 5. After approving in browser, skipDryRun=true skips dryrun=true POST and mounts via dryrun=false + input_reply.
+      propCalls.length = 0;
+      inputReplies.length = 0;
+      postMode = 'ok';
       remoteAlreadyMounted = false;
-      startupMode = 'ok';
-      const mountOk = (await worker.request('colab.runtimes.mountDrive', { id: 'm-drv-1' })) as {
+      const mountOk = (await worker.request('colab.runtimes.mountDrive', { id: 'm-drv-1', skipDryRun: true })) as {
         ok: boolean;
         mounted?: boolean;
         alreadyMounted?: boolean;
-        startup?: { ok: boolean; status: string };
       };
-      assert.equal(mountOk.ok, true);
-      assert.equal(mountOk.mounted, true);
-      assert.equal(mountOk.alreadyMounted, false);
-      assert.deepEqual(mountOk.startup, { ok: true, status: 'ok' });
+      assert.deepEqual(mountOk, { ok: true, mounted: true, alreadyMounted: false });
       assert.equal(postKernelCount, 1);
-      assert.equal(propCalls.filter(c => c.method === 'POST' && !c.dryRun).length, 1);
+      assert.deepEqual(propCalls, [
+        { method: 'GET', dryRun: true },
+        { method: 'POST', dryRun: false },
+      ]);
       assert.equal(inputReplies.length, 1);
       assert.equal(inputReplies[0].channel, 'stdin');
       assert.deepEqual(inputReplies[0].parent_header, { msg_type: 'colab_request' });
       assert.deepEqual(inputReplies[0].content, { value: { type: 'colab_reply', colab_msg_id: 7 } });
-      assert.equal(executedCodes.length, 2);
-      assert.equal(executedCodes[1].includes('/content/colab-drive-init.py'), true);
-      const expectedB64 = Buffer.from('# init\nprint("hello-colab")\n', 'utf8').toString('base64');
-      assert.equal(executedCodes[1].includes(expectedB64), true);
-      assertNoUndefinedValues(mountOk);
 
-      // 6. If Drive is ALREADY mounted, mountDrive does NOT copy or execute the script (and does not call drive.mount auth).
+      // 6. Already mounted container returns alreadyMounted: true without extra dryrun=false propagation.
+      propCalls.length = 0;
       remoteAlreadyMounted = true;
-      const beforeSkip = executedCodes.length;
-      const mountAlready = (await worker.request('colab.runtimes.mountDrive', { id: 'm-drv-1' })) as {
+      const alreadyRes = (await worker.request('colab.runtimes.mountDrive', { id: 'm-drv-1' })) as {
         ok: boolean;
         mounted?: boolean;
         alreadyMounted?: boolean;
-        startup?: { ok: boolean; status: string };
       };
-      assert.equal(mountAlready.ok, true);
-      assert.equal(mountAlready.alreadyMounted, true);
-      assert.deepEqual(mountAlready.startup, { ok: true, status: 'already_mounted' });
-      assert.equal(executedCodes.length, beforeSkip + 1);
-      assert.equal(inputReplies.length, 1);
+      assert.deepEqual(alreadyRes, { ok: true, mounted: true, alreadyMounted: true });
+      assert.equal(propCalls.filter(c => !c.dryRun).length, 0);
 
-      // Direct runStartupScript also skips when Drive is already mounted.
-      const directSkip = (await worker.request('colab.runtimes.runStartupScript', { id: 'm-drv-1' })) as { ok: boolean; status: string };
-      assert.deepEqual(directSkip, { ok: true, status: 'already_mounted' });
-
-      // 7. Error status when script exits non-zero; tokens are redacted in posted event.
-      remoteAlreadyMounted = false;
-      startupMode = 'error';
-      const errRes = (await worker.request('colab.runtimes.runStartupScript', { id: 'm-drv-1' })) as { ok: boolean; status: string; code?: number };
-      assert.equal(errRes.ok, false);
-      assert.equal(errRes.status, 'error');
-      assert.equal(errRes.code, 2);
-
-      // 8. runtimes.start does NOT trigger Drive mount/init script automatically; opening remote terminal DOES.
-      await worker.request('colab.settings.save', { mountDrive: false, autoRunInitScript: true });
-      const beforeStart = executedCodes.length;
-      startupMode = 'ok';
-      await worker.request('colab.runtimes.start', { hw: 'NONE', highRam: false });
-      await new Promise(r => setTimeout(r, 40));
-      assert.equal(executedCodes.length, beforeStart);
-
-      // Simulate fresh container not yet marked mounted in memory -> openTerminal triggers init script in background.
-      const beforeTerm = executedCodes.length;
-      await worker.request('colab.runtimes.release', { id: 'm-drv-1' });
-      const start2 = await worker.request('colab.runtimes.start', { hw: 'NONE', highRam: false });
-      assert.equal((start2 as { ok: boolean }).ok, true);
-      const openRes = (await worker.request('colab.runtimes.openTerminal', { id: 'm-drv-1' })) as { ok: boolean };
-      assert.equal(openRes.ok, true);
-      for (let i = 0; i < 30 && executedCodes.length < beforeTerm + 1; i += 1) {
-        await new Promise(r => setTimeout(r, 10));
-      }
-      assert.equal(executedCodes.length, beforeTerm + 1);
-      assert.equal(executedCodes[executedCodes.length - 1].includes('/content/colab-drive-init.py'), true);
-
-      const drivePosts = worker.posts.filter(p => p.event === 'colab.drive.status');
-      const statuses = drivePosts.map(p => (p.payload as { status: string }).status);
-      assert.ok(statuses.includes('consent_required'));
-      assert.ok(statuses.includes('mounted'));
-      assert.ok(statuses.includes('startup_ok'));
-      assert.ok(statuses.includes('startup_error'));
-      for (const p of drivePosts) {
+      for (const p of worker.posts.filter(x => x.event === 'colab.drive.status')) {
         assertNoUndefinedValues(p.payload);
-        assert.equal(JSON.stringify(p.payload).includes('secret-proxy-drv-1'), false);
-        assert.equal(JSON.stringify(p.payload).includes('ya29.secret-access-token'), false);
+        const s = JSON.stringify(p.payload);
+        assert.equal(s.includes('secret-proxy-drv-1'), false);
+        assert.equal(s.includes('ya29.secret-access-token'), false);
       }
     } finally {
       await worker.deactivate();
-      await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
     }
   });
 });

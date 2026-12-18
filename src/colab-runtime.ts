@@ -1251,13 +1251,19 @@ export async function propagateColabCredentials(params: {
   const fetchFn = params.fetchFn ?? fetch;
   const timeoutMs = params.timeoutMs ?? 15_000;
   const authType = params.authType === 'auth_user_ephemeral' ? 'auth_user_ephemeral' : 'dfs_ephemeral';
-  const url = new URL(`${COLAB_CREDENTIAL_PROPAGATION_BASE_URL}/${encodeURIComponent(params.endpoint)}`);
-  url.searchParams.set('authuser', '0');
-  url.searchParams.set('authtype', authType);
-  url.searchParams.set('version', '2');
-  url.searchParams.set('dryrun', params.dryRun ? 'true' : 'false');
-  url.searchParams.set('propagate', 'true');
-  url.searchParams.set('record', 'false');
+  const buildUrl = (dryRun: boolean) => {
+    const url = new URL(`${COLAB_CREDENTIAL_PROPAGATION_BASE_URL}/${encodeURIComponent(params.endpoint)}`);
+    url.searchParams.set('authuser', '0');
+    url.searchParams.set('authtype', authType);
+    url.searchParams.set('version', '2');
+    url.searchParams.set('dryrun', dryRun ? 'true' : 'false');
+    url.searchParams.set('propagate', 'true');
+    url.searchParams.set('record', 'false');
+    return url.toString();
+  };
+  // Matches google-colab-cli: XSRF preflight GET always uses dryrun=true; POST uses actual dryRun.
+  const getUrl = buildUrl(true);
+  const postUrl = buildUrl(params.dryRun);
 
   const baseHeaders = {
     Authorization: `Bearer ${accessToken}`,
@@ -1266,7 +1272,7 @@ export async function propagateColabCredentials(params: {
   };
 
   try {
-    const getRes = await fetchFn(url.toString(), {
+    const getRes = await fetchFn(getUrl, {
       method: 'GET',
       headers: baseHeaders,
       signal: AbortSignal.timeout(timeoutMs),
@@ -1283,7 +1289,7 @@ export async function propagateColabCredentials(params: {
 
     const form = new FormData();
     form.append('file_id', 'empty.ipynb');
-    const postRes = await fetchFn(url.toString(), {
+    const postRes = await fetchFn(postUrl, {
       method: 'POST',
       headers: {
         ...baseHeaders,

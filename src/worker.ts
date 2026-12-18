@@ -1,9 +1,5 @@
-import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
-import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { JsonValue, OrcaWorkerApi } from 'orca/worker';
 import {
@@ -83,17 +79,6 @@ const TERMINAL_TICKET_TTL_MS = 30_000;
 const TERMINAL_BODY_MAX_BYTES = 4096;
 const PROXY_REFRESH_RETRY_MS = 30_000;
 const STATUS_BAR_ITEM_ID = 'colab-status';
-const INIT_SCRIPT_DIR_NAME = 'orca-colab-plugin';
-const INIT_SCRIPT_FILE_NAME = 'colab-drive-init.py';
-const INIT_SCRIPT_REMOTE_PATH = '/content/colab-drive-init.py';
-const INIT_SCRIPT_MAX_BYTES = 256 * 1024;
-const INIT_SCRIPT_TEMPLATE = [
-  '# Orca Colab 容器初始化脚本',
-  '# 容器启动且 Google Drive 原本未挂载时，插件会自动把本文件复制到',
-  '# /content/colab-drive-init.py 并运行（空文件或纯注释会自动跳过）。',
-  '# 如果容器里原本已经挂载了 Google Drive，则不会复制也不会运行。',
-  '',
-].join('\n');
 
 export type StoredSettings = {
   authMode: AuthMode;
@@ -103,7 +88,6 @@ export type StoredSettings = {
   allowSpecMismatch: boolean;
   hw: string;
   lang: 'zh' | 'en' | null;
-  autoRunInitScript: boolean;
 };
 
 export type LearnedHardwareProfile = {
@@ -170,7 +154,6 @@ const DEFAULT_SETTINGS: StoredSettings = {
   allowSpecMismatch: false,
   hw: 'T4',
   lang: null,
-  autoRunInitScript: true,
 };
 
 let activeAuthCleanup: (() => Promise<void>) | null = null;
@@ -185,8 +168,6 @@ export type WorkerDeps = {
   clearTimeoutFn?: (handle: TimerHandle) => void;
   terminalClientPath?: string;
   WebSocketImpl?: KernelWebSocketCtor;
-  initScriptPath?: string;
-  revealFileFn?: (filePath: string) => void;
 };
 
 function roundRateHourly(value: number): number {
@@ -395,24 +376,6 @@ function sanitizeStoredAutoApply(raw: unknown): AutoApplyState {
   return createIdleAutoApply();
 }
 
-function hasExecutablePythonContent(raw: string): boolean {
-  const clean = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
-  return clean.split(/\r?\n/).some(line => {
-    const trimmed = line.trim();
-    return Boolean(trimmed && !trimmed.startsWith('#'));
-  });
-}
-
-function defaultRevealFile(filePath: string): void {
-  const child = process.platform === 'win32'
-    ? spawn('explorer.exe', [`/select,${filePath}`], { detached: true, stdio: 'ignore' })
-    : process.platform === 'darwin'
-      ? spawn('open', ['-R', filePath], { detached: true, stdio: 'ignore' })
-      : spawn('xdg-open', [dirname(filePath)], { detached: true, stdio: 'ignore' });
-  child.on('error', () => {});
-  child.unref();
-}
-
 function buildTerminalWsUrl(proxyUrl: string): string | null {
   if (!isTrustedProxyUrl(proxyUrl)) return null;
   try {
@@ -589,10 +552,9 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   const terminalTickets = new Map<string, TerminalTicket>();
   const terminalSessions = new Map<string, TerminalSession>();
   const runtimeTerminalMap = new Map<string, { workspaceId: string; terminalId: string }>();
-  const autoInitDoneIds = new Set<string>();
   const mountedDriveIds = new Set<string>();
   const mountingDriveIds = new Set<string>();
-  const pendingDriveConsent = new Map<string, { runtimeId: string; redirectUri: string; runStartupScript: boolean }>();
+  const pendingDriveConsent = new Map<string, { runtimeId: string; redirectUri: string }>();
 
   function emitLog(
     _orca: OrcaWorkerApi | null | undefined,
@@ -871,7 +833,6 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   function revokeTerminalSessionsForRuntime(id: string): void {
     proxyRefreshRetryAt.delete(id);
     runtimeTerminalMap.delete(id);
-    autoInitDoneIds.delete(id);
     mountedDriveIds.delete(id);
     mountingDriveIds.delete(id);
     pendingDriveConsent.delete(id);
@@ -887,7 +848,6 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     terminalTickets.clear();
     terminalSessions.clear();
     runtimeTerminalMap.clear();
-    autoInitDoneIds.clear();
     mountedDriveIds.clear();
     mountingDriveIds.clear();
     pendingDriveConsent.clear();
@@ -1666,9 +1626,6 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         : DEFAULT_SETTINGS.allowSpecMismatch,
       hw: typeof obj.hw === 'string' ? obj.hw : DEFAULT_SETTINGS.hw,
       lang: obj.lang === 'zh' || obj.lang === 'en' ? obj.lang : null,
-      autoRunInitScript: typeof obj.autoRunInitScript === 'boolean'
-        ? obj.autoRunInitScript
-        : DEFAULT_SETTINGS.autoRunInitScript,
     };
   }
 
@@ -2234,40 +2191,6 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     };
   }
 
-  const initScriptPath = deps.initScriptPath ?? join(homedir(), '.orca', INIT_SCRIPT_DIR_NAME, INIT_SCRIPT_FILE_NAME);
-  const revealFileFn = deps.revealFileFn ?? defaultRevealFile;
-
-  async function ensureLocalInitScript(): Promise<void> {
-    await mkdir(dirname(initScriptPath), { recursive: true });
-    try {
-      await writeFile(initScriptPath, INIT_SCRIPT_TEMPLATE, { encoding: 'utf8', flag: 'wx' });
-    } catch (err) {
-      if ((err as { code?: string })?.code !== 'EEXIST') throw err;
-    }
-  }
-
-  async function readLocalInitScript(): Promise<
-    | { status: 'ready'; content: string }
-    | { status: 'empty' }
-    | { status: 'error'; error: string }
-  > {
-    try {
-      await ensureLocalInitScript();
-      const info = await stat(initScriptPath);
-      if (info.size > INIT_SCRIPT_MAX_BYTES) {
-        return { status: 'error', error: `Init script exceeds ${Math.round(INIT_SCRIPT_MAX_BYTES / 1024)}KB limit` };
-      }
-      const raw = await readFile(initScriptPath, 'utf8');
-      if (!hasExecutablePythonContent(raw)) {
-        return { status: 'empty' };
-      }
-      const normalized = (raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw).replace(/\r\n/g, '\n');
-      return { status: 'ready', content: normalized };
-    } catch (err) {
-      return { status: 'error', error: err instanceof Error ? err.message : String(err) };
-    }
-  }
-
   function postDriveStatus(orca: OrcaWorkerApi, payload: Record<string, unknown>): void {
     if (disposed) return;
     try {
@@ -2277,118 +2200,14 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     }
   }
 
-  async function runStartupScriptForRuntime(
-    orca: OrcaWorkerApi,
-    id: string,
-    opts?: { kernelId?: string; skipMountCheck?: boolean; force?: boolean }
-  ): Promise<{ ok: boolean; status: 'skipped' | 'already_mounted' | 'ok' | 'error'; code?: number; output?: string; error?: string }> {
-    const settings = await loadSettings(orca);
-    if (!opts?.force && !settings.autoRunInitScript) {
-      return { ok: true, status: 'skipped' };
-    }
-    const aliases = await loadRuntimeAliases(orca);
-    const runtimeName = aliases[id] || id;
-    const localScript = await readLocalInitScript();
-    if (localScript.status === 'empty') {
-      return { ok: true, status: 'skipped' };
-    }
-    if (localScript.status === 'error') {
-      emitLog(orca, 'warn', 'runtimes.startup.failed', { id, error: localScript.error });
-      postDriveStatus(orca, { runtimeId: id, runtimeName, status: 'startup_error', message: sanitizeLogMessage(localScript.error) });
-      return { ok: false, status: 'error', error: localScript.error };
-    }
-    const auth = await ensureValidTokens(orca, settings);
-    if (!auth.tokens) {
-      return { ok: false, status: 'error', error: auth.error ?? 'Not signed in' };
-    }
-    const proxyRes = await ensureProxyCredentials(id, auth.tokens.accessToken);
-    if ('error' in proxyRes) {
-      return { ok: false, status: 'error', error: proxyRes.error };
-    }
-    let kernelId = opts?.kernelId ?? '';
-    if (!kernelId) {
-      const k = await ensureKernel({ fetchFn, proxyUrl: proxyRes.proxy.url, proxyToken: proxyRes.proxy.token });
-      if (!k.ok) {
-        postDriveStatus(orca, { runtimeId: id, runtimeName, status: 'startup_error', message: k.error });
-        return { ok: false, status: 'error', error: k.error };
-      }
-      kernelId = k.kernelId;
-    }
-    const encoded = Buffer.from(localScript.content, 'utf8').toString('base64');
-    const codeLines = ['import base64, json, os, subprocess, sys'];
-    if (!opts?.skipMountCheck) {
-      codeLines.push(
-        "if os.path.ismount('/content/drive') or os.path.isdir('/content/drive/MyDrive'):",
-        '    print("__ORCA_STARTUP__:" + json.dumps({"status": "already_mounted"}))',
-        'else:',
-        `    _p = ${JSON.stringify(INIT_SCRIPT_REMOTE_PATH)}`,
-        '    with open(_p, "wb") as _f:',
-        `        _f.write(base64.b64decode(${JSON.stringify(encoded)}))`,
-        '    _r = subprocess.run([sys.executable, _p], capture_output=True, text=True)',
-        '    _tail = ((_r.stdout or "") + "\\n" + (_r.stderr or "")).strip()[-1000:]',
-        '    print("__ORCA_STARTUP__:" + json.dumps({"status": "ok" if _r.returncode == 0 else "error", "code": _r.returncode, "output": _tail}))'
-      );
-    } else {
-      codeLines.push(
-        `_p = ${JSON.stringify(INIT_SCRIPT_REMOTE_PATH)}`,
-        'with open(_p, "wb") as _f:',
-        `    _f.write(base64.b64decode(${JSON.stringify(encoded)}))`,
-        '_r = subprocess.run([sys.executable, _p], capture_output=True, text=True)',
-        '_tail = ((_r.stdout or "") + "\\n" + (_r.stderr or "")).strip()[-1000:]',
-        'print("__ORCA_STARTUP__:" + json.dumps({"status": "ok" if _r.returncode == 0 else "error", "code": _r.returncode, "output": _tail}))'
-      );
-    }
-    const exec = await executeKernelCode({
-      WebSocketImpl: deps.WebSocketImpl,
-      proxyUrl: proxyRes.proxy.url,
-      proxyToken: proxyRes.proxy.token,
-      kernelId,
-      code: codeLines.join('\n'),
-      timeoutMs: 120_000,
-    });
-    if (!exec.ok) {
-      const msg = exec.error ?? 'Startup script execution failed';
-      emitLog(orca, 'warn', 'runtimes.startup.failed', { id, error: msg });
-      postDriveStatus(orca, { runtimeId: id, runtimeName, status: 'startup_error', message: msg });
-      return { ok: false, status: 'error', error: msg };
-    }
-    const lines = exec.stdout.split(/\r?\n/);
-    const markerLine = [...lines].reverse().find(l => l.startsWith('__ORCA_STARTUP__:'));
-    if (!markerLine) {
-      emitLog(orca, 'info', 'runtimes.startup.ok', { id });
-      postDriveStatus(orca, { runtimeId: id, runtimeName, status: 'startup_ok', message: null });
-      return { ok: true, status: 'ok', code: 0 };
-    }
-    try {
-      const parsed = JSON.parse(markerLine.slice('__ORCA_STARTUP__:'.length)) as { status?: string; code?: number; output?: string };
-      if (parsed.status === 'already_mounted') {
-        mountedDriveIds.add(id);
-        emitLog(orca, 'info', 'runtimes.startup.skipped_mounted', { id });
-        return { ok: true, status: 'already_mounted' };
-      }
-      if (parsed.status === 'ok') {
-        emitLog(orca, 'info', 'runtimes.startup.ok', { id, code: 0 });
-        postDriveStatus(orca, { runtimeId: id, runtimeName, status: 'startup_ok', message: null });
-        return { ok: true, status: 'ok', code: 0, ...(parsed.output ? { output: parsed.output } : {}) };
-      }
-      const exitCode = typeof parsed.code === 'number' ? parsed.code : 1;
-      const tail = typeof parsed.output === 'string' && parsed.output ? parsed.output : `Exit code ${exitCode}`;
-      emitLog(orca, 'warn', 'runtimes.startup.failed', { id, code: exitCode, error: tail });
-      postDriveStatus(orca, { runtimeId: id, runtimeName, status: 'startup_error', message: sanitizeLogMessage(tail) });
-      return { ok: false, status: 'error', code: exitCode, output: tail, error: tail };
-    } catch {
-      return { ok: true, status: 'ok', code: 0 };
-    }
-  }
-
   async function mountDriveForRuntime(
     orca: OrcaWorkerApi,
     id: string,
-    opts?: { runStartupScript?: boolean }
+    opts?: { skipDryRun?: boolean }
   ): Promise<
-    | { ok: true; mounted: true; alreadyMounted?: boolean; startup?: { ok: boolean; status: string; error?: string } }
+    | { ok: true; mounted: true; alreadyMounted: boolean }
     | { ok: false; consentRequired: true; redirectUri: string }
-    | { ok: false; error: string }
+    | { ok: false; code?: string; error: string }
   > {
     if (!id || !isValidEndpoint(id)) {
       return { ok: false, error: 'Invalid runtime ID' };
@@ -2396,6 +2215,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     if (mountingDriveIds.has(id)) {
       return { ok: false, error: 'Drive mount already in progress' };
     }
+    const skipDryRun = Boolean(opts?.skipDryRun);
     const settings = await loadSettings(orca);
     const aliases = await loadRuntimeAliases(orca);
     const runtimeName = aliases[id] || id;
@@ -2411,30 +2231,32 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
 
     mountingDriveIds.add(id);
     try {
-      const dry = await propagateColabCredentials({
-        fetchFn,
-        accessToken,
-        endpoint: id,
-        authType: 'dfs_ephemeral',
-        dryRun: true,
-      });
-      if (!dry.ok) {
-        if (dry.consentRequired) {
-          const runStartupScript = Boolean(opts?.runStartupScript);
-          pendingDriveConsent.set(id, { runtimeId: id, redirectUri: dry.redirectUri, runStartupScript });
-          emitLog(orca, 'info', 'runtimes.drive.consent_required', { id });
-          postDriveStatus(orca, {
-            runtimeId: id,
-            runtimeName,
-            status: 'consent_required',
-            redirectUri: dry.redirectUri,
-            runStartupScript,
-          });
-          return { ok: false, consentRequired: true, redirectUri: dry.redirectUri };
+      if (skipDryRun) {
+        pendingDriveConsent.delete(id);
+      } else {
+        const dry = await propagateColabCredentials({
+          fetchFn,
+          accessToken,
+          endpoint: id,
+          authType: 'dfs_ephemeral',
+          dryRun: true,
+        });
+        if (!dry.ok) {
+          if (dry.consentRequired) {
+            pendingDriveConsent.set(id, { runtimeId: id, redirectUri: dry.redirectUri });
+            emitLog(orca, 'info', 'runtimes.drive.consent_required', { id });
+            postDriveStatus(orca, {
+              runtimeId: id,
+              runtimeName,
+              status: 'consent_required',
+              redirectUri: dry.redirectUri,
+            });
+            return { ok: false, consentRequired: true, redirectUri: dry.redirectUri };
+          }
+          emitLog(orca, 'warn', 'runtimes.drive.failed', { id, step: 'dryRun', error: dry.error });
+          postDriveStatus(orca, { runtimeId: id, runtimeName, status: 'error', message: dry.error });
+          return { ok: false, error: dry.error };
         }
-        emitLog(orca, 'warn', 'runtimes.drive.failed', { id, step: 'dryRun', error: dry.error });
-        postDriveStatus(orca, { runtimeId: id, runtimeName, status: 'error', message: dry.error });
-        return { ok: false, error: dry.error };
       }
 
       const kernel = await ensureKernel({ fetchFn, proxyUrl: proxyRes.proxy.url, proxyToken: proxyRes.proxy.token });
@@ -2480,14 +2302,20 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       });
 
       if (consentUriDuringExec) {
-        const runStartupScript = Boolean(opts?.runStartupScript);
-        pendingDriveConsent.set(id, { runtimeId: id, redirectUri: consentUriDuringExec, runStartupScript });
+        if (skipDryRun) {
+          const msg = settings.lang === 'en'
+            ? 'Drive authorization not completed. Make sure you allowed it with the same Google account.'
+            : '授权未生效，请确认浏览器里选的是与插件登录相同的 Google 账号。';
+          emitLog(orca, 'warn', 'runtimes.drive.consent_incomplete', { id });
+          postDriveStatus(orca, { runtimeId: id, runtimeName, status: 'error', code: 'consent_incomplete', message: msg });
+          return { ok: false, code: 'consent_incomplete', error: msg };
+        }
+        pendingDriveConsent.set(id, { runtimeId: id, redirectUri: consentUriDuringExec });
         postDriveStatus(orca, {
           runtimeId: id,
           runtimeName,
           status: 'consent_required',
           redirectUri: consentUriDuringExec,
-          runStartupScript,
         });
         return { ok: false, consentRequired: true, redirectUri: consentUriDuringExec };
       }
@@ -2503,48 +2331,9 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       mountedDriveIds.add(id);
       emitLog(orca, 'info', 'runtimes.drive.mounted', { id, alreadyMounted });
       postDriveStatus(orca, { runtimeId: id, runtimeName, status: 'mounted', alreadyMounted, message: null });
-
-      if (opts?.runStartupScript && !alreadyMounted) {
-        const startup = await runStartupScriptForRuntime(orca, id, { kernelId: kernel.kernelId, skipMountCheck: true });
-        return {
-          ok: true,
-          mounted: true,
-          alreadyMounted: false,
-          startup: { ok: startup.ok, status: startup.status, ...(startup.error ? { error: startup.error } : {}) },
-        };
-      }
-      if (opts?.runStartupScript && alreadyMounted) {
-        return { ok: true, mounted: true, alreadyMounted: true, startup: { ok: true, status: 'already_mounted' } };
-      }
       return { ok: true, mounted: true, alreadyMounted };
     } finally {
       mountingDriveIds.delete(id);
-    }
-  }
-
-  async function triggerPostProvisionHooks(orca: OrcaWorkerApi, id: string, gen: number): Promise<void> {
-    if (autoInitDoneIds.has(id)) return;
-    autoInitDoneIds.add(id);
-    try {
-      const settings = await loadSettings(orca);
-      if (disposed || gen !== authGeneration) return;
-      if (!settings.mountDrive && !settings.autoRunInitScript) return;
-      if (settings.mountDrive) {
-        const res = await mountDriveForRuntime(orca, id, { runStartupScript: settings.autoRunInitScript });
-        if (!res.ok && !('consentRequired' in res && res.consentRequired)) {
-          autoInitDoneIds.delete(id);
-        }
-      } else if (settings.autoRunInitScript) {
-        const res = await runStartupScriptForRuntime(orca, id);
-        if (!res.ok) {
-          autoInitDoneIds.delete(id);
-        }
-      }
-    } catch (err) {
-      emitLog(orca, 'warn', 'runtimes.postProvision.error', {
-        id,
-        error: err instanceof Error ? err.message : String(err),
-      });
     }
   }
 
@@ -2561,9 +2350,6 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     };
     activeScheduleCleanups.add(cleanup);
     updateStatusBar(orca, 0);
-    void ensureLocalInitScript().catch(err => {
-      emitLog(orca, 'warn', 'initScript.ensure.failed', { error: err instanceof Error ? err.message : String(err) });
-    });
     void restoreSchedulesIfSignedIn(orca);
 
     orca.panels.handle('colab.bootstrap', async input => {
@@ -2601,7 +2387,6 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
           settings: {
             ...settings,
             hasCustomSecret,
-            initScriptPath,
           },
           lastConnectivity,
           stale: hasToken,
@@ -2654,7 +2439,6 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         settings: {
           ...settings,
           hasCustomSecret,
-          initScriptPath,
         },
         lastConnectivity,
         stale: false,
@@ -3203,9 +2987,6 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         const listed = await orca.host.call('terminal.list', { workspaceId: existing.workspaceId }).catch(() => null);
         if (listed && listed.terminals.some(t => t.id === existing.terminalId)) {
           await orca.host.call('terminal.focus', { terminalId: existing.terminalId }).catch(() => {});
-          if (!disposed && !mountedDriveIds.has(id) && !mountingDriveIds.has(id) && !pendingDriveConsent.has(id)) {
-            void triggerPostProvisionHooks(orca, id, authGeneration);
-          }
           return { ok: true, reused: true, terminalId: existing.terminalId, workspaceId: existing.workspaceId };
         }
         runtimeTerminalMap.delete(id);
@@ -3260,9 +3041,6 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         }
         armScheduleTimer(orca);
         emitLog(orca, 'info', 'runtimes.terminal.open', { id, workspaceId: targetWorkspaceId, terminalId: created.terminalId });
-        if (!disposed && !mountedDriveIds.has(id) && !mountingDriveIds.has(id) && !pendingDriveConsent.has(id)) {
-          void triggerPostProvisionHooks(orca, id, authGeneration);
-        }
         return { ok: true, reused: false, terminalId: created.terminalId, workspaceId: targetWorkspaceId };
       } catch (err) {
         terminalTickets.delete(ticket);
@@ -3452,31 +3230,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     orca.panels.handle('colab.runtimes.mountDrive', async input => {
       const obj = asRecord(input);
       const id = typeof obj.id === 'string' ? obj.id.trim() : '';
-      const pending = pendingDriveConsent.get(id);
-      const settings = await loadSettings(orca);
-      const runStartupScript = typeof obj.runStartupScript === 'boolean'
-        ? obj.runStartupScript
-        : (pending ? Boolean(pending.runStartupScript) : settings.autoRunInitScript);
-      return await mountDriveForRuntime(orca, id, { runStartupScript });
-    });
-
-    orca.panels.handle('colab.runtimes.runStartupScript', async input => {
-      const obj = asRecord(input);
-      const id = typeof obj.id === 'string' ? obj.id.trim() : '';
-      if (!id || !isValidEndpoint(id)) {
-        return { ok: false, status: 'error', error: 'Invalid runtime ID' };
-      }
-      return await runStartupScriptForRuntime(orca, id, { force: true });
-    });
-
-    orca.panels.handle('colab.settings.openInitScript', async () => {
-      try {
-        await ensureLocalInitScript();
-        revealFileFn(initScriptPath);
-        return { ok: true, path: initScriptPath };
-      } catch (err) {
-        return { ok: false, error: err instanceof Error ? err.message : String(err) };
-      }
+      return await mountDriveForRuntime(orca, id, { skipDryRun: Boolean(obj.skipDryRun) });
     });
 
     orca.panels.handle('colab.connectivity.check', async () => {
@@ -3497,9 +3251,6 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
           : prev.allowSpecMismatch,
         hw: typeof obj.hw === 'string' ? obj.hw : prev.hw,
         lang: obj.lang === 'zh' || obj.lang === 'en' ? obj.lang : prev.lang,
-        autoRunInitScript: typeof obj.autoRunInitScript === 'boolean'
-          ? obj.autoRunInitScript
-          : prev.autoRunInitScript,
       };
       await saveSettings(orca, next);
 
@@ -3511,7 +3262,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       }
 
       const hasCustomSecret = Boolean((await readSecret(orca, SECRET_CUSTOM_SECRET_KEY)) || memoryCustomSecret);
-      return { ok: true, settings: { ...next, hasCustomSecret, initScriptPath }, secretSaved };
+      return { ok: true, settings: { ...next, hasCustomSecret }, secretSaved };
     });
 
     orca.panels.handle('colab.auth.start', async input => {
