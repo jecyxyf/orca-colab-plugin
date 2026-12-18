@@ -3277,4 +3277,293 @@ describe('colab worker handlers', () => {
       await worker.deactivate();
     }
   });
+
+  test('hardwareProfiles auto-calibrates burn rates (single, +1/-1 delta, identical group) and skips lagging counts or 0-CU rates', async () => {
+    let now = 1_700_000_000_000;
+    let active: Array<{
+      endpoint: string;
+      accelerator: string;
+      variant: number;
+      machineShape: number;
+      runtimeProxyInfo: { url: string; token: string; tokenExpiresInSeconds: number };
+    }> = [];
+    let burnRate = 0;
+    let reportedCount: number | null = null;
+
+    const mk = (id: string, accelerator: string, variant: number, machineShape = 0) => ({
+      endpoint: id,
+      accelerator,
+      variant,
+      machineShape,
+      runtimeProxyInfo: {
+        url: `https://8080-${id}.prod.colab.dev`,
+        token: `secret-${id}`,
+        tokenExpiresInSeconds: 3600,
+      },
+    });
+
+    const host = makeSignedInHost({ expiresAt: now + 86_400_000 });
+    const worker = await mountWorker(
+      {
+        default: createWorkerRuntime({
+          nowFn: () => now,
+          fetchFn: async input => {
+            const url = String(input);
+            if (url.includes('/tun/m/ccu-info')) {
+              return xssiJson({
+                currentBalance: 500,
+                eligibleGpus: ['T4', 'L4', 'H100', 'B200'],
+                consumptionRateHourly: burnRate,
+                assignmentsCount: reportedCount ?? active.length,
+              });
+            }
+            if (url.includes('/tun/m/assignments')) {
+              return xssiJson({ assignments: active });
+            }
+            return new Response('not found', { status: 404 });
+          },
+        }),
+      },
+      { host }
+    );
+
+    try {
+      // 1. Free 0-CU single container must NOT write rateHourly: 0.
+      active = [mk('m-cpu-free', 'NONE', 0, 0)];
+      burnRate = 0;
+      const rFree = (await worker.request('colab.runtimes.list')) as { hardwareProfiles: Record<string, Record<string, unknown>> };
+      assert.equal(rFree.hardwareProfiles['NONE:std'], undefined);
+      assertNoUndefinedValues(rFree);
+
+      // 2. Single paid CPU container -> records exact 0.08.
+      now += 1000;
+      active = [mk('m-cpu-1', 'NONE', 0, 0)];
+      burnRate = 0.08;
+      const rCpu = (await worker.request('colab.runtimes.list')) as { hardwareProfiles: Record<string, Record<string, unknown>> };
+      assert.equal(rCpu.hardwareProfiles['NONE:std']?.rateHourly, 0.08);
+      assert.equal(rCpu.hardwareProfiles['NONE:std']?.rateUpdatedAt, now);
+
+      // 3. Lagging assignmentsCount !== runtimes.length -> must skip (no false learning).
+      now += 1000;
+      active = [mk('m-cpu-1', 'NONE', 0, 0), mk('m-t4-1', 'T4', 1, 0)];
+      reportedCount = 1;
+      burnRate = 9.99;
+      const rLag = (await worker.request('colab.runtimes.list')) as { hardwareProfiles: Record<string, Record<string, unknown>> };
+      assert.equal(rLag.hardwareProfiles['T4:std'], undefined);
+      assert.equal(rLag.hardwareProfiles['NONE:std']?.rateHourly, 0.08);
+
+      // 4. Added +1 container (CPU + T4) with matching count -> delta = 1.62 - 0.08 = 1.54.
+      now += 1000;
+      reportedCount = null;
+      burnRate = 1.62;
+      const rAdd = (await worker.request('colab.runtimes.list')) as { hardwareProfiles: Record<string, Record<string, unknown>> };
+      assert.equal(rAdd.hardwareProfiles['T4:std']?.rateHourly, 1.54);
+
+      // 5. Two identical L4 containers -> split evenly 3.08 / 2 = 1.54.
+      now += 1000;
+      active = [mk('m-l4-1', 'L4', 1, 0), mk('m-l4-2', 'L4', 1, 0)];
+      burnRate = 3.08;
+      const rPair = (await worker.request('colab.runtimes.list')) as { hardwareProfiles: Record<string, Record<string, unknown>> };
+      assert.equal(rPair.hardwareProfiles['L4:std']?.rateHourly, 1.54);
+
+      // 6. Add H100 then remove H100 (-1 delta): 21.13 - 3.08 = 18.05.
+      now += 1000;
+      active = [mk('m-l4-1', 'L4', 1, 0), mk('m-h100-1', 'H100', 1, 0)];
+      burnRate = 19.59;
+      await worker.request('colab.runtimes.list'); // mixed swap, updates baseline
+      now += 1000;
+      active = [mk('m-l4-1', 'L4', 1, 0)];
+      burnRate = 1.54;
+      const rRem = (await worker.request('colab.runtimes.list')) as { hardwareProfiles: Record<string, Record<string, unknown>> };
+      assert.equal(rRem.hardwareProfiles['H100:std']?.rateHourly, 18.05);
+
+      const serialized = JSON.stringify(rRem.hardwareProfiles);
+      assert.equal(serialized.includes('secret-'), false);
+      assert.equal(serialized.includes('prod.colab.dev'), false);
+      assertNoUndefinedValues(rRem);
+    } finally {
+      await worker.deactivate();
+    }
+  });
+
+  test('hardwareProfiles learns real resource specs and persists across worker reload', async () => {
+    const now = 1_700_000_100_000;
+    const active = [
+      {
+        endpoint: 'm-t4-hm',
+        accelerator: 'T4',
+        variant: 1,
+        machineShape: 1,
+        runtimeProxyInfo: {
+          url: 'https://8080-m-t4-hm.prod.colab.dev',
+          token: 'secret-proxy-t4-hm',
+          tokenExpiresInSeconds: 3600,
+        },
+      },
+    ];
+    const fetchFn: typeof fetch = async input => {
+      const url = String(input);
+      if (url.includes('/tun/m/ccu-info')) {
+        return xssiJson({ currentBalance: 200, eligibleGpus: ['T4'], consumptionRateHourly: 1.96, assignmentsCount: 1 });
+      }
+      if (url.includes('/tun/m/assignments')) {
+        return xssiJson({ assignments: active });
+      }
+      if (url.includes('/api/colab/resources')) {
+        return xssiJson({
+          memory: { totalBytes: 54_760_833_024, freeBytes: 40_000_000_000 },
+          disks: [{ filesystem: { label: 'kernel', totalBytes: 253_403_070_464, usedBytes: 1_000_000_000 } }],
+          gpus: [{ name: 'Tesla T4', memoryTotalBytes: 16_106_127_360, memoryUsedBytes: 500_000_000, gpuUtilization: 0.1 }],
+        });
+      }
+      if (url.includes('/api/kernels')) {
+        return new Response(JSON.stringify([]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response('not found', { status: 404 });
+    };
+
+    const host = makeSignedInHost({ expiresAt: now + 86_400_000 });
+    const w1 = await mountWorker({ default: createWorkerRuntime({ nowFn: () => now, fetchFn }) }, { host });
+    try {
+      await w1.request('colab.runtimes.list');
+      const res = (await w1.request('colab.runtimes.resources', { ids: ['m-t4-hm'] })) as {
+        hardwareProfiles: Record<string, Record<string, unknown>>;
+      };
+      const t4hm = res.hardwareProfiles['T4:hm'];
+      assert.ok(t4hm, 'Expected T4:hm profile');
+      assert.equal(t4hm.rateHourly, 1.96);
+      assert.equal(t4hm.memoryTotalBytes, 54_760_833_024);
+      assert.equal(t4hm.diskTotalBytes, 253_403_070_464);
+      assert.equal(t4hm.gpuName, 'Tesla T4');
+      assert.equal(t4hm.gpuMemoryTotalBytes, 16_106_127_360);
+      assert.equal(t4hm.gpuCount, 1);
+      assert.equal(JSON.stringify(res.hardwareProfiles).includes('secret-proxy-t4-hm'), false);
+      assertNoUndefinedValues(res);
+    } finally {
+      await w1.deactivate();
+    }
+
+    // Re-mount fresh worker sharing the same host storage -> profile restored on bootstrap.
+    const w2 = await mountWorker({ default: createWorkerRuntime({ nowFn: () => now + 5000, fetchFn }) }, { host });
+    try {
+      const boot = (await w2.request('colab.bootstrap')) as {
+        hardwareProfiles: Record<string, Record<string, unknown>>;
+      };
+      assert.equal(boot.hardwareProfiles['T4:hm']?.rateHourly, 1.96);
+      assert.equal(boot.hardwareProfiles['T4:hm']?.memoryTotalBytes, 54_760_833_024);
+      assert.equal(boot.hardwareProfiles['T4:hm']?.gpuName, 'Tesla T4');
+      assertNoUndefinedValues(boot);
+    } finally {
+      await w2.deactivate();
+    }
+  });
+
+  test('runtimes.rename persists custom aliases, inherits across restartContainer, prunes on disappear, and persists firstSeenAt', async () => {
+    let now = 1_700_000_200_000;
+    let active = [
+      {
+        endpoint: 'm-old-1',
+        accelerator: 'NONE',
+        variant: 0,
+        machineShape: 0,
+        runtimeProxyInfo: {
+          url: 'https://8080-m-old-1.prod.colab.dev',
+          token: 'secret-old-1',
+          tokenExpiresInSeconds: 3600,
+        },
+      },
+    ];
+    let nextAssigned = 'm-new-2';
+
+    const fetchFn: typeof fetch = async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (url.includes('/tun/m/ccu-info')) {
+        return xssiJson({ currentBalance: 200, eligibleGpus: ['T4'], consumptionRateHourly: active.length * 0.08, assignmentsCount: active.length });
+      }
+      if (url.includes('/tun/m/assignments')) {
+        return xssiJson({ assignments: active });
+      }
+      if (url.includes('/tun/m/unassign/')) {
+        if (method === 'GET') return xssiJson({ token: 'xsrf-un' });
+        const id = url.split('/tun/m/unassign/')[1]?.split('?')[0];
+        active = active.filter(a => a.endpoint !== id);
+        return new Response(null, { status: 204 });
+      }
+      if (url.includes('/tun/m/assign')) {
+        if (method === 'GET') return xssiJson({ token: 'xsrf-as' });
+        const created = {
+          endpoint: nextAssigned,
+          accelerator: 'NONE',
+          variant: 0,
+          machineShape: 0,
+          runtimeProxyInfo: {
+            url: `https://8080-${nextAssigned}.prod.colab.dev`,
+            token: `secret-${nextAssigned}`,
+            tokenExpiresInSeconds: 3600,
+          },
+        };
+        active = [created];
+        return xssiJson(created);
+      }
+      return new Response('not found', { status: 404 });
+    };
+
+    const host = makeSignedInHost({ expiresAt: now + 86_400_000 });
+    const w1 = await mountWorker({ default: createWorkerRuntime({ nowFn: () => now, fetchFn }) }, { host });
+    try {
+      const l1 = (await w1.request('colab.runtimes.list')) as { runtimes: Array<{ id: string; firstSeenAt: number }>; runtimeAliases: Record<string, string> };
+      assert.equal(l1.runtimes[0].firstSeenAt, 1_700_000_200_000);
+      assert.deepEqual(l1.runtimeAliases, {});
+
+      // Rename with control chars + whitespace trimmed
+      const rn = (await w1.request('colab.runtimes.rename', { id: 'm-old-1', name: '  训练机\x00A  ' })) as { ok: boolean; name?: string; runtimeAliases: Record<string, string> };
+      assert.equal(rn.ok, true);
+      assert.equal(rn.name, '训练机A');
+      assert.equal(rn.runtimeAliases['m-old-1'], '训练机A');
+      assertNoUndefinedValues(rn);
+
+      // Invalid ID rejected
+      const bad = (await w1.request('colab.runtimes.rename', { id: '../bad', name: 'x' })) as { ok: boolean };
+      assert.equal(bad.ok, false);
+    } finally {
+      await w1.deactivate();
+    }
+
+    // Reload worker 10 minutes later -> firstSeenAt and alias survive!
+    now += 600_000;
+    const w2 = await mountWorker({ default: createWorkerRuntime({ nowFn: () => now, fetchFn }) }, { host });
+    try {
+      const boot = (await w2.request('colab.bootstrap')) as { runtimes: Array<{ id: string; firstSeenAt: number }>; runtimeAliases: Record<string, string> };
+      assert.equal(boot.runtimes[0].firstSeenAt, 1_700_000_200_000);
+      assert.equal(boot.runtimeAliases['m-old-1'], '训练机A');
+
+      // Reset container -> alias inherits from m-old-1 to m-new-2, new firstSeenAt resets to now!
+      const rst = (await w2.request('colab.runtimes.restartContainer', { id: 'm-old-1', hw: 'NONE', highRam: false })) as {
+        ok: boolean;
+        runtime: { id: string; firstSeenAt: number };
+        runtimeAliases: Record<string, string>;
+      };
+      assert.equal(rst.ok, true);
+      assert.equal(rst.runtime.id, 'm-new-2');
+      assert.equal(rst.runtime.firstSeenAt, now);
+      assert.equal(rst.runtimeAliases['m-new-2'], '训练机A');
+      assert.equal(rst.runtimeAliases['m-old-1'], undefined);
+      assertNoUndefinedValues(rst);
+
+      // Clear alias with empty string
+      const clr = (await w2.request('colab.runtimes.rename', { id: 'm-new-2', name: '   ' })) as { ok: boolean; runtimeAliases: Record<string, string> };
+      assert.equal(clr.ok, true);
+      assert.equal(clr.runtimeAliases['m-new-2'], undefined);
+      assertNoUndefinedValues(clr);
+
+      // Re-set alias then disappear -> pruned on next list
+      await w2.request('colab.runtimes.rename', { id: 'm-new-2', name: '临时' });
+      active = [];
+      const lEmpty = (await w2.request('colab.runtimes.list')) as { runtimeAliases: Record<string, string> };
+      assert.deepEqual(lEmpty.runtimeAliases, {});
+    } finally {
+      await w2.deactivate();
+    }
+  });
 });

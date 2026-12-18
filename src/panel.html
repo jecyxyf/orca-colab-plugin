@@ -231,6 +231,14 @@
       flex: none;
     }
 
+    #btn-settings {
+      margin-right: -6px;
+    }
+
+    #btn-refresh-runtimes {
+      margin: -4px -6px -4px 0;
+    }
+
     /* Scrollable content */
     .content {
       flex: 1 1 auto;
@@ -693,6 +701,9 @@
       font-size: 12.5px;
       font-weight: 700;
       white-space: nowrap;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
 
     .hw-rate {
@@ -701,6 +712,12 @@
       color: var(--colab-ink);
       font-variant-numeric: tabular-nums;
       white-space: nowrap;
+      flex: none;
+    }
+
+    .hw-rate.is-unmeasured {
+      color: var(--muted);
+      font-weight: 500;
     }
 
     .hw-lock {
@@ -860,22 +877,44 @@
       min-width: 0;
     }
 
-    .container-card-head {
+    .active-summary-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      flex-wrap: wrap;
-      gap: 4px 6px;
+      gap: 8px;
       min-width: 0;
     }
 
-    .container-card-id {
+    .container-card-head {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      min-width: 0;
+    }
+
+    .container-card-id,
+    .container-hardware {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .container-card-main {
       display: flex;
       align-items: center;
       gap: 6px;
       min-width: 0;
       flex: 1 1 auto;
-      flex-wrap: wrap;
+    }
+
+    .container-card-id .badge {
+      display: block;
+      flex: none;
+      max-width: 48%;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
 
     .container-name {
@@ -885,6 +924,60 @@
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+    }
+
+    .container-name-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      min-width: 0;
+      max-width: 100%;
+      flex: 0 1 auto;
+    }
+
+    .container-rename-btn {
+      width: 20px;
+      height: 20px;
+      padding: 0;
+      border: 0;
+      border-radius: 5px;
+      background: transparent;
+      color: var(--muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex: none;
+    }
+
+    .container-rename-btn:hover:not(:disabled) {
+      color: var(--fg);
+      background: var(--card);
+    }
+
+    .container-rename-btn:disabled {
+      opacity: .45;
+      cursor: not-allowed;
+    }
+
+    .container-rename-btn svg {
+      width: 12px;
+      height: 12px;
+    }
+
+    .container-name-input {
+      height: 22px;
+      min-width: 0;
+      width: 140px;
+      max-width: 100%;
+      padding: 0 6px;
+      border-radius: 5px;
+      border: 1px solid var(--colab-orange);
+      background: var(--bg);
+      color: var(--fg);
+      font-size: 12.5px;
+      font-weight: 600;
+      outline: none;
     }
 
     .container-action-warn {
@@ -924,10 +1017,12 @@
       gap: 6px;
     }
 
-    .container-session-stats {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 6px;
+    .session-cost {
+      display: inline-flex;
+      align-items: center;
+      flex: none;
+      margin-left: auto;
+      gap: 4px;
     }
 
     .session-stat {
@@ -937,7 +1032,8 @@
       border: 1px solid var(--border);
       display: flex;
       align-items: center;
-      justify-content: space-between;
+      justify-content: flex-start;
+      text-align: left;
       gap: 6px;
       min-width: 0;
     }
@@ -1137,7 +1233,6 @@
     /* Responsive tweaks for ultra-narrow sidebars (< 330px) */
     @media (max-width: 330px) {
       .hw-grid { grid-template-columns: 1fr; }
-      .container-session-stats { grid-template-columns: 1fr; }
     }
   </style>
 </head>
@@ -1245,16 +1340,12 @@
               <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="m6 9 6 6 6-6"/>
               </svg>
-              <span class="card-title" data-i18n="containers-title">容器列表</span>
+              <span class="card-title" data-i18n="containers-title">申请容器列表</span>
             </span>
             <span class="badge ping-badge" id="containers-cu-badge">—</span>
           </button>
 
           <div class="group-divider" id="containers-body">
-            <div class="sub-head">
-              <span class="sub-title" data-i18n="rt-select-title">选择云端硬件</span>
-              <span class="badge" id="selected-hw-badge">T4 GPU</span>
-            </div>
             <div class="hw-grid" id="hw-grid"></div>
             <div class="option-list">
               <div class="switch-row" id="row-highram">
@@ -1281,16 +1372,20 @@
         <article class="card card-highlight" id="card-active-containers" hidden>
           <div class="card-head">
             <div class="card-title-group">
-              <h2 class="card-title" data-i18n="containers-active">当前已开容器</h2>
+              <h2 class="card-title" data-i18n="containers-active">正在运行容器</h2>
             </div>
             <div class="card-head-right">
+              <span class="badge ping-badge" id="active-container-count"></span>
               <button class="icon-btn" id="btn-refresh-runtimes" type="button" title="刷新容器列表" aria-label="刷新容器列表">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/>
                 </svg>
               </button>
-              <span class="badge ping-badge" id="active-container-count"></span>
             </div>
+          </div>
+          <div class="active-summary-row" id="active-summary-row" hidden>
+            <span class="hw-rate" id="active-burn-rate"></span>
+            <span class="session-stat-val cu" id="active-total-cost"></span>
           </div>
           <div class="runtime-error" id="runtimes-error" role="alert" hidden></div>
           <div class="container-card-list" id="active-container-list"></div>
@@ -1376,8 +1471,8 @@
           'btn-signin-open': '前往浏览器授权',
           'btn-cancel': '取消',
           'btn-signout': '退出',
-          'containers-title': '容器列表',
-          'containers-active': '当前已开容器',
+          'containers-title': '申请容器列表',
+          'containers-active': '正在运行容器',
           'stat-cpu': 'CPU',
           'stat-mem': '内存',
           'stat-disk-usage': '硬盘',
@@ -1385,9 +1480,9 @@
           'stat-hbm': 'HBM',
           'stat-vram': '显存',
           'stat-not-reported': 'Colab 未提供',
-          'stat-runtime': '运行时长',
+          'stat-runtime': '运行时间',
           'stat-observed': '已发现时长',
-          'stat-session-cu': '单次消耗',
+          'stat-session-cu': '已消耗',
           'stat-kernels': '内核',
           'containers-empty': '暂无已开启容器，可从上方开启',
           'containers-empty-worker': '暂无运行中的 Colab 容器',
@@ -1401,11 +1496,13 @@
           'hw-loading': '加载中',
           'hw-unverified': '未获取',
           'hw-unavailable': '不可订阅',
+          'hw-unmeasured': '待实测',
+          'hw-spec-pending': '启动后自动读取',
           'opt-drive': '自动挂载 Google Drive',
           'opt-drive-desc': '勾选后仅在登录时请求 drive.file 授权；实际挂载 Drive 仍需在 Colab 网页端完成',
           'drive-authorized': '已授权',
           'drive-unauthorized': '未授权（需勾选重登）',
-          'btn-start-rt': '启动 Colab 运行时',
+          'btn-start-rt': '启动colab',
           'btn-starting-rt': '启动中...',
           'btn-starting-label': '启动中',
           'btn-confirming-rt': '确认结果中...',
@@ -1417,6 +1514,9 @@
           'btn-confirm-restart-container': '确认重置',
           'btn-restarting-container': '重置中...',
           'warn-restart-container': '重置容器将销毁当前实例并重建，/content 文件及已安装包将被清空。',
+          'btn-rename': '修改名称',
+          'rename-placeholder': '输入名称（留空恢复默认）',
+          'toast-rename-fail': '修改名称失败',
           'btn-release': '释放',
           'btn-confirm-release': '确认释放',
           'btn-releasing': '释放中...',
@@ -1466,7 +1566,7 @@
           'btn-signin-open': 'Open browser sign-in',
           'btn-cancel': 'Cancel',
           'btn-signout': 'Sign out',
-          'containers-title': 'Containers',
+          'containers-title': 'Request Containers',
           'containers-active': 'Running Containers',
           'stat-cpu': 'CPU',
           'stat-mem': 'RAM',
@@ -1475,9 +1575,9 @@
           'stat-hbm': 'HBM',
           'stat-vram': 'VRAM',
           'stat-not-reported': 'Not reported',
-          'stat-runtime': 'Duration',
+          'stat-runtime': 'Runtime',
           'stat-observed': 'Observed',
-          'stat-session-cu': 'Session CU',
+          'stat-session-cu': 'Used',
           'stat-kernels': 'Kernels',
           'containers-empty': 'No running containers yet',
           'containers-empty-worker': 'No running Colab runtimes',
@@ -1491,11 +1591,13 @@
           'hw-loading': 'Loading',
           'hw-unverified': 'Unverified',
           'hw-unavailable': 'Unavailable',
+          'hw-unmeasured': 'Unmeasured',
+          'hw-spec-pending': 'Detected on launch',
           'opt-drive': 'Auto-mount Google Drive',
           'opt-drive-desc': 'Requests the drive.file OAuth scope at sign-in; actual Drive mounting is still done inside Colab web',
           'drive-authorized': 'Granted',
           'drive-unauthorized': 'Not granted · Re-sign in',
-          'btn-start-rt': 'Launch Colab Runtime',
+          'btn-start-rt': 'Launch Colab',
           'btn-starting-rt': 'Launching...',
           'btn-starting-label': 'Launching',
           'btn-confirming-rt': 'Confirming...',
@@ -1507,6 +1609,9 @@
           'btn-confirm-restart-container': 'Confirm reset',
           'btn-restarting-container': 'Resetting...',
           'warn-restart-container': 'Resetting the container deletes /content files and clears installed packages.',
+          'btn-rename': 'Rename',
+          'rename-placeholder': 'Custom name (empty to reset)',
+          'toast-rename-fail': 'Failed to rename container',
           'btn-release': 'Release',
           'btn-confirm-release': 'Confirm release',
           'btn-releasing': 'Releasing...',
@@ -1550,7 +1655,7 @@
           variant: 'DEFAULT',
           name: 'CPU',
           supportsHighRam: true,
-          rateStdNum: 0.07,
+          rateStdNum: 0.08,
           rateHiNum: 0.14,
           specStdZh: '2 核 · 12.7G 内存',
           specStdEn: '2 vCPU · 12.7G RAM',
@@ -1632,8 +1737,8 @@
           supportsHighRam: false,
           rateStdNum: 8.90,
           rateHiNum: 8.90,
-          specStdZh: '96G 显存 · ~176G 内存',
-          specStdEn: '96G VRAM · ~176G RAM',
+          specStdZh: '96G 显存 · 176G 内存',
+          specStdEn: '96G VRAM · 176G RAM',
           vcpuStd: null,
           vcpuHi: null,
           memStd: 176.0,
@@ -1760,6 +1865,11 @@
         cuRemaining: hasWorkerBridge ? null : 84.5,
         consumptionRateHourly: null,
         assignmentsCount: null,
+        hardwareProfiles: Object.create(null),
+        runtimeAliases: Object.create(null),
+        editingRuntimeId: null,
+        editingRuntimeDraft: '',
+        renamingRuntimeIds: new Set(),
         nextContainerSeq: 1,
         containers: [],
         resourcesById: Object.create(null),
@@ -1783,6 +1893,7 @@
       let pendingRuntimesRefresh = null;
       let launchCountdownTimer = null;
       let lastLaunchCountdownSec = null;
+      let isRenderingContainers = false;
 
       function createEl(tag, className, text) {
         const el = document.createElement(tag);
@@ -1798,7 +1909,9 @@
       const isFinitePos = n => typeof n === 'number' && Number.isFinite(n) && n > 0;
       const clampPct = val => Math.max(0, Math.min(100, Math.round(val)));
 
-      const formatRate = num => `~${Number(num).toFixed(2)} CU/h`;
+      const formatCu = num => `${Number(num).toFixed(2)}CU`;
+      const formatRate = num => `${formatCu(num)}/h`;
+      const TPU_MODEL_RE = /^V\d|^TPU/i;
 
       function formatGb(bytes) {
         if (!isFiniteNonNeg(bytes)) return '—';
@@ -1819,10 +1932,10 @@
       }
 
       function formatSessionCost(c, nowMs) {
-        if (c.freeTier) return '0.00 CU';
+        if (c.freeTier) return formatCu(0);
         const elapsedHours = Math.max(0, (nowMs - (c.startedAt ?? nowMs)) / 3600000);
         const spent = (Number(c.rateHourly) || 0) * elapsedHours;
-        return `~${spent.toFixed(2)} CU`;
+        return formatCu(spent);
       }
 
       const t = key => (I18N[state.lang] && I18N[state.lang][key]) || I18N.zh[key] || key;
@@ -1965,7 +2078,7 @@
         if (!hwObj) return 'unavailable';
         if (hwObj.id === 'NONE') return 'available';
         if (Array.isArray(state.eligibleModels)) {
-          const eligible = state.eligibleModels.some(id => String(id).toUpperCase() === hwObj.id);
+          const eligible = state.eligibleModels.some(id => normalizeAccelerator(id) === hwObj.id);
           return eligible ? 'available' : 'unavailable';
         }
         if (hasWorkerBridge) {
@@ -1974,13 +2087,256 @@
         return 'available';
       }
 
+      function getHardwareProfileKey(hwId, highRam) {
+        const normalized = normalizeAccelerator(hwId) || 'NONE';
+        return `${normalized}:${highRam ? 'hm' : 'std'}`;
+      }
+
+      function getLearnedProfile(hwId, highRam) {
+        const key = getHardwareProfileKey(hwId, highRam);
+        const entry = state.hardwareProfiles && state.hardwareProfiles[key];
+        return entry && typeof entry === 'object' ? entry : null;
+      }
+
+      function applyHardwareProfiles(profiles) {
+        if (!profiles || typeof profiles !== 'object' || Array.isArray(profiles)) return false;
+        const next = Object.create(null);
+        for (const key of Object.keys(profiles)) {
+          if (!Object.prototype.hasOwnProperty.call(profiles, key)) continue;
+          const val = profiles[key];
+          if (val && typeof val === 'object' && !Array.isArray(val)) {
+            next[key] = { ...val };
+          }
+        }
+        const changed = JSON.stringify(state.hardwareProfiles || {}) !== JSON.stringify(next);
+        state.hardwareProfiles = next;
+        return changed;
+      }
+
+      function applyRuntimeAliases(aliases) {
+        if (!aliases || typeof aliases !== 'object' || Array.isArray(aliases)) return false;
+        const next = Object.create(null);
+        for (const key of Object.keys(aliases)) {
+          if (!Object.prototype.hasOwnProperty.call(aliases, key)) continue;
+          const val = aliases[key];
+          if (typeof val === 'string' && val.trim()) {
+            next[key] = val.trim();
+          }
+        }
+        const changed = JSON.stringify(state.runtimeAliases || {}) !== JSON.stringify(next);
+        state.runtimeAliases = next;
+        return changed;
+      }
+
+      function getRuntimeDisplayName(id) {
+        const alias = state.runtimeAliases && state.runtimeAliases[id];
+        return typeof alias === 'string' && alias.trim() ? alias.trim() : id;
+      }
+
+      function getEffectiveRemoteRate(c, hwObj) {
+        if (state.containers.length === 1 && state.assignmentsCount === 1 && isFiniteNonNeg(state.consumptionRateHourly)) {
+          return { rate: state.consumptionRateHourly, exact: true };
+        }
+        const useHi = Boolean(c.highRam && (!hwObj || hwObj.supportsHighRam));
+        const profile = getLearnedProfile(c.hwId, useHi);
+        if (profile && isFinitePos(profile.rateHourly)) {
+          return { rate: profile.rateHourly, exact: true };
+        }
+        if (hwObj) {
+          const defRate = useHi ? hwObj.rateHiNum : hwObj.rateStdNum;
+          if (defRate != null && isFiniteNonNeg(defRate)) {
+            return { rate: defRate, exact: false };
+          }
+        }
+        return null;
+      }
+
+      function computeContainerCost(c, hwObj, nowMs) {
+        if (!c.isRemote) {
+          if (c.freeTier) return 0;
+          const elapsedHours = Math.max(0, (nowMs - (c.startedAt ?? nowMs)) / 3600000);
+          return (Number(c.rateHourly) || 0) * elapsedHours;
+        }
+        if (c.firstSeenAt == null) return null;
+        const info = getEffectiveRemoteRate(c, hwObj);
+        if (!info) return null;
+        if (info.rate === 0) return 0;
+        const elapsedHours = Math.max(0, (nowMs - c.firstSeenAt) / 3600000);
+        return info.rate * elapsedHours;
+      }
+
+      function formatRemoteSessionCost(c, hwObj, nowMs) {
+        const spent = computeContainerCost(c, hwObj, nowMs);
+        return spent == null ? '—' : formatCu(spent);
+      }
+
+      function renderActiveSummary(nowMs) {
+        const row = $('active-summary-row');
+        const burnEl = $('active-burn-rate');
+        const costEl = $('active-total-cost');
+        if (!row || !burnEl || !costEl) return;
+        if (!state.containers.length) {
+          row.hidden = true;
+          burnEl.textContent = '';
+          costEl.textContent = '';
+          return;
+        }
+
+        let burnText = '';
+        if (hasWorkerBridge) {
+          const countMatches = state.assignmentsCount === null || state.assignmentsCount === state.containers.length;
+          if (isFiniteNonNeg(state.consumptionRateHourly) && countMatches) {
+            burnText = formatRate(state.consumptionRateHourly);
+          }
+        } else {
+          let totalRate = 0;
+          for (const c of state.containers) {
+            totalRate += c.freeTier ? 0 : (Number(c.rateHourly) || 0);
+          }
+          burnText = formatRate(totalRate);
+        }
+
+        const catalog = getCatalogHardware();
+        let totalCost = 0;
+        let hasCost = false;
+        for (const c of state.containers) {
+          const hwObj = catalog.find(h => h.id === c.hwId) || HARDWARE.find(h => h.id === c.hwId) || null;
+          const spent = computeContainerCost(c, hwObj, nowMs);
+          if (spent != null && isFiniteNonNeg(spent)) {
+            totalCost += spent;
+            hasCost = true;
+          }
+        }
+        const costText = hasCost ? formatCu(totalCost) : '';
+
+        row.hidden = !burnText && !costText;
+        burnEl.hidden = !burnText;
+        burnEl.textContent = burnText;
+        burnEl.title = burnText ? (state.lang === 'zh' ? 'Colab 实时总消耗速率' : 'Live total Colab burn rate') : '';
+        costEl.hidden = !costText;
+        costEl.textContent = costText;
+        costEl.style.marginLeft = burnText ? '' : 'auto';
+        costEl.title = costText ? (state.lang === 'zh' ? '当前运行容器累计估算消耗' : 'Estimated total cost of running containers') : '';
+      }
+
+      async function commitRuntimeRename(c, rawName) {
+        const id = c.id;
+        const trimmed = String(rawName ?? '').replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 40);
+        const prev = (state.runtimeAliases && state.runtimeAliases[id]) || '';
+        state.editingRuntimeId = null;
+        state.editingRuntimeDraft = '';
+        if (trimmed === prev) {
+          renderContainers();
+          return;
+        }
+        if (!hasWorkerBridge || !c.isRemote) {
+          if (trimmed) state.runtimeAliases[id] = trimmed;
+          else delete state.runtimeAliases[id];
+          renderContainers();
+          return;
+        }
+        const epoch = authSessionEpoch;
+        state.renamingRuntimeIds.add(id);
+        renderContainers();
+        try {
+          const res = await orca.plugin.request('colab.runtimes.rename', { id, name: trimmed });
+          if (epoch !== authSessionEpoch) return;
+          if (res?.ok) {
+            if (res.runtimeAliases && typeof res.runtimeAliases === 'object') {
+              applyRuntimeAliases(res.runtimeAliases);
+            } else if (trimmed) {
+              state.runtimeAliases[id] = trimmed;
+            } else {
+              delete state.runtimeAliases[id];
+            }
+          } else {
+            showToast(res?.error || t('toast-rename-fail'));
+          }
+        } catch (err) {
+          if (epoch !== authSessionEpoch) return;
+          showToast(formatRequestError(err));
+        } finally {
+          if (epoch === authSessionEpoch) {
+            state.renamingRuntimeIds.delete(id);
+            renderContainers();
+          }
+        }
+      }
+
+      function getCatalogHardware() {
+        if (!hasWorkerBridge || !Array.isArray(state.eligibleModels)) {
+          return HARDWARE;
+        }
+        const eligibleSet = new Set(['NONE']);
+        for (const raw of state.eligibleModels) {
+          const id = normalizeAccelerator(raw);
+          if (id) eligibleSet.add(id);
+        }
+        const list = [];
+        const seen = new Set();
+        for (const item of HARDWARE) {
+          if (eligibleSet.has(item.id)) {
+            list.push(item);
+            seen.add(item.id);
+          }
+        }
+        const extras = Array.from(eligibleSet).filter(id => !seen.has(id)).sort();
+        for (const id of extras) {
+          const isTpu = TPU_MODEL_RE.test(id);
+          list.push({
+            id,
+            variant: isTpu ? 'TPU' : 'GPU',
+            name: isTpu ? `${id} TPU` : `${id} GPU`,
+            supportsHighRam: false,
+            rateStdNum: null,
+            rateHiNum: null,
+            specStdZh: '',
+            specStdEn: '',
+            specHiZh: '',
+            specHiEn: '',
+            vcpuStd: null,
+            vcpuHi: null,
+            memStd: null,
+            memHi: null,
+            diskStd: null,
+            diskHi: null,
+            accelMemStd: null,
+            accelMemHi: null,
+            memKind: isTpu ? 'hbm' : 'gpu'
+          });
+        }
+        return list.length ? list : [HARDWARE[0]];
+      }
+
+      function formatLearnedSpec(profile) {
+        if (!profile) return null;
+        const parts = [];
+        const isZh = state.lang === 'zh';
+        if (isFinitePos(profile.gpuMemoryTotalBytes)) {
+          const vramGb = `${formatGb(profile.gpuMemoryTotalBytes)}G`;
+          const prefix = typeof profile.gpuCount === 'number' && profile.gpuCount > 1 ? `${profile.gpuCount}×` : '';
+          parts.push(isZh ? `${prefix}${vramGb} 显存` : `${prefix}${vramGb} VRAM`);
+        }
+        if (isFinitePos(profile.memoryTotalBytes)) {
+          const memGb = `${formatGb(profile.memoryTotalBytes)}G`;
+          parts.push(isZh ? `${memGb} 内存` : `${memGb} RAM`);
+        }
+        if (parts.length < 2 && isFinitePos(profile.diskTotalBytes)) {
+          const diskGb = `${formatGb(profile.diskTotalBytes)}G`;
+          parts.push(isZh ? `${diskGb} 硬盘` : `${diskGb} Disk`);
+        }
+        return parts.length ? parts.join(' · ') : null;
+      }
+
       function getDisplayHardware() {
-        const current = HARDWARE.find(h => h.id === state.hw);
+        const catalog = getCatalogHardware();
+        const current = catalog.find(h => h.id === state.hw);
         if (current && getHardwareStatus(current) === 'available') return current;
         if (current && hasWorkerBridge && state.eligibleModels === null) return current;
-        return HARDWARE.find(h => h.id === 'T4' && getHardwareStatus(h) === 'available')
-          || HARDWARE.find(h => getHardwareStatus(h) === 'available')
+        return catalog.find(h => h.id === 'T4' && getHardwareStatus(h) === 'available')
+          || catalog.find(h => getHardwareStatus(h) === 'available')
           || current
+          || catalog[0]
           || HARDWARE[0];
       }
 
@@ -2095,14 +2451,41 @@
         grid.replaceChildren();
         const paidAccess = hasPaidQuotaAccess();
 
-        for (const item of HARDWARE) {
+        const catalog = getCatalogHardware();
+        for (const item of catalog) {
           const status = getHardwareStatus(item);
           const available = status === 'available';
           const useHi = paidAccess && item.supportsHighRam && state.highRam;
-          const rate = formatRate(useHi ? item.rateHiNum : item.rateStdNum);
-          const spec = useHi
-            ? (state.lang === 'zh' ? item.specHiZh : item.specHiEn)
-            : (state.lang === 'zh' ? item.specStdZh : item.specStdEn);
+          const profile = hasWorkerBridge ? getLearnedProfile(item.id, useHi) : null;
+          let rate = '';
+          let rateUnmeasured = false;
+          let rateTitle = '';
+          let spec = '';
+          if (hasWorkerBridge) {
+            const defaultRate = useHi ? item.rateHiNum : item.rateStdNum;
+            const defaultSpec = useHi
+              ? (state.lang === 'zh' ? item.specHiZh : item.specHiEn)
+              : (state.lang === 'zh' ? item.specStdZh : item.specStdEn);
+            if (profile && isFinitePos(profile.rateHourly)) {
+              rate = formatRate(profile.rateHourly);
+              if (typeof profile.rateUpdatedAt === 'number' && Number.isFinite(profile.rateUpdatedAt)) {
+                const when = new Date(profile.rateUpdatedAt).toLocaleString();
+                rateTitle = state.lang === 'zh' ? `实测单价（${when}）` : `Measured rate (${when})`;
+              }
+            } else if (defaultRate != null && isFiniteNonNeg(defaultRate)) {
+              rate = formatRate(defaultRate);
+              rateTitle = state.lang === 'zh' ? '默认估算值，启动后自动更新为实测值' : 'Default estimate; updates after launch';
+            } else {
+              rate = t('hw-unmeasured');
+              rateUnmeasured = true;
+            }
+            spec = formatLearnedSpec(profile) || defaultSpec || t('hw-spec-pending');
+          } else {
+            rate = formatRate(useHi ? item.rateHiNum : item.rateStdNum);
+            spec = useHi
+              ? (state.lang === 'zh' ? item.specHiZh : item.specHiEn)
+              : (state.lang === 'zh' ? item.specStdZh : item.specStdEn);
+          }
 
           const btn = document.createElement('button');
           btn.type = 'button';
@@ -2115,7 +2498,9 @@
           top.appendChild(createEl('span', 'hw-name', item.name));
 
           if (available) {
-            top.appendChild(createEl('span', 'hw-rate', rate));
+            const rateEl = createEl('span', rateUnmeasured ? 'hw-rate is-unmeasured' : 'hw-rate', rate);
+            if (rateTitle) rateEl.title = rateTitle;
+            top.appendChild(rateEl);
             btn.addEventListener('click', () => {
               state.hw = item.id;
               renderHardware();
@@ -2140,8 +2525,11 @@
 
         renderHighRamControl(displayHw);
         renderAllowMismatchControl();
-        const hiLabel = effectiveHighRam(displayHw) ? ' · High-RAM' : '';
-        $('selected-hw-badge').textContent = `${displayHw.name}${hiLabel}`;
+        const selectedBadge = $('selected-hw-badge');
+        if (selectedBadge) {
+          const hiLabel = effectiveHighRam(displayHw) ? ' · High-RAM' : '';
+          selectedBadge.textContent = `${displayHw.name}${hiLabel}`;
+        }
         renderLaunchButton(displayHw);
       }
 
@@ -2310,11 +2698,19 @@
           rtErrEl.textContent = '';
         }
 
+        const nowMs = Date.now();
+        renderActiveSummary(nowMs);
+
         const countBadge = $('active-container-count');
         countBadge.className = state.containers.length ? 'badge ok ping-badge' : 'badge ping-badge';
         countBadge.textContent = state.lang === 'zh'
-          ? `${state.containers.length} 个`
+          ? `${state.containers.length}个`
           : String(state.containers.length);
+
+        if (state.editingRuntimeId && !state.containers.some(item => item.id === state.editingRuntimeId)) {
+          state.editingRuntimeId = null;
+          state.editingRuntimeDraft = '';
+        }
 
         const activeList = $('active-container-list');
         const activeEl = document.activeElement;
@@ -2322,11 +2718,21 @@
         if (activeEl && activeList.contains(activeEl) && activeEl.dataset?.action) {
           const hostCard = activeEl.closest('[data-container-id]');
           if (hostCard?.dataset?.containerId) {
-            focusTarget = { id: hostCard.dataset.containerId, action: activeEl.dataset.action };
+            focusTarget = {
+              id: hostCard.dataset.containerId,
+              action: activeEl.dataset.action,
+              selStart: activeEl.tagName === 'INPUT' ? activeEl.selectionStart : null,
+              selEnd: activeEl.tagName === 'INPUT' ? activeEl.selectionEnd : null
+            };
           }
         }
 
-        activeList.replaceChildren();
+        isRenderingContainers = true;
+        try {
+          activeList.replaceChildren();
+        } finally {
+          isRenderingContainers = false;
+        }
         if (!state.containers.length) {
           activeList.appendChild(createEl(
             'div',
@@ -2336,50 +2742,134 @@
           return;
         }
 
-        const nowMs = Date.now();
         for (const c of state.containers) {
           const card = createEl('div', 'container-card');
           card.dataset.containerId = c.id;
 
-          const hwObj = HARDWARE.find(h => h.id === c.hwId) || null;
-          const rateNum = c.rateHourly ?? (hwObj ? (c.highRam && hwObj.supportsHighRam ? hwObj.rateHiNum : hwObj.rateStdNum) : null);
-          const rateText = c.freeTier
-            ? '0.00 CU/h'
-            : (rateNum != null ? formatRate(rateNum) : '');
+          const hwObj = getCatalogHardware().find(h => h.id === c.hwId) || HARDWARE.find(h => h.id === c.hwId) || null;
+          let rateText = '';
+          let rateEstimated = false;
+          if (c.isRemote) {
+            const rateInfo = getEffectiveRemoteRate(c, hwObj);
+            if (rateInfo) {
+              rateText = formatRate(rateInfo.rate);
+              rateEstimated = !rateInfo.exact;
+            }
+          } else {
+            const rateNum = c.rateHourly ?? (hwObj ? (c.highRam && hwObj.supportsHighRam ? hwObj.rateHiNum : hwObj.rateStdNum) : null);
+            rateText = c.freeTier
+              ? formatRate(0)
+              : (rateNum != null ? formatRate(rateNum) : '');
+          }
           const memKind = c.memKind ?? hwObj?.memKind ?? null;
 
-          // Header
+          // Header: row 1 ([name] ... [type]), row 2 (rate ... cost)
           const head = createEl('div', 'container-card-head');
           const idGroup = createEl('div', 'container-card-id');
+          const mainGroup = createEl('div', 'container-card-main');
           const dot = createEl('span', 'env-dot ok');
           dot.setAttribute('aria-hidden', 'true');
-          idGroup.appendChild(dot);
-          idGroup.appendChild(createEl('span', 'container-name', c.id));
-          idGroup.appendChild(createEl('span', 'badge ok', c.hwName));
-          head.appendChild(idGroup);
-          if (rateText) {
-            head.appendChild(createEl('span', 'hw-rate', rateText));
+          mainGroup.appendChild(dot);
+
+          if (state.editingRuntimeId === c.id) {
+            const input = document.createElement('input');
+            input.type = 'text';
+            input.className = 'container-name-input';
+            input.maxLength = 40;
+            input.dataset.action = 'rename-input';
+            input.value = state.editingRuntimeDraft;
+            input.placeholder = t('rename-placeholder');
+            let settled = false;
+            const finish = save => {
+              if (settled) return;
+              settled = true;
+              if (save) {
+                void commitRuntimeRename(c, input.value);
+              } else {
+                state.editingRuntimeId = null;
+                state.editingRuntimeDraft = '';
+                renderContainers();
+              }
+            };
+            input.addEventListener('input', () => {
+              state.editingRuntimeDraft = input.value;
+            });
+            input.addEventListener('keydown', e => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                finish(true);
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                finish(false);
+              }
+            });
+            input.addEventListener('blur', () => {
+              if (isRenderingContainers) return;
+              finish(true);
+            });
+            mainGroup.appendChild(input);
+          } else {
+            const nameWrap = createEl('span', 'container-name-wrap');
+            const displayName = getRuntimeDisplayName(c.id);
+            const nameEl = createEl('span', 'container-name', displayName);
+            nameEl.title = displayName !== c.id ? `${displayName} (${c.id})` : c.id;
+            nameWrap.appendChild(nameEl);
+
+            const renameBtn = document.createElement('button');
+            renameBtn.type = 'button';
+            renameBtn.className = 'container-rename-btn';
+            renameBtn.dataset.action = 'rename';
+            renameBtn.title = t('btn-rename');
+            renameBtn.setAttribute('aria-label', t('btn-rename'));
+            renameBtn.disabled = state.renamingRuntimeIds.has(c.id) || state.releasingIds.has(c.id) || state.restartingContainerIds.has(c.id);
+            renameBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+            renameBtn.addEventListener('click', () => {
+              state.editingRuntimeId = c.id;
+              state.editingRuntimeDraft = (state.runtimeAliases && state.runtimeAliases[c.id]) || '';
+              renderContainers();
+              const inp = activeList.querySelector(`[data-container-id="${CSS.escape(c.id)}"] [data-action="rename-input"]`);
+              if (inp) {
+                inp.focus();
+                inp.select();
+              }
+            });
+            nameWrap.appendChild(renameBtn);
+            mainGroup.appendChild(nameWrap);
           }
+
+          idGroup.appendChild(mainGroup);
+          const typeBadge = createEl('span', 'badge ok', c.hwName);
+          typeBadge.title = c.hwName;
+          idGroup.appendChild(typeBadge);
+          head.appendChild(idGroup);
+
+          const hardware = createEl('div', 'container-hardware');
+          if (rateText) {
+            const rateEl = createEl('span', 'hw-rate', rateText);
+            if (rateEstimated) rateEl.title = state.lang === 'zh' ? '默认估算费率' : 'Estimated hourly rate';
+            hardware.appendChild(rateEl);
+          }
+          const costText = c.isRemote
+            ? formatRemoteSessionCost(c, hwObj, nowMs)
+            : formatSessionCost(c, nowMs);
+          const costVal = createEl('span', 'session-stat-val cu', costText);
+          costVal.dataset.role = 'cost';
+          costVal.title = state.lang === 'zh' ? '按运行时长和费率估算' : 'Estimated from runtime and hourly rate';
+          if (!rateText) costVal.style.marginLeft = 'auto';
+          hardware.appendChild(costVal);
+          head.appendChild(hardware);
           card.appendChild(head);
 
-          // Session stats (preview mode only; Colab does not expose real start time)
-          if (!c.isRemote) {
-            const statsRow = createEl('div', 'container-session-stats');
-            const rtBox = createEl('div', 'session-stat');
-            rtBox.appendChild(createEl('span', 'session-stat-label', t('stat-runtime')));
-            const rtVal = createEl('span', 'session-stat-val', formatDuration(nowMs - (c.startedAt ?? nowMs)));
-            rtVal.dataset.role = 'runtime';
-            rtBox.appendChild(rtVal);
-            statsRow.appendChild(rtBox);
-
-            const costBox = createEl('div', 'session-stat');
-            costBox.appendChild(createEl('span', 'session-stat-label', t('stat-session-cu')));
-            const costVal = createEl('span', 'session-stat-val cu', formatSessionCost(c, nowMs));
-            costVal.dataset.role = 'cost';
-            costBox.appendChild(costVal);
-            statsRow.appendChild(costBox);
-            card.appendChild(statsRow);
-          }
+          // Session duration
+          const rtBox = createEl('div', 'session-stat');
+          rtBox.appendChild(createEl('span', 'session-stat-label', t('stat-runtime')));
+          const rtText = c.isRemote
+            ? (c.firstSeenAt != null ? formatDuration(nowMs - c.firstSeenAt) : '—')
+            : formatDuration(nowMs - (c.startedAt ?? nowMs));
+          const rtVal = createEl('span', 'session-stat-val', rtText);
+          rtVal.dataset.role = 'runtime';
+          rtBox.appendChild(rtVal);
+          card.appendChild(rtBox);
 
           // Metrics
           const metricsEl = createEl('div', 'container-metrics');
@@ -2601,7 +3091,12 @@
           for (const child of Array.from(activeList.children)) {
             if (child.dataset?.containerId === focusTarget.id) {
               const btn = child.querySelector(`[data-action="${focusTarget.action}"]`);
-              if (btn && !btn.disabled) btn.focus({ preventScroll: true });
+              if (btn && !btn.disabled) {
+                btn.focus({ preventScroll: true });
+                if (btn.tagName === 'INPUT' && typeof focusTarget.selStart === 'number' && typeof focusTarget.selEnd === 'number') {
+                  try { btn.setSelectionRange(focusTarget.selStart, focusTarget.selEnd); } catch {}
+                }
+              }
               break;
             }
           }
@@ -2615,6 +3110,14 @@
         if (res?.account && typeof res.account === 'object') {
           applyAccountInfo(res.account);
           synced = true;
+        }
+        if (res?.hardwareProfiles && typeof res.hardwareProfiles === 'object') {
+          if (applyHardwareProfiles(res.hardwareProfiles)) {
+            synced = true;
+          }
+        }
+        if (res?.runtimeAliases && typeof res.runtimeAliases === 'object') {
+          applyRuntimeAliases(res.runtimeAliases);
         }
         if (Array.isArray(res?.runtimes)) {
           syncRuntimes(res.runtimes);
@@ -2933,7 +3436,7 @@
             const notice = typeof res?.notice === 'string' && res.notice.trim() ? res.notice.trim() : '';
             showToast(
               notice || (nextId
-                ? (state.lang === 'zh' ? `容器重启完成（新容器 ${nextId}）` : `Container restarted (${nextId})`)
+                ? (state.lang === 'zh' ? `容器重置完成（新容器 ${nextId}）` : `Container reset (${nextId})`)
                 : t('toast-restarted-container'))
             );
           } else {
@@ -3032,6 +3535,7 @@
         if (state.preview === 'signed-out' || !state.containers.length) return;
         if (hasWorkerBridge && !isVisible()) return;
         const nowMs = Date.now();
+        renderActiveSummary(nowMs);
         const activeList = $('active-container-list');
         if (!activeList) return;
         const cardsById = new Map();
@@ -3050,8 +3554,13 @@
             }
           }
           const costEl = card.querySelector('[data-role="cost"]');
-          if (costEl && !c.isRemote) {
-            costEl.textContent = formatSessionCost(c, nowMs);
+          if (costEl) {
+            if (c.isRemote) {
+              const hwObj = getCatalogHardware().find(h => h.id === c.hwId) || HARDWARE.find(h => h.id === c.hwId) || null;
+              costEl.textContent = formatRemoteSessionCost(c, hwObj, nowMs);
+            } else {
+              costEl.textContent = formatSessionCost(c, nowMs);
+            }
           }
         }
       }
@@ -3131,8 +3640,17 @@
               }
             }
           }
+          let needHwRender = false;
           if (res?.account && typeof res.account === 'object') {
             applyAccountInfo(res.account);
+            needHwRender = true;
+          }
+          if (res?.hardwareProfiles && typeof res.hardwareProfiles === 'object') {
+            if (applyHardwareProfiles(res.hardwareProfiles)) {
+              needHwRender = true;
+            }
+          }
+          if (needHwRender) {
             renderHardware();
           }
           renderContainers();
@@ -3177,6 +3695,12 @@
           } else {
             if (res?.account && typeof res.account === 'object') {
               applyAccountInfo(res.account);
+            }
+            if (res?.hardwareProfiles && typeof res.hardwareProfiles === 'object') {
+              applyHardwareProfiles(res.hardwareProfiles);
+            }
+            if (res?.runtimeAliases && typeof res.runtimeAliases === 'object') {
+              applyRuntimeAliases(res.runtimeAliases);
             }
             if (typeof res?.error === 'string' && res.error) {
               state.runtimesError = res.error;
@@ -3232,6 +3756,9 @@
         state.runtimesError = null;
         state.runtimesLoading = false;
         state.launching = false;
+        state.editingRuntimeId = null;
+        state.editingRuntimeDraft = '';
+        state.renamingRuntimeIds.clear();
         state.resourcesById = Object.create(null);
         state.pendingReleaseIds.clear();
         state.pendingRestartContainerIds.clear();
@@ -3561,6 +4088,9 @@
               stopPolling();
               stopLaunchCountdown();
               state.launching = false;
+              state.editingRuntimeId = null;
+              state.editingRuntimeDraft = '';
+              state.renamingRuntimeIds.clear();
               state.resourcesById = Object.create(null);
               state.pendingReleaseIds.clear();
               state.pendingRestartContainerIds.clear();
@@ -3570,6 +4100,8 @@
               state.userEmail = payload.profile.email;
               applyAuthScopes(payload.profile.scopes);
               applyAccountInfo(payload.account);
+              applyHardwareProfiles(payload.hardwareProfiles);
+              applyRuntimeAliases(payload.runtimeAliases);
               state.runtimesError = typeof payload.runtimesError === 'string' && payload.runtimesError
                 ? payload.runtimesError
                 : null;
@@ -3609,6 +4141,8 @@
             state.userEmail = boot.profile.email;
             applyAuthScopes(boot.profile.scopes);
             applyAccountInfo(boot.account);
+            applyHardwareProfiles(boot.hardwareProfiles);
+            applyRuntimeAliases(boot.runtimeAliases);
             state.runtimesError = typeof boot.runtimesError === 'string' && boot.runtimesError
               ? boot.runtimesError
               : null;

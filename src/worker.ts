@@ -43,8 +43,15 @@ import {
 
 const STORAGE_SETTINGS_KEY = 'colab.settings';
 const STORAGE_PROFILE_KEY = 'colab.auth.profile';
+const STORAGE_HARDWARE_PROFILES_KEY = 'colab.hardwareProfiles.v1';
+const STORAGE_RUNTIME_ALIASES_KEY = 'colab.runtimeAliases.v1';
+const STORAGE_RUNTIME_TRACKING_KEY = 'colab.runtimeTracking.v1';
 const SECRET_TOKENS_KEY = 'colab.oauth.tokens';
 const SECRET_CUSTOM_SECRET_KEY = 'colab.oauth.customSecret';
+
+const HARDWARE_PROFILE_KEY_RE = /^[A-Z0-9_-]{1,32}:(std|hm)$/;
+const SPEC_BYTES_DIFF_THRESHOLD = 1024 * 1024;
+const MAX_RUNTIME_ALIAS_LENGTH = 40;
 
 const TOKEN_REFRESH_WINDOW_MS = 5 * 60 * 1000;
 const ASSIGN_RUNTIME_TIMEOUT_MS = 60_000;
@@ -58,6 +65,20 @@ export type StoredSettings = {
   hw: string;
   lang: 'zh' | 'en' | null;
 };
+
+export type LearnedHardwareProfile = {
+  rateHourly?: number;
+  memoryTotalBytes?: number;
+  diskTotalBytes?: number;
+  gpuName?: string;
+  gpuMemoryTotalBytes?: number;
+  gpuCount?: number;
+  rateUpdatedAt?: number;
+  specUpdatedAt?: number;
+};
+
+export type HardwareProfilesMap = Record<string, LearnedHardwareProfile>;
+export type RuntimeAliasesMap = Record<string, string>;
 
 export type StoredProfile = UserProfile & {
   authMode: AuthMode;
@@ -82,6 +103,97 @@ export type WorkerDeps = {
   startLoopback?: typeof startLoopbackAuthServer;
   nowFn?: () => number;
 };
+
+function roundRateHourly(value: number): number {
+  return Math.round(value * 10_000) / 10_000;
+}
+
+export function formatHardwareProfileKey(accelerator: unknown, highRam: boolean): string {
+  return `${normalizeTargetAccelerator(accelerator)}:${highRam ? 'hm' : 'std'}`;
+}
+
+function readPositiveFinite(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+function readNonNegFinite(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+function sanitizeHardwareProfiles(raw: unknown): HardwareProfilesMap {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const result: HardwareProfilesMap = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!HARDWARE_PROFILE_KEY_RE.test(key)) continue;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+    const obj = value as Record<string, unknown>;
+    const entry: LearnedHardwareProfile = {};
+    const rate = readPositiveFinite(obj.rateHourly);
+    if (rate !== undefined) entry.rateHourly = roundRateHourly(rate);
+    const mem = readPositiveFinite(obj.memoryTotalBytes);
+    if (mem !== undefined) entry.memoryTotalBytes = Math.round(mem);
+    const disk = readPositiveFinite(obj.diskTotalBytes);
+    if (disk !== undefined) entry.diskTotalBytes = Math.round(disk);
+    if (typeof obj.gpuName === 'string' && obj.gpuName.trim()) {
+      entry.gpuName = obj.gpuName.trim().slice(0, 120);
+    }
+    const gpuMem = readPositiveFinite(obj.gpuMemoryTotalBytes);
+    if (gpuMem !== undefined) entry.gpuMemoryTotalBytes = Math.round(gpuMem);
+    if (typeof obj.gpuCount === 'number' && Number.isInteger(obj.gpuCount) && obj.gpuCount > 0 && obj.gpuCount <= 64) {
+      entry.gpuCount = obj.gpuCount;
+    }
+    const rateAt = readNonNegFinite(obj.rateUpdatedAt);
+    if (rateAt !== undefined) entry.rateUpdatedAt = Math.round(rateAt);
+    const specAt = readNonNegFinite(obj.specUpdatedAt);
+    if (specAt !== undefined) entry.specUpdatedAt = Math.round(specAt);
+    if (Object.keys(entry).length > 0) {
+      result[key] = entry;
+    }
+  }
+  return result;
+}
+
+function cloneHardwareProfiles(profiles: HardwareProfilesMap): HardwareProfilesMap {
+  const out: HardwareProfilesMap = {};
+  for (const [key, entry] of Object.entries(profiles)) {
+    const clean: LearnedHardwareProfile = {};
+    for (const [field, val] of Object.entries(entry)) {
+      if (val !== undefined) {
+        (clean as Record<string, unknown>)[field] = val;
+      }
+    }
+    out[key] = clean;
+  }
+  return out;
+}
+
+function bytesChangedSignificantly(prev: number | undefined, next: number): boolean {
+  return prev === undefined || Math.abs(prev - next) >= SPEC_BYTES_DIFF_THRESHOLD;
+}
+
+function sanitizeRuntimeAlias(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, MAX_RUNTIME_ALIAS_LENGTH);
+}
+
+function sanitizeRuntimeAliases(raw: unknown): RuntimeAliasesMap {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: RuntimeAliasesMap = {};
+  for (const [id, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (!isValidEndpoint(id)) continue;
+    const clean = sanitizeRuntimeAlias(val);
+    if (clean) out[id] = clean;
+  }
+  return out;
+}
+
+function cloneRuntimeAliases(aliases: RuntimeAliasesMap): RuntimeAliasesMap {
+  const out: RuntimeAliasesMap = {};
+  for (const [id, name] of Object.entries(aliases)) {
+    if (typeof name === 'string' && name) out[id] = name;
+  }
+  return out;
+}
 
 function parseScopes(scope: string): string[] {
   return scope ? scope.split(/\s+/).filter(Boolean) : [];
@@ -166,6 +278,12 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   // Kept strictly in worker memory; never serialized into RPC responses.
   const proxyCache = new Map<string, RuntimeProxyCredentials>();
   const firstSeenAtMap = new Map<string, number>();
+  const runtimeMetaCache = new Map<string, { accelerator: string; highRam: boolean }>();
+  let lastBurnSnapshot: { gen: number; ids: Map<string, string>; totalRate: number } | null = null;
+  let hardwareProfilesCache: HardwareProfilesMap | null = null;
+  let runtimeAliasesCache: RuntimeAliasesMap | null = null;
+  let runtimeTrackingLoaded = false;
+  let lastSavedTrackingJson = '';
 
   function emitLog(
     _orca: OrcaWorkerApi | null | undefined,
@@ -201,7 +319,239 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   function clearRuntimeCaches(): void {
     proxyCache.clear();
     firstSeenAtMap.clear();
+    runtimeMetaCache.clear();
+    lastBurnSnapshot = null;
     proxyRefreshPromise = null;
+    runtimeTrackingLoaded = false;
+  }
+
+  async function ensureRuntimeTrackingLoaded(orca: OrcaWorkerApi | null | undefined): Promise<void> {
+    if (runtimeTrackingLoaded || !orca) return;
+    runtimeTrackingLoaded = true;
+    const raw = await orca.storage.get(STORAGE_RUNTIME_TRACKING_KEY).catch(() => null);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+    const normalized: Record<string, number> = {};
+    for (const [id, val] of Object.entries(raw as Record<string, unknown>)) {
+      if (!isValidEndpoint(id)) continue;
+      if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+        const ts = Math.round(val);
+        normalized[id] = ts;
+        if (!firstSeenAtMap.has(id)) {
+          firstSeenAtMap.set(id, ts);
+        }
+      }
+    }
+    lastSavedTrackingJson = JSON.stringify(normalized);
+  }
+
+  async function persistRuntimeTracking(orca: OrcaWorkerApi | null | undefined): Promise<void> {
+    if (!orca) return;
+    const next: Record<string, number> = {};
+    for (const [id, ts] of firstSeenAtMap.entries()) {
+      if (isValidEndpoint(id) && Number.isFinite(ts) && ts > 0) {
+        next[id] = Math.round(ts);
+      }
+    }
+    const json = JSON.stringify(next);
+    if (json === lastSavedTrackingJson) return;
+    lastSavedTrackingJson = json;
+    await orca.storage.set(STORAGE_RUNTIME_TRACKING_KEY, next as unknown as JsonValue).catch(() => {});
+  }
+
+  async function loadRuntimeAliases(orca: OrcaWorkerApi | null | undefined): Promise<RuntimeAliasesMap> {
+    if (runtimeAliasesCache !== null) return runtimeAliasesCache;
+    if (!orca) return {};
+    const raw = await orca.storage.get(STORAGE_RUNTIME_ALIASES_KEY).catch(() => null);
+    runtimeAliasesCache = sanitizeRuntimeAliases(raw);
+    return runtimeAliasesCache;
+  }
+
+  async function saveRuntimeAliases(orca: OrcaWorkerApi, aliases: RuntimeAliasesMap): Promise<void> {
+    runtimeAliasesCache = aliases;
+    await orca.storage.set(STORAGE_RUNTIME_ALIASES_KEY, aliases as unknown as JsonValue).catch(() => {});
+  }
+
+  async function pruneRuntimeAliases(orca: OrcaWorkerApi | null | undefined, activeIds: ReadonlySet<string>): Promise<void> {
+    if (!orca) return;
+    const aliases = await loadRuntimeAliases(orca);
+    let dirty = false;
+    for (const id of Object.keys(aliases)) {
+      if (!activeIds.has(id)) {
+        delete aliases[id];
+        dirty = true;
+      }
+    }
+    if (dirty) {
+      await saveRuntimeAliases(orca, aliases);
+    }
+  }
+
+  async function loadHardwareProfiles(orca: OrcaWorkerApi | null | undefined): Promise<HardwareProfilesMap> {
+    if (hardwareProfilesCache !== null) return hardwareProfilesCache;
+    if (!orca) return {};
+    const raw = await orca.storage.get(STORAGE_HARDWARE_PROFILES_KEY).catch(() => null);
+    hardwareProfilesCache = sanitizeHardwareProfiles(raw);
+    return hardwareProfilesCache;
+  }
+
+  async function saveHardwareProfiles(orca: OrcaWorkerApi, profiles: HardwareProfilesMap): Promise<void> {
+    hardwareProfilesCache = profiles;
+    await orca.storage.set(STORAGE_HARDWARE_PROFILES_KEY, profiles as unknown as JsonValue).catch(() => {});
+  }
+
+  async function recordBurnRateObservation(
+    orca: OrcaWorkerApi | null | undefined,
+    gen: number,
+    runtimes: readonly RuntimeSummary[],
+    account: ColabAccountInfo | null
+  ): Promise<HardwareProfilesMap> {
+    const profiles = await loadHardwareProfiles(orca);
+    if (!orca || gen !== authGeneration) return cloneHardwareProfiles(profiles);
+    if (
+      !account
+      || account.error
+      || typeof account.consumptionRateHourly !== 'number'
+      || !Number.isFinite(account.consumptionRateHourly)
+      || account.consumptionRateHourly < 0
+      || account.assignmentsCount !== runtimes.length
+    ) {
+      return cloneHardwareProfiles(profiles);
+    }
+
+    const totalRate = roundRateHourly(account.consumptionRateHourly);
+    const curIds = new Map<string, string>();
+    for (const rt of runtimes) {
+      const normalized = normalizeTargetAccelerator(rt.accelerator);
+      runtimeMetaCache.set(rt.id, { accelerator: normalized, highRam: Boolean(rt.highRam) });
+      curIds.set(rt.id, formatHardwareProfileKey(normalized, Boolean(rt.highRam)));
+    }
+
+    const updates = new Map<string, number>();
+    if (runtimes.length === 1 && totalRate > 0) {
+      const onlyKey = curIds.values().next().value as string;
+      updates.set(onlyKey, totalRate);
+    } else if (runtimes.length >= 2 && totalRate > 0) {
+      const distinctKeys = new Set(curIds.values());
+      if (distinctKeys.size === 1) {
+        const sharedKey = distinctKeys.values().next().value as string;
+        const perUnit = roundRateHourly(totalRate / runtimes.length);
+        if (perUnit > 0) updates.set(sharedKey, perUnit);
+      }
+    }
+
+    if (lastBurnSnapshot && lastBurnSnapshot.gen === gen) {
+      const prevIds = lastBurnSnapshot.ids;
+      const added: string[] = [];
+      const removed: string[] = [];
+      for (const id of curIds.keys()) {
+        if (!prevIds.has(id)) added.push(id);
+      }
+      for (const id of prevIds.keys()) {
+        if (!curIds.has(id)) removed.push(id);
+      }
+      if (added.length === 1 && removed.length === 0) {
+        const delta = roundRateHourly(totalRate - lastBurnSnapshot.totalRate);
+        const addedKey = curIds.get(added[0])!;
+        if (delta > 0 && !updates.has(addedKey)) {
+          updates.set(addedKey, delta);
+        }
+      } else if (removed.length === 1 && added.length === 0) {
+        const delta = roundRateHourly(lastBurnSnapshot.totalRate - totalRate);
+        const removedKey = prevIds.get(removed[0])!;
+        if (delta > 0 && !updates.has(removedKey)) {
+          updates.set(removedKey, delta);
+        }
+      }
+    }
+
+    lastBurnSnapshot = { gen, ids: curIds, totalRate };
+
+    let dirty = false;
+    const updatedAt = Math.round(nowFn());
+    for (const [key, rateHourly] of updates.entries()) {
+      const existing = profiles[key] ?? {};
+      if (existing.rateHourly !== rateHourly) {
+        profiles[key] = { ...existing, rateHourly, rateUpdatedAt: updatedAt };
+        dirty = true;
+        emitLog(orca, 'info', 'hardware.profile.rate', { key, rateHourly });
+      }
+    }
+
+    if (dirty) {
+      await saveHardwareProfiles(orca, profiles);
+    }
+    return cloneHardwareProfiles(profiles);
+  }
+
+  async function recordSpecObservations(
+    orca: OrcaWorkerApi,
+    entries: ReadonlyArray<[string, ResourceSnapshot | { error: string }]>
+  ): Promise<HardwareProfilesMap> {
+    const profiles = await loadHardwareProfiles(orca);
+    let dirty = false;
+    const updatedAt = Math.round(nowFn());
+
+    for (const [id, value] of entries) {
+      if ('error' in value) continue;
+      const meta = runtimeMetaCache.get(id);
+      if (!meta) continue;
+      const key = formatHardwareProfileKey(meta.accelerator, meta.highRam);
+      const existing = profiles[key] ?? {};
+      const next: LearnedHardwareProfile = { ...existing };
+      let entryDirty = false;
+
+      const mem = readPositiveFinite(value.memoryTotalBytes);
+      if (mem !== undefined && bytesChangedSignificantly(existing.memoryTotalBytes, mem)) {
+        next.memoryTotalBytes = Math.round(mem);
+        entryDirty = true;
+      }
+      const disk = readPositiveFinite(value.diskTotalBytes);
+      if (disk !== undefined && bytesChangedSignificantly(existing.diskTotalBytes, disk)) {
+        next.diskTotalBytes = Math.round(disk);
+        entryDirty = true;
+      }
+      if (Array.isArray(value.gpus) && value.gpus.length > 0) {
+        const gpuCount = value.gpus.length;
+        if (gpuCount <= 64 && existing.gpuCount !== gpuCount) {
+          next.gpuCount = gpuCount;
+          entryDirty = true;
+        }
+        const firstGpu = value.gpus[0];
+        if (firstGpu && typeof firstGpu === 'object') {
+          const gpuName = typeof firstGpu.name === 'string' && firstGpu.name.trim()
+            ? firstGpu.name.trim().slice(0, 120)
+            : undefined;
+          if (gpuName !== undefined && existing.gpuName !== gpuName) {
+            next.gpuName = gpuName;
+            entryDirty = true;
+          }
+          const gpuMem = readPositiveFinite(firstGpu.memoryTotalBytes);
+          if (gpuMem !== undefined && bytesChangedSignificantly(existing.gpuMemoryTotalBytes, gpuMem)) {
+            next.gpuMemoryTotalBytes = Math.round(gpuMem);
+            entryDirty = true;
+          }
+        }
+      }
+
+      if (entryDirty) {
+        next.specUpdatedAt = updatedAt;
+        profiles[key] = next;
+        dirty = true;
+        emitLog(orca, 'info', 'hardware.profile.spec', {
+          key,
+          ...(next.memoryTotalBytes !== undefined ? { memoryTotalBytes: next.memoryTotalBytes } : {}),
+          ...(next.diskTotalBytes !== undefined ? { diskTotalBytes: next.diskTotalBytes } : {}),
+          ...(next.gpuName !== undefined ? { gpuName: next.gpuName } : {}),
+          ...(next.gpuMemoryTotalBytes !== undefined ? { gpuMemoryTotalBytes: next.gpuMemoryTotalBytes } : {}),
+          ...(next.gpuCount !== undefined ? { gpuCount: next.gpuCount } : {}),
+        });
+      }
+    }
+
+    if (dirty) {
+      await saveHardwareProfiles(orca, profiles);
+    }
+    return cloneHardwareProfiles(profiles);
   }
 
   function syncAssignmentsIntoCaches(assignments: readonly ListedAssignment[], nowMs: number): RuntimeSummary[] {
@@ -215,6 +565,11 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       } else {
         proxyCache.delete(assignment.endpoint);
       }
+
+      runtimeMetaCache.set(assignment.endpoint, {
+        accelerator: normalizeTargetAccelerator(assignment.accelerator),
+        highRam: Boolean(assignment.highRam),
+      });
 
       let firstSeenAt = firstSeenAtMap.get(assignment.endpoint);
       if (firstSeenAt === undefined) {
@@ -237,6 +592,9 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     }
     for (const id of Array.from(firstSeenAtMap.keys())) {
       if (!activeIds.has(id)) firstSeenAtMap.delete(id);
+    }
+    for (const id of Array.from(runtimeMetaCache.keys())) {
+      if (!activeIds.has(id)) runtimeMetaCache.delete(id);
     }
 
     return summaries;
@@ -318,8 +676,12 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     lastAccountInfo = null;
     refreshPromise = null;
     clearRuntimeCaches();
+    runtimeAliasesCache = null;
+    lastSavedTrackingJson = '';
     await deleteSecret(orca, SECRET_TOKENS_KEY);
     await orca.storage.delete(STORAGE_PROFILE_KEY).catch(() => {});
+    await orca.storage.delete(STORAGE_RUNTIME_TRACKING_KEY).catch(() => {});
+    await orca.storage.delete(STORAGE_RUNTIME_ALIASES_KEY).catch(() => {});
   }
 
   async function loadProfile(orca: OrcaWorkerApi): Promise<StoredProfile | null> {
@@ -481,7 +843,13 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     if (gen !== authGeneration) {
       return { ok: false, runtimes: [], error: null };
     }
-    return { ok: true, runtimes: syncAssignmentsIntoCaches(res.assignments, nowFn()), error: null };
+    await ensureRuntimeTrackingLoaded(orca);
+    const summaries = syncAssignmentsIntoCaches(res.assignments, nowFn());
+    await Promise.all([
+      persistRuntimeTracking(orca),
+      pruneRuntimeAliases(orca, new Set(summaries.map(item => item.id))),
+    ]);
+    return { ok: true, runtimes: summaries, error: null };
   }
 
   async function refreshProxyCache(accessToken: string): Promise<{ ok: boolean; error?: string }> {
@@ -593,6 +961,8 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         runtime: RuntimeSummary;
         runtimes: RuntimeSummary[];
         account: ColabAccountInfo;
+        hardwareProfiles: HardwareProfilesMap;
+        runtimeAliases: RuntimeAliasesMap;
         notice?: string;
       }
     | {
@@ -605,6 +975,8 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         actualSpec?: VerifiedAssignmentSpec;
         runtimes?: RuntimeSummary[];
         account?: ColabAccountInfo;
+        hardwareProfiles: HardwareProfilesMap;
+        runtimeAliases: RuntimeAliasesMap;
         error: string;
       };
 
@@ -639,6 +1011,9 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         loadRuntimesSafe(params.accessToken, params.orca),
         loadAccountInfoSafe(params.accessToken),
       ]);
+      const hardwareProfiles = runtimeRes.ok
+        ? await recordBurnRateObservation(params.orca, gen, runtimeRes.runtimes, account)
+        : cloneHardwareProfiles(await loadHardwareProfiles(params.orca));
       emitLog(params.orca, 'warn', 'runtimes.provision.failed', {
         source: params.source,
         accelerator,
@@ -650,6 +1025,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         syncedRuntimeCount: runtimeRes.ok ? runtimeRes.runtimes.length : null,
         error: assignRes.error,
       });
+      const runtimeAliases = cloneRuntimeAliases(await loadRuntimeAliases(params.orca));
       return {
         ok: false,
         outcome: assignRes.outcome,
@@ -657,6 +1033,8 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         ...(assignRes.shouldPromptRecaptcha ? { shouldPromptRecaptcha: true } : {}),
         ...(runtimeRes.ok ? { runtimes: runtimeRes.runtimes } : {}),
         ...(account ? { account } : {}),
+        hardwareProfiles,
+        runtimeAliases,
         error: assignRes.error,
       };
     }
@@ -678,6 +1056,9 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         loadRuntimesSafe(params.accessToken, params.orca),
         loadAccountInfoSafe(params.accessToken),
       ]);
+      const hardwareProfiles = runtimeRes.ok
+        ? await recordBurnRateObservation(params.orca, gen, runtimeRes.runtimes, account)
+        : cloneHardwareProfiles(await loadHardwareProfiles(params.orca));
       emitLog(params.orca, 'warn', 'runtimes.provision.mismatch', {
         source: params.source,
         accelerator,
@@ -691,6 +1072,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         syncedRuntimeCount: runtimeRes.ok ? runtimeRes.runtimes.length : null,
         error: verifyRes.reason,
       });
+      const runtimeAliases = cloneRuntimeAliases(await loadRuntimeAliases(params.orca));
       return {
         ok: false,
         released: verifyRes.released,
@@ -699,6 +1081,8 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         actualSpec: verifyRes.actual,
         ...(runtimeRes.ok ? { runtimes: runtimeRes.runtimes } : {}),
         ...(account ? { account } : {}),
+        hardwareProfiles,
+        runtimeAliases,
         error: verifyRes.reason,
       };
     }
@@ -723,6 +1107,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       if (!firstSeenAtMap.has(endpoint)) {
         firstSeenAtMap.set(endpoint, fallbackFirstSeenAt);
       }
+      await persistRuntimeTracking(params.orca);
     }
 
     if (!runtime) {
@@ -737,6 +1122,15 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       };
       runtimes = [runtime, ...runtimes];
     }
+
+    if (gen === authGeneration) {
+      runtimeMetaCache.set(runtime.id, {
+        accelerator: normalizeTargetAccelerator(runtime.accelerator),
+        highRam: Boolean(runtime.highRam),
+      });
+    }
+
+    const hardwareProfiles = await recordBurnRateObservation(params.orca, gen, runtimes, account);
 
     let notice: string | undefined;
     if (params.allowSpecMismatch && !verifyRes.matched) {
@@ -763,11 +1157,14 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       syncedRuntimeCount: runtimes.length,
     });
 
+    const runtimeAliases = cloneRuntimeAliases(await loadRuntimeAliases(params.orca));
     return {
       ok: true,
       runtime,
       runtimes,
       account,
+      hardwareProfiles,
+      runtimeAliases,
       ...(notice ? { notice } : {}),
     };
   }
@@ -782,7 +1179,9 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       let account: ColabAccountInfo | null = null;
       let runtimes: RuntimeSummary[] = [];
       let runtimesError: string | null = null;
+      let hardwareProfiles: HardwareProfilesMap;
       if (auth.signedIn && auth.accessToken) {
+        const gen = authGeneration;
         const [accountRes, runtimeRes] = await Promise.all([
           loadAccountInfoSafe(auth.accessToken),
           loadRuntimesSafe(auth.accessToken, orca),
@@ -790,14 +1189,22 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         account = accountRes;
         runtimes = runtimeRes.runtimes;
         runtimesError = runtimeRes.error;
+        hardwareProfiles = runtimeRes.ok
+          ? await recordBurnRateObservation(orca, gen, runtimeRes.runtimes, account)
+          : cloneHardwareProfiles(await loadHardwareProfiles(orca));
+      } else {
+        hardwareProfiles = cloneHardwareProfiles(await loadHardwareProfiles(orca));
       }
 
+      const runtimeAliases = cloneRuntimeAliases(await loadRuntimeAliases(orca));
       return {
         signedIn: auth.signedIn,
         profile: auth.profile,
         account,
         runtimes,
         runtimesError,
+        hardwareProfiles,
+        runtimeAliases,
         authError: auth.error ?? null,
         pendingAuthUrl: pendingAuth?.authUrl ?? null,
         settings: {
@@ -822,14 +1229,21 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         };
       }
 
+      const gen = authGeneration;
       const [runtimeRes, account] = await Promise.all([
         loadRuntimesSafe(auth.tokens.accessToken, orca),
         loadAccountInfoSafe(auth.tokens.accessToken),
       ]);
+      const hardwareProfiles = runtimeRes.ok
+        ? await recordBurnRateObservation(orca, gen, runtimeRes.runtimes, account)
+        : cloneHardwareProfiles(await loadHardwareProfiles(orca));
+      const runtimeAliases = cloneRuntimeAliases(await loadRuntimeAliases(orca));
       return {
         signedIn: true,
         runtimes: runtimeRes.runtimes,
         account,
+        hardwareProfiles,
+        runtimeAliases,
         fetchedAt,
         ...(runtimeRes.error ? { error: runtimeRes.error } : {}),
       };
@@ -885,13 +1299,14 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
 
       const entries = await Promise.all(requestedIds.map(fetchOne));
       const account = lastAccountInfo;
+      const hardwareProfiles = await recordSpecObservations(orca, entries);
 
       const resources: Record<string, ResourceSnapshot | { error: string }> = {};
       for (const [id, value] of entries) {
         resources[id] = value;
       }
 
-      return { resources, account, fetchedAt };
+      return { resources, account, hardwareProfiles, fetchedAt };
     });
 
     orca.panels.handle('colab.runtimes.restart', async input => {
@@ -1070,6 +1485,8 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         highRam: requestedHighRam,
       });
 
+      const existingAliases = await loadRuntimeAliases(orca);
+      const inheritedAlias = existingAliases[id] ?? '';
       const releaseRes = await unassignRuntime({ fetchFn, accessToken, endpoint: id });
       if (!releaseRes.ok && releaseRes.status !== 404 && releaseRes.notFound !== true) {
         const error = releaseRes.error ?? 'Failed to release runtime';
@@ -1090,6 +1507,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
 
       proxyCache.delete(id);
       firstSeenAtMap.delete(id);
+      runtimeMetaCache.delete(id);
 
       emitLog(orca, 'info', 'runtimes.restartContainer.released', {
         oldId: id,
@@ -1150,9 +1568,20 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
           ...(prov.actualSpec ? { actualSpec: prov.actualSpec } : {}),
           ...(runtimes !== undefined ? { runtimes } : {}),
           ...(account ? { account } : {}),
+          hardwareProfiles: prov.hardwareProfiles,
+          runtimeAliases: prov.runtimeAliases,
           error: prov.error,
         };
       }
+
+      if (inheritedAlias && prov.runtime.id !== id) {
+        const aliases = await loadRuntimeAliases(orca);
+        aliases[prov.runtime.id] = inheritedAlias;
+        delete aliases[id];
+        await saveRuntimeAliases(orca, aliases);
+      }
+      await persistRuntimeTracking(orca);
+      const finalAliases = cloneRuntimeAliases(await loadRuntimeAliases(orca));
 
       emitLog(orca, 'info', 'runtimes.restartContainer.ok', {
         oldId: id,
@@ -1169,6 +1598,8 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         runtime: prov.runtime,
         runtimes: prov.runtimes,
         account: prov.account,
+        hardwareProfiles: prov.hardwareProfiles,
+        runtimeAliases: finalAliases,
         ...(prov.notice ? { notice: prov.notice } : {}),
       };
     });
@@ -1194,10 +1625,23 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       if (res.ok || res.status === 404 || res.notFound === true) {
         proxyCache.delete(id);
         firstSeenAtMap.delete(id);
+        const gen = authGeneration;
         const [runtimeRes, account] = await Promise.all([
           loadRuntimesSafe(accessToken, orca),
           loadAccountInfoSafe(accessToken),
         ]);
+        const hardwareProfiles = runtimeRes.ok
+          ? await recordBurnRateObservation(orca, gen, runtimeRes.runtimes, account)
+          : cloneHardwareProfiles(await loadHardwareProfiles(orca));
+        if (!runtimeRes.ok) {
+          const aliases = await loadRuntimeAliases(orca);
+          if (Object.prototype.hasOwnProperty.call(aliases, id)) {
+            delete aliases[id];
+            await saveRuntimeAliases(orca, aliases);
+          }
+          await persistRuntimeTracking(orca);
+        }
+        const runtimeAliases = cloneRuntimeAliases(await loadRuntimeAliases(orca));
         if (res.ok) {
           emitLog(orca, 'info', 'runtimes.release.ok', {
             id,
@@ -1209,6 +1653,8 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
             ok: true,
             ...(runtimeRes.ok ? { runtimes: runtimeRes.runtimes } : {}),
             ...(account ? { account } : {}),
+            hardwareProfiles,
+            runtimeAliases,
           };
         }
         emitLog(orca, 'warn', 'runtimes.release.not_found', {
@@ -1221,6 +1667,8 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
           ok: false,
           ...(runtimeRes.ok ? { runtimes: runtimeRes.runtimes } : {}),
           ...(account ? { account } : {}),
+          hardwareProfiles,
+          runtimeAliases,
           error: 'Runtime not found (HTTP 404)',
         };
       }
@@ -1233,6 +1681,29 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         error,
       });
       return { ok: false, error };
+    });
+
+    orca.panels.handle('colab.runtimes.rename', async input => {
+      const obj = asRecord(input);
+      const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+      if (!id || !isValidEndpoint(id)) {
+        return { ok: false, error: 'Invalid runtime ID' };
+      }
+      const cleanName = sanitizeRuntimeAlias(obj.name);
+      const aliases = await loadRuntimeAliases(orca);
+      if (cleanName) {
+        aliases[id] = cleanName;
+      } else {
+        delete aliases[id];
+      }
+      await saveRuntimeAliases(orca, aliases);
+      emitLog(orca, 'info', 'runtimes.rename.ok', { id, cleared: !cleanName });
+      return {
+        ok: true,
+        id,
+        ...(cleanName ? { name: cleanName } : {}),
+        runtimeAliases: cloneRuntimeAliases(aliases),
+      };
     });
 
     orca.panels.handle('colab.connectivity.check', async () => {
@@ -1317,10 +1788,15 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
           clearRuntimeCaches();
           const persisted = await storeTokens(orca, tokens);
           await orca.storage.set(STORAGE_PROFILE_KEY, profile as unknown as JsonValue);
+          const gen = authGeneration;
           const [account, runtimeRes] = await Promise.all([
             loadAccountInfoSafe(tokens.accessToken),
             loadRuntimesSafe(tokens.accessToken, orca),
           ]);
+          const hardwareProfiles = runtimeRes.ok
+            ? await recordBurnRateObservation(orca, gen, runtimeRes.runtimes, account)
+            : cloneHardwareProfiles(await loadHardwareProfiles(orca));
+          const runtimeAliases = cloneRuntimeAliases(await loadRuntimeAliases(orca));
           if (pendingAuth === currentSession) pendingAuth = null;
           orca.panels.post('colab.auth.changed', {
             signedIn: true,
@@ -1329,6 +1805,8 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
             account: account as unknown as JsonValue,
             runtimes: runtimeRes.runtimes as unknown as JsonValue,
             runtimesError: runtimeRes.error,
+            hardwareProfiles: hardwareProfiles as unknown as JsonValue,
+            runtimeAliases: runtimeAliases as unknown as JsonValue,
           });
         })
         .catch(async err => {
