@@ -46,6 +46,8 @@ const STORAGE_PROFILE_KEY = 'colab.auth.profile';
 const STORAGE_HARDWARE_PROFILES_KEY = 'colab.hardwareProfiles.v1';
 const STORAGE_RUNTIME_ALIASES_KEY = 'colab.runtimeAliases.v1';
 const STORAGE_RUNTIME_TRACKING_KEY = 'colab.runtimeTracking.v1';
+const STORAGE_SCHEDULED_RELEASES_KEY = 'colab.scheduledReleases.v1';
+const STORAGE_SCHEDULED_AUTO_APPLY_KEY = 'colab.scheduledAutoApply.v1';
 const SECRET_TOKENS_KEY = 'colab.oauth.tokens';
 const SECRET_CUSTOM_SECRET_KEY = 'colab.oauth.customSecret';
 
@@ -55,6 +57,15 @@ const MAX_RUNTIME_ALIAS_LENGTH = 40;
 
 const TOKEN_REFRESH_WINDOW_MS = 5 * 60 * 1000;
 const ASSIGN_RUNTIME_TIMEOUT_MS = 60_000;
+const SCHEDULE_MAX_TIMEOUT_MS = 60_000;
+const AUTO_APPLY_LATE_GRACE_MS = 5 * 60 * 1000;
+const AUTO_APPLY_DEFAULT_INTERVAL_SEC = 180;
+const AUTO_APPLY_MIN_INTERVAL_SEC = 60;
+const AUTO_APPLY_MAX_INTERVAL_SEC = 3600;
+const AUTO_APPLY_DEFAULT_MAX_ATTEMPTS = 10;
+const AUTO_APPLY_MIN_ATTEMPTS = 1;
+const AUTO_APPLY_MAX_ATTEMPTS = 100;
+const AUTO_APPLY_STOP_OUTCOMES = new Set(['captcha', 'quota', 'too_many', 'denylisted', 'mismatch']);
 
 export type StoredSettings = {
   authMode: AuthMode;
@@ -79,6 +90,42 @@ export type LearnedHardwareProfile = {
 
 export type HardwareProfilesMap = Record<string, LearnedHardwareProfile>;
 export type RuntimeAliasesMap = Record<string, string>;
+export type ScheduledReleasesMap = Record<string, number>;
+export type AutoApplyPhase = 'idle' | 'scheduled' | 'requesting' | 'waiting';
+export type AutoApplyState = {
+  active: boolean;
+  phase: AutoApplyPhase;
+  hw: string;
+  highRam: boolean;
+  allowSpecMismatch: boolean;
+  intervalSec: number;
+  maxAttempts: number;
+  attempt: number;
+  startAt: number | null;
+  nextAttemptAt: number | null;
+  attemptDeadlineAt: number | null;
+  cancelRequested: boolean;
+};
+export type ScheduleNoticeKind =
+  | 'release-ok'
+  | 'release-not-found'
+  | 'release-failed'
+  | 'auto-apply-ok'
+  | 'auto-apply-stopped'
+  | 'auto-apply-fatal'
+  | 'auto-apply-exhausted'
+  | 'auto-apply-expired';
+export type ScheduleNotice = {
+  seq: number;
+  kind: ScheduleNoticeKind;
+  runtimeId: string | null;
+  runtimeName: string | null;
+  attempt: number | null;
+  maxAttempts: number | null;
+  outcome: string | null;
+  message: string | null;
+  at: number;
+};
 
 export type StoredProfile = UserProfile & {
   authMode: AuthMode;
@@ -97,11 +144,15 @@ const DEFAULT_SETTINGS: StoredSettings = {
 };
 
 let activeAuthCleanup: (() => Promise<void>) | null = null;
+const activeScheduleCleanups = new Set<() => void>();
 
+export type TimerHandle = ReturnType<typeof setTimeout>;
 export type WorkerDeps = {
   fetchFn?: FetchLike;
   startLoopback?: typeof startLoopbackAuthServer;
   nowFn?: () => number;
+  setTimeoutFn?: (fn: () => void, ms: number) => TimerHandle;
+  clearTimeoutFn?: (handle: TimerHandle) => void;
 };
 
 function roundRateHourly(value: number): number {
@@ -195,6 +246,121 @@ function cloneRuntimeAliases(aliases: RuntimeAliasesMap): RuntimeAliasesMap {
   return out;
 }
 
+function clampScheduleInt(raw: unknown, min: number, max: number, fallback: number): number {
+  const n = typeof raw === 'number' ? raw : Number.parseInt(String(raw ?? '').trim(), 10);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+function createIdleAutoApply(overrides?: Partial<Pick<AutoApplyState, 'hw' | 'highRam' | 'allowSpecMismatch' | 'intervalSec' | 'maxAttempts'>>): AutoApplyState {
+  return {
+    active: false,
+    phase: 'idle',
+    hw: overrides?.hw ?? DEFAULT_SETTINGS.hw,
+    highRam: overrides?.highRam ?? DEFAULT_SETTINGS.highRam,
+    allowSpecMismatch: overrides?.allowSpecMismatch ?? DEFAULT_SETTINGS.allowSpecMismatch,
+    intervalSec: overrides?.intervalSec ?? AUTO_APPLY_DEFAULT_INTERVAL_SEC,
+    maxAttempts: overrides?.maxAttempts ?? AUTO_APPLY_DEFAULT_MAX_ATTEMPTS,
+    attempt: 0,
+    startAt: null,
+    nextAttemptAt: null,
+    attemptDeadlineAt: null,
+    cancelRequested: false,
+  };
+}
+
+function cloneAutoApply(state: AutoApplyState): AutoApplyState {
+  return {
+    active: Boolean(state.active),
+    phase: state.phase,
+    hw: state.hw,
+    highRam: Boolean(state.highRam),
+    allowSpecMismatch: Boolean(state.allowSpecMismatch),
+    intervalSec: state.intervalSec,
+    maxAttempts: state.maxAttempts,
+    attempt: state.attempt,
+    startAt: typeof state.startAt === 'number' && Number.isFinite(state.startAt) ? Math.round(state.startAt) : null,
+    nextAttemptAt: typeof state.nextAttemptAt === 'number' && Number.isFinite(state.nextAttemptAt) ? Math.round(state.nextAttemptAt) : null,
+    attemptDeadlineAt: typeof state.attemptDeadlineAt === 'number' && Number.isFinite(state.attemptDeadlineAt) ? Math.round(state.attemptDeadlineAt) : null,
+    cancelRequested: Boolean(state.cancelRequested),
+  };
+}
+
+function sanitizeScheduledReleases(raw: unknown): ScheduledReleasesMap {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: ScheduledReleasesMap = {};
+  for (const [id, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (!isValidEndpoint(id)) continue;
+    const ts = readPositiveFinite(val);
+    if (ts !== undefined) out[id] = Math.round(ts);
+  }
+  return out;
+}
+
+function cloneScheduledReleases(map: ScheduledReleasesMap): ScheduledReleasesMap {
+  const out: ScheduledReleasesMap = {};
+  for (const [id, ts] of Object.entries(map)) {
+    if (typeof ts === 'number' && Number.isFinite(ts) && ts > 0) {
+      out[id] = Math.round(ts);
+    }
+  }
+  return out;
+}
+
+function sanitizeStoredAutoApply(raw: unknown): AutoApplyState {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return createIdleAutoApply();
+  const obj = raw as Record<string, unknown>;
+  if (obj.active !== true) return createIdleAutoApply();
+  const hw = typeof obj.hw === 'string' && obj.hw.trim()
+    ? normalizeTargetAccelerator(obj.hw.trim())
+    : DEFAULT_SETTINGS.hw;
+  const highRam = Boolean(obj.highRam);
+  const allowSpecMismatch = Boolean(obj.allowSpecMismatch);
+  const intervalSec = clampScheduleInt(obj.intervalSec, AUTO_APPLY_MIN_INTERVAL_SEC, AUTO_APPLY_MAX_INTERVAL_SEC, AUTO_APPLY_DEFAULT_INTERVAL_SEC);
+  const maxAttempts = clampScheduleInt(obj.maxAttempts, AUTO_APPLY_MIN_ATTEMPTS, AUTO_APPLY_MAX_ATTEMPTS, AUTO_APPLY_DEFAULT_MAX_ATTEMPTS);
+  // Never auto-replay an interrupted in-flight POST ('requesting') across a worker restart.
+  if (obj.phase === 'scheduled') {
+    const startAt = readPositiveFinite(obj.startAt);
+    if (startAt === undefined) return createIdleAutoApply();
+    return {
+      active: true,
+      phase: 'scheduled',
+      hw,
+      highRam,
+      allowSpecMismatch,
+      intervalSec,
+      maxAttempts,
+      attempt: 0,
+      startAt: Math.round(startAt),
+      nextAttemptAt: null,
+      attemptDeadlineAt: null,
+      cancelRequested: false,
+    };
+  }
+  if (obj.phase === 'waiting') {
+    const nextAttemptAt = readPositiveFinite(obj.nextAttemptAt);
+    const attempt = clampScheduleInt(obj.attempt, 0, maxAttempts, 0);
+    if (nextAttemptAt === undefined || attempt < 1 || attempt >= maxAttempts) {
+      return createIdleAutoApply();
+    }
+    return {
+      active: true,
+      phase: 'waiting',
+      hw,
+      highRam,
+      allowSpecMismatch,
+      intervalSec,
+      maxAttempts,
+      attempt,
+      startAt: null,
+      nextAttemptAt: Math.round(nextAttemptAt),
+      attemptDeadlineAt: null,
+      cancelRequested: false,
+    };
+  }
+  return createIdleAutoApply();
+}
+
 function parseScopes(scope: string): string[] {
   return scope ? scope.split(/\s+/).filter(Boolean) : [];
 }
@@ -265,6 +431,14 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   const fetchFn = deps.fetchFn ?? fetch;
   const startLoopback = deps.startLoopback ?? startLoopbackAuthServer;
   const nowFn = deps.nowFn ?? Date.now;
+  const setTimeoutFn = deps.setTimeoutFn ?? ((fn: () => void, ms: number) => {
+    const handle = setTimeout(fn, ms);
+    if (handle && typeof (handle as { unref?: () => void }).unref === 'function') {
+      (handle as { unref: () => void }).unref();
+    }
+    return handle;
+  });
+  const clearTimeoutFn = deps.clearTimeoutFn ?? ((handle: TimerHandle) => clearTimeout(handle));
 
   let memoryTokens: TokenPayload | null = null;
   let memoryCustomSecret = '';
@@ -286,6 +460,17 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   let runtimeAliasesCache: RuntimeAliasesMap | null = null;
   let runtimeTrackingLoaded = false;
   let lastSavedTrackingJson = '';
+  let schedulesLoaded = false;
+  let scheduledReleasesCache: ScheduledReleasesMap = {};
+  let autoApplyState: AutoApplyState = createIdleAutoApply();
+  let lastScheduleNotice: ScheduleNotice | null = null;
+  let scheduleNoticeSeq = 0;
+  let scheduleTimer: TimerHandle | null = null;
+  let autoApplyRunId = 0;
+  let autoApplyAttemptRunning = false;
+  const releasingScheduledIds = new Set<string>();
+  let activeOrca: OrcaWorkerApi | null = null;
+  let disposed = false;
 
   function emitLog(
     _orca: OrcaWorkerApi | null | undefined,
@@ -406,6 +591,472 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     }
     if (dirty) {
       await saveRuntimeAliases(orca, aliases);
+    }
+  }
+
+  function clearScheduleTimer(): void {
+    if (scheduleTimer !== null) {
+      clearTimeoutFn(scheduleTimer);
+      scheduleTimer = null;
+    }
+  }
+
+  async function ensureSchedulesLoaded(orca: OrcaWorkerApi | null | undefined): Promise<void> {
+    if (schedulesLoaded || !orca) return;
+    const [rawReleases, rawAutoApply] = await Promise.all([
+      orca.storage.get(STORAGE_SCHEDULED_RELEASES_KEY).catch(() => null),
+      orca.storage.get(STORAGE_SCHEDULED_AUTO_APPLY_KEY).catch(() => null),
+    ]);
+    if (schedulesLoaded) return;
+    scheduledReleasesCache = sanitizeScheduledReleases(rawReleases);
+    autoApplyState = sanitizeStoredAutoApply(rawAutoApply);
+    schedulesLoaded = true;
+    // Normalize away any interrupted 'requesting' state so storage stays clean.
+    if (rawAutoApply && typeof rawAutoApply === 'object' && !Array.isArray(rawAutoApply)) {
+      const prevPhase = (rawAutoApply as Record<string, unknown>).phase;
+      if (prevPhase === 'requesting' && !autoApplyState.active) {
+        await orca.storage.delete(STORAGE_SCHEDULED_AUTO_APPLY_KEY).catch(() => {});
+      }
+    }
+  }
+
+  async function saveScheduledReleases(orca: OrcaWorkerApi): Promise<void> {
+    if (Object.keys(scheduledReleasesCache).length === 0) {
+      await orca.storage.delete(STORAGE_SCHEDULED_RELEASES_KEY).catch(() => {});
+      return;
+    }
+    await orca.storage.set(
+      STORAGE_SCHEDULED_RELEASES_KEY,
+      cloneScheduledReleases(scheduledReleasesCache) as unknown as JsonValue
+    ).catch(() => {});
+  }
+
+  async function saveAutoApplyState(orca: OrcaWorkerApi): Promise<void> {
+    if (!autoApplyState.active) {
+      await orca.storage.delete(STORAGE_SCHEDULED_AUTO_APPLY_KEY).catch(() => {});
+      return;
+    }
+    await orca.storage.set(
+      STORAGE_SCHEDULED_AUTO_APPLY_KEY,
+      cloneAutoApply(autoApplyState) as unknown as JsonValue
+    ).catch(() => {});
+  }
+
+  async function clearAllSchedules(orca: OrcaWorkerApi): Promise<void> {
+    clearScheduleTimer();
+    autoApplyRunId += 1;
+    schedulesLoaded = true;
+    scheduledReleasesCache = {};
+    autoApplyState = createIdleAutoApply();
+    lastScheduleNotice = null;
+    releasingScheduledIds.clear();
+    await Promise.all([
+      orca.storage.delete(STORAGE_SCHEDULED_RELEASES_KEY).catch(() => {}),
+      orca.storage.delete(STORAGE_SCHEDULED_AUTO_APPLY_KEY).catch(() => {}),
+    ]);
+  }
+
+  async function removeScheduledRelease(orca: OrcaWorkerApi, id: string): Promise<boolean> {
+    await ensureSchedulesLoaded(orca);
+    if (!Object.prototype.hasOwnProperty.call(scheduledReleasesCache, id)) {
+      return false;
+    }
+    delete scheduledReleasesCache[id];
+    await saveScheduledReleases(orca);
+    armScheduleTimer(orca);
+    return true;
+  }
+
+  async function pruneScheduledReleases(orca: OrcaWorkerApi | null | undefined, activeIds: ReadonlySet<string>): Promise<void> {
+    if (!orca) return;
+    await ensureSchedulesLoaded(orca);
+    let dirty = false;
+    for (const id of Object.keys(scheduledReleasesCache)) {
+      if (!activeIds.has(id) && !releasingScheduledIds.has(id)) {
+        delete scheduledReleasesCache[id];
+        dirty = true;
+      }
+    }
+    if (dirty) {
+      await saveScheduledReleases(orca);
+      armScheduleTimer(orca);
+    }
+  }
+
+  function makeScheduleNotice(
+    kind: ScheduleNoticeKind,
+    fields?: Partial<Omit<ScheduleNotice, 'seq' | 'kind' | 'at'>>
+  ): ScheduleNotice {
+    scheduleNoticeSeq += 1;
+    const notice: ScheduleNotice = {
+      seq: scheduleNoticeSeq,
+      kind,
+      runtimeId: fields?.runtimeId ?? null,
+      runtimeName: fields?.runtimeName ?? null,
+      attempt: typeof fields?.attempt === 'number' ? fields.attempt : null,
+      maxAttempts: typeof fields?.maxAttempts === 'number' ? fields.maxAttempts : null,
+      outcome: fields?.outcome ?? null,
+      message: fields?.message ? sanitizeLogMessage(fields.message) : null,
+      at: Math.round(nowFn()),
+    };
+    lastScheduleNotice = notice;
+    return notice;
+  }
+
+  function broadcastScheduleChanged(
+    orca: OrcaWorkerApi,
+    extra?: {
+      runtimes?: RuntimeSummary[];
+      account?: ColabAccountInfo | null;
+      hardwareProfiles?: HardwareProfilesMap;
+      runtimeAliases?: RuntimeAliasesMap;
+      notice?: ScheduleNotice | null;
+    }
+  ): void {
+    if (disposed) return;
+    const payload: Record<string, unknown> = {
+      scheduledReleases: cloneScheduledReleases(scheduledReleasesCache),
+      autoApply: cloneAutoApply(autoApplyState),
+    };
+    if (extra?.runtimes !== undefined) payload.runtimes = extra.runtimes;
+    if (extra?.account !== undefined && extra.account !== null) payload.account = extra.account;
+    if (extra?.hardwareProfiles !== undefined) payload.hardwareProfiles = extra.hardwareProfiles;
+    if (extra?.runtimeAliases !== undefined) payload.runtimeAliases = extra.runtimeAliases;
+    if (extra?.notice !== undefined && extra.notice !== null) payload.notice = extra.notice;
+    try {
+      orca.panels.post('colab.schedule.changed', payload as unknown as JsonValue);
+    } catch {
+      // Ignore posting errors when no panel is open.
+    }
+  }
+
+  function armScheduleTimer(orca: OrcaWorkerApi): void {
+    clearScheduleTimer();
+    if (disposed || activeOrca !== orca) return;
+    let earliest: number | null = null;
+    for (const [id, ts] of Object.entries(scheduledReleasesCache)) {
+      if (releasingScheduledIds.has(id)) continue;
+      if (earliest === null || ts < earliest) earliest = ts;
+    }
+    if (autoApplyState.active && !autoApplyAttemptRunning) {
+      if (autoApplyState.phase === 'scheduled' && autoApplyState.startAt !== null) {
+        if (earliest === null || autoApplyState.startAt < earliest) earliest = autoApplyState.startAt;
+      } else if (autoApplyState.phase === 'waiting' && autoApplyState.nextAttemptAt !== null) {
+        if (earliest === null || autoApplyState.nextAttemptAt < earliest) earliest = autoApplyState.nextAttemptAt;
+      }
+    }
+    if (earliest === null) return;
+    const delay = Math.max(0, Math.min(earliest - nowFn(), SCHEDULE_MAX_TIMEOUT_MS));
+    scheduleTimer = setTimeoutFn(() => {
+      scheduleTimer = null;
+      runScheduleTick(orca);
+    }, delay);
+  }
+
+  async function executeScheduledRelease(orca: OrcaWorkerApi, id: string, gen: number): Promise<void> {
+    try {
+      await ensureSchedulesLoaded(orca);
+      if (disposed || gen !== authGeneration) return;
+      if (!Object.prototype.hasOwnProperty.call(scheduledReleasesCache, id)) return;
+      delete scheduledReleasesCache[id];
+      await saveScheduledReleases(orca);
+
+      const aliases = await loadRuntimeAliases(orca);
+      const runtimeName = aliases[id] || id;
+      const settings = await loadSettings(orca);
+      const auth = await ensureValidTokens(orca, settings);
+      if (disposed || gen !== authGeneration) return;
+      if (!auth.tokens) {
+        const error = auth.error ?? 'Not signed in';
+        emitLog(orca, 'warn', 'runtimes.scheduledRelease.failed', { id, error });
+        const notice = makeScheduleNotice('release-failed', { runtimeId: id, runtimeName, message: error });
+        broadcastScheduleChanged(orca, { notice });
+        return;
+      }
+
+      const accessToken = auth.tokens.accessToken;
+      const res = await unassignRuntime({ fetchFn, accessToken, endpoint: id });
+      if (disposed || gen !== authGeneration) return;
+      if (res.ok || res.status === 404 || res.notFound === true) {
+        proxyCache.delete(id);
+        firstSeenAtMap.delete(id);
+        runtimeMetaCache.delete(id);
+        lastResources.delete(id);
+        if (lastRuntimes) {
+          lastRuntimes = lastRuntimes.filter(rt => rt.id !== id);
+        }
+        const [runtimeRes, account] = await Promise.all([
+          loadRuntimesSafe(accessToken, orca),
+          loadAccountInfoSafe(accessToken),
+        ]);
+        if (disposed || gen !== authGeneration) return;
+        const hardwareProfiles = runtimeRes.ok
+          ? await recordBurnRateObservation(orca, gen, runtimeRes.runtimes, account)
+          : cloneHardwareProfiles(await loadHardwareProfiles(orca));
+        if (!runtimeRes.ok) {
+          const curAliases = await loadRuntimeAliases(orca);
+          if (Object.prototype.hasOwnProperty.call(curAliases, id)) {
+            delete curAliases[id];
+            await saveRuntimeAliases(orca, curAliases);
+          }
+          await persistRuntimeTracking(orca);
+        }
+        const runtimeAliases = cloneRuntimeAliases(await loadRuntimeAliases(orca));
+        if (res.ok) {
+          emitLog(orca, 'info', 'runtimes.scheduledRelease.ok', { id });
+          const notice = makeScheduleNotice('release-ok', { runtimeId: id, runtimeName });
+          broadcastScheduleChanged(orca, {
+            ...(runtimeRes.ok ? { runtimes: runtimeRes.runtimes } : {}),
+            account,
+            hardwareProfiles,
+            runtimeAliases,
+            notice,
+          });
+        } else {
+          emitLog(orca, 'info', 'runtimes.scheduledRelease.not_found', { id });
+          const notice = makeScheduleNotice('release-not-found', { runtimeId: id, runtimeName });
+          broadcastScheduleChanged(orca, {
+            ...(runtimeRes.ok ? { runtimes: runtimeRes.runtimes } : {}),
+            account,
+            hardwareProfiles,
+            runtimeAliases,
+            notice,
+          });
+        }
+        return;
+      }
+
+      const error = res.error ?? 'Failed to release runtime';
+      emitLog(orca, 'warn', 'runtimes.scheduledRelease.failed', {
+        id,
+        ...(res.status !== undefined ? { status: res.status } : {}),
+        error,
+      });
+      const notice = makeScheduleNotice('release-failed', { runtimeId: id, runtimeName, message: error });
+      broadcastScheduleChanged(orca, { notice });
+    } catch (err) {
+      if (disposed || gen !== authGeneration) return;
+      const error = err instanceof Error ? err.message : String(err);
+      emitLog(orca, 'warn', 'runtimes.scheduledRelease.error', { id, error });
+      const notice = makeScheduleNotice('release-failed', { runtimeId: id, runtimeName: id, message: error });
+      broadcastScheduleChanged(orca, { notice });
+    } finally {
+      releasingScheduledIds.delete(id);
+      if (!disposed && activeOrca === orca) {
+        armScheduleTimer(orca);
+      }
+    }
+  }
+
+  async function executeAutoApplyAttempt(orca: OrcaWorkerApi, gen: number, runId: number): Promise<void> {
+    autoApplyAttemptRunning = true;
+    try {
+      if (disposed || gen !== authGeneration || runId !== autoApplyRunId || !autoApplyState.active) return;
+      const settings = await loadSettings(orca);
+      const auth = await ensureValidTokens(orca, settings);
+      if (disposed || gen !== authGeneration || runId !== autoApplyRunId || !autoApplyState.active) return;
+      if (!auth.tokens) {
+        const error = auth.error ?? 'Not signed in';
+        autoApplyState = createIdleAutoApply();
+        await saveAutoApplyState(orca);
+        const notice = makeScheduleNotice('auto-apply-fatal', { outcome: 'error', message: error });
+        broadcastScheduleChanged(orca, { notice });
+        return;
+      }
+      const accessToken = auth.tokens.accessToken;
+      if (lastRuntimes === null) {
+        await loadRuntimesSafe(accessToken, orca);
+        if (disposed || gen !== authGeneration || runId !== autoApplyRunId || !autoApplyState.active) return;
+      }
+      const beforeIds = new Set((lastRuntimes ?? []).map(r => r.id));
+      const accountInfo = lastAccountInfo ?? await loadAccountInfoSafe(accessToken);
+      if (disposed || gen !== authGeneration || runId !== autoApplyRunId || !autoApplyState.active) return;
+
+      const attempt = autoApplyState.attempt;
+      const maxAttempts = autoApplyState.maxAttempts;
+      const intervalSec = autoApplyState.intervalSec;
+      const prov = await provisionRuntime({
+        orca,
+        source: 'start',
+        accessToken,
+        requestedHw: autoApplyState.hw,
+        requestedHighRam: autoApplyState.highRam,
+        usedSettingsDefaultHighRam: false,
+        allowSpecMismatch: autoApplyState.allowSpecMismatch,
+        accountInfo,
+      });
+      if (disposed || gen !== authGeneration || runId !== autoApplyRunId || !autoApplyState.active) return;
+
+      const syncedRuntimes = prov.runtimes;
+      const created = prov.ok || (Array.isArray(syncedRuntimes) && syncedRuntimes.some(r => !beforeIds.has(r.id)));
+      const syncExtra = {
+        ...(syncedRuntimes !== undefined ? { runtimes: syncedRuntimes } : {}),
+        ...(prov.account ? { account: prov.account } : {}),
+        hardwareProfiles: prov.hardwareProfiles,
+        runtimeAliases: prov.runtimeAliases,
+      };
+
+      if (created) {
+        autoApplyState = createIdleAutoApply();
+        await saveAutoApplyState(orca);
+        const notice = makeScheduleNotice('auto-apply-ok', {
+          attempt,
+          maxAttempts,
+          runtimeId: prov.ok ? prov.runtime.id : null,
+        });
+        broadcastScheduleChanged(orca, { ...syncExtra, notice });
+        return;
+      }
+
+      if (autoApplyState.cancelRequested) {
+        autoApplyState = createIdleAutoApply();
+        await saveAutoApplyState(orca);
+        const notice = makeScheduleNotice('auto-apply-stopped', { attempt, maxAttempts });
+        broadcastScheduleChanged(orca, { ...syncExtra, notice });
+        return;
+      }
+
+      if (!prov.ok && (prov.shouldPromptRecaptcha || AUTO_APPLY_STOP_OUTCOMES.has(prov.outcome))) {
+        autoApplyState = createIdleAutoApply();
+        await saveAutoApplyState(orca);
+        const notice = makeScheduleNotice('auto-apply-fatal', {
+          attempt,
+          maxAttempts,
+          outcome: prov.shouldPromptRecaptcha ? 'captcha' : prov.outcome,
+          message: prov.mismatchReason ?? prov.error,
+        });
+        broadcastScheduleChanged(orca, { ...syncExtra, notice });
+        return;
+      }
+
+      if (attempt < maxAttempts) {
+        autoApplyState = {
+          ...autoApplyState,
+          phase: 'waiting',
+          nextAttemptAt: Math.round(nowFn() + intervalSec * 1000),
+          attemptDeadlineAt: null,
+        };
+        await saveAutoApplyState(orca);
+        // Silent mid-loop failure: omit notice so panel keeps waiting cleanly.
+        broadcastScheduleChanged(orca, syncExtra);
+        return;
+      }
+
+      autoApplyState = createIdleAutoApply();
+      await saveAutoApplyState(orca);
+      const notice = makeScheduleNotice('auto-apply-exhausted', {
+        attempt,
+        maxAttempts,
+        outcome: prov.ok ? null : prov.outcome,
+        message: prov.ok ? null : prov.error,
+      });
+      broadcastScheduleChanged(orca, { ...syncExtra, notice });
+    } catch (err) {
+      if (disposed || gen !== authGeneration || runId !== autoApplyRunId || !autoApplyState.active) return;
+      const error = err instanceof Error ? err.message : String(err);
+      const attempt = autoApplyState.attempt;
+      const maxAttempts = autoApplyState.maxAttempts;
+      if (!autoApplyState.cancelRequested && attempt < maxAttempts) {
+        autoApplyState = {
+          ...autoApplyState,
+          phase: 'waiting',
+          nextAttemptAt: Math.round(nowFn() + autoApplyState.intervalSec * 1000),
+          attemptDeadlineAt: null,
+        };
+        await saveAutoApplyState(orca);
+        broadcastScheduleChanged(orca);
+        return;
+      }
+      const wasCancelled = autoApplyState.cancelRequested;
+      autoApplyState = createIdleAutoApply();
+      await saveAutoApplyState(orca);
+      const notice = makeScheduleNotice(
+        wasCancelled ? 'auto-apply-stopped' : 'auto-apply-exhausted',
+        { attempt, maxAttempts, message: error }
+      );
+      broadcastScheduleChanged(orca, { notice });
+    } finally {
+      autoApplyAttemptRunning = false;
+      if (!disposed && activeOrca === orca) {
+        armScheduleTimer(orca);
+      }
+    }
+  }
+
+  function runScheduleTick(orca: OrcaWorkerApi): void {
+    if (disposed || activeOrca !== orca) return;
+    const now = nowFn();
+    const gen = authGeneration;
+
+    for (const [id, releaseAt] of Object.entries(scheduledReleasesCache)) {
+      if (releaseAt <= now && !releasingScheduledIds.has(id)) {
+        releasingScheduledIds.add(id);
+        void executeScheduledRelease(orca, id, gen);
+      }
+    }
+
+    if (autoApplyState.active && !autoApplyAttemptRunning) {
+      if (autoApplyState.phase === 'scheduled' && autoApplyState.startAt !== null && autoApplyState.startAt <= now) {
+        const missedMs = now - autoApplyState.startAt;
+        if (missedMs > AUTO_APPLY_LATE_GRACE_MS) {
+          emitLog(orca, 'warn', 'autoApply.expired', { missedMs });
+          autoApplyState = createIdleAutoApply();
+          const notice = makeScheduleNotice('auto-apply-expired');
+          void saveAutoApplyState(orca);
+          broadcastScheduleChanged(orca, { notice });
+        } else {
+          autoApplyRunId += 1;
+          const runId = autoApplyRunId;
+          autoApplyState = {
+            ...autoApplyState,
+            phase: 'requesting',
+            attempt: 1,
+            nextAttemptAt: null,
+            attemptDeadlineAt: Math.round(now + ASSIGN_RUNTIME_TIMEOUT_MS),
+          };
+          void saveAutoApplyState(orca);
+          broadcastScheduleChanged(orca);
+          void executeAutoApplyAttempt(orca, gen, runId);
+        }
+      } else if (autoApplyState.phase === 'waiting' && autoApplyState.nextAttemptAt !== null && autoApplyState.nextAttemptAt <= now) {
+        const missedMs = now - autoApplyState.nextAttemptAt;
+        if (missedMs > AUTO_APPLY_LATE_GRACE_MS) {
+          emitLog(orca, 'warn', 'autoApply.expired', { missedMs });
+          autoApplyState = createIdleAutoApply();
+          const notice = makeScheduleNotice('auto-apply-expired');
+          void saveAutoApplyState(orca);
+          broadcastScheduleChanged(orca, { notice });
+        } else {
+          const runId = autoApplyRunId;
+          autoApplyState = {
+            ...autoApplyState,
+            phase: 'requesting',
+            attempt: autoApplyState.attempt + 1,
+            nextAttemptAt: null,
+            attemptDeadlineAt: Math.round(now + ASSIGN_RUNTIME_TIMEOUT_MS),
+          };
+          void saveAutoApplyState(orca);
+          broadcastScheduleChanged(orca);
+          void executeAutoApplyAttempt(orca, gen, runId);
+        }
+      }
+    }
+
+    armScheduleTimer(orca);
+  }
+
+  async function restoreSchedulesIfSignedIn(orca: OrcaWorkerApi): Promise<void> {
+    await ensureSchedulesLoaded(orca);
+    if (disposed || activeOrca !== orca) return;
+    if (Object.keys(scheduledReleasesCache).length === 0 && !autoApplyState.active) return;
+    const [tokens, profile] = await Promise.all([
+      memoryTokens ? Promise.resolve(memoryTokens) : loadTokens(orca),
+      loadProfile(orca),
+    ]);
+    if (disposed || activeOrca !== orca) return;
+    const hasToken = Boolean(tokens && (nowFn() < tokens.expiresAt || tokens.refreshToken));
+    if (hasToken && profile && profile.email) {
+      armScheduleTimer(orca);
     }
   }
 
@@ -705,6 +1356,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     await orca.storage.delete(STORAGE_PROFILE_KEY).catch(() => {});
     await orca.storage.delete(STORAGE_RUNTIME_TRACKING_KEY).catch(() => {});
     await orca.storage.delete(STORAGE_RUNTIME_ALIASES_KEY).catch(() => {});
+    await clearAllSchedules(orca);
   }
 
   async function loadProfile(orca: OrcaWorkerApi): Promise<StoredProfile | null> {
@@ -868,9 +1520,11 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     }
     await ensureRuntimeTrackingLoaded(orca);
     const summaries = syncAssignmentsIntoCaches(res.assignments, nowFn());
+    const activeIdSet = new Set(summaries.map(item => item.id));
     await Promise.all([
       persistRuntimeTracking(orca),
-      pruneRuntimeAliases(orca, new Set(summaries.map(item => item.id))),
+      pruneRuntimeAliases(orca, activeIdSet),
+      pruneScheduledReleases(orca, activeIdSet),
     ]);
     if (gen === authGeneration) {
       setLastRuntimes(summaries);
@@ -1197,7 +1851,18 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   }
 
   return function activate(orca: OrcaWorkerApi) {
+    disposed = false;
+    activeOrca = orca;
+    const cleanup = () => {
+      disposed = true;
+      clearScheduleTimer();
+      if (activeOrca === orca) activeOrca = null;
+    };
+    activeScheduleCleanups.add(cleanup);
+    void restoreSchedulesIfSignedIn(orca);
+
     orca.panels.handle('colab.bootstrap', async input => {
+      await ensureSchedulesLoaded(orca);
       const fast = asRecord(input).fast === true;
       if (fast) {
         const [settings, storedSecret, hardwareProfilesRaw, runtimeAliasesRaw, profile] = await Promise.all([
@@ -1211,6 +1876,9 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         const hasCustomSecret = Boolean(storedSecret || memoryCustomSecret);
         const hasToken = Boolean(tokens && (nowFn() < tokens.expiresAt || tokens.refreshToken));
         const hasSession = Boolean(hasToken && profile && profile.email);
+        if (hasSession && scheduleTimer === null) {
+          armScheduleTimer(orca);
+        }
         return {
           signedIn: hasSession,
           profile: hasSession ? profile : null,
@@ -1220,6 +1888,9 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
           runtimesError: null,
           hardwareProfiles: cloneHardwareProfiles(hardwareProfilesRaw),
           runtimeAliases: cloneRuntimeAliases(runtimeAliasesRaw),
+          scheduledReleases: hasSession ? cloneScheduledReleases(scheduledReleasesCache) : {},
+          autoApply: hasSession ? cloneAutoApply(autoApplyState) : createIdleAutoApply(),
+          scheduleNotice: hasSession ? lastScheduleNotice : null,
           authError: null,
           pendingAuthUrl: pendingAuth?.authUrl ?? null,
           settings: {
@@ -1257,6 +1928,9 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       }
 
       const runtimeAliases = cloneRuntimeAliases(await loadRuntimeAliases(orca));
+      if (auth.signedIn && scheduleTimer === null) {
+        armScheduleTimer(orca);
+      }
       return {
         signedIn: auth.signedIn,
         profile: auth.profile,
@@ -1266,6 +1940,9 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         runtimesError,
         hardwareProfiles,
         runtimeAliases,
+        scheduledReleases: auth.signedIn ? cloneScheduledReleases(scheduledReleasesCache) : {},
+        autoApply: auth.signedIn ? cloneAutoApply(autoApplyState) : createIdleAutoApply(),
+        scheduleNotice: auth.signedIn ? lastScheduleNotice : null,
         authError: auth.error ?? null,
         pendingAuthUrl: pendingAuth?.authUrl ?? null,
         settings: {
@@ -1300,12 +1977,15 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         ? await recordBurnRateObservation(orca, gen, runtimeRes.runtimes, account)
         : cloneHardwareProfiles(await loadHardwareProfiles(orca));
       const runtimeAliases = cloneRuntimeAliases(await loadRuntimeAliases(orca));
+      await ensureSchedulesLoaded(orca);
       return {
         signedIn: true,
         runtimes: runtimeRes.runtimes,
         account,
         hardwareProfiles,
         runtimeAliases,
+        scheduledReleases: cloneScheduledReleases(scheduledReleasesCache),
+        autoApply: cloneAutoApply(autoApplyState),
         fetchedAt,
         ...(runtimeRes.error ? { error: runtimeRes.error } : {}),
       };
@@ -1578,6 +2258,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       if (lastRuntimes) {
         lastRuntimes = lastRuntimes.filter(rt => rt.id !== id);
       }
+      await removeScheduledRelease(orca, id);
 
       emitLog(orca, 'info', 'runtimes.restartContainer.released', {
         oldId: id,
@@ -1640,6 +2321,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
           ...(account ? { account } : {}),
           hardwareProfiles: prov.hardwareProfiles,
           runtimeAliases: prov.runtimeAliases,
+          scheduledReleases: cloneScheduledReleases(scheduledReleasesCache),
           error: prov.error,
         };
       }
@@ -1670,6 +2352,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         account: prov.account,
         hardwareProfiles: prov.hardwareProfiles,
         runtimeAliases: finalAliases,
+        scheduledReleases: cloneScheduledReleases(scheduledReleasesCache),
         ...(prov.notice ? { notice: prov.notice } : {}),
       };
     });
@@ -1695,6 +2378,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       if (res.ok || res.status === 404 || res.notFound === true) {
         proxyCache.delete(id);
         firstSeenAtMap.delete(id);
+        await removeScheduledRelease(orca, id);
         const gen = authGeneration;
         const [runtimeRes, account] = await Promise.all([
           loadRuntimesSafe(accessToken, orca),
@@ -1725,6 +2409,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
             ...(account ? { account } : {}),
             hardwareProfiles,
             runtimeAliases,
+            scheduledReleases: cloneScheduledReleases(scheduledReleasesCache),
           };
         }
         emitLog(orca, 'warn', 'runtimes.release.not_found', {
@@ -1739,6 +2424,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
           ...(account ? { account } : {}),
           hardwareProfiles,
           runtimeAliases,
+          scheduledReleases: cloneScheduledReleases(scheduledReleasesCache),
           error: 'Runtime not found (HTTP 404)',
         };
       }
@@ -1773,6 +2459,182 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         id,
         ...(cleanName ? { name: cleanName } : {}),
         runtimeAliases: cloneRuntimeAliases(aliases),
+      };
+    });
+
+    orca.panels.handle('colab.schedule.release.set', async input => {
+      const obj = asRecord(input);
+      const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+      if (!id || !isValidEndpoint(id)) {
+        return { ok: false, error: 'Invalid runtime ID' };
+      }
+      const tokens = memoryTokens ?? await loadTokens(orca);
+      const hasToken = Boolean(tokens && (nowFn() < tokens.expiresAt || tokens.refreshToken));
+      if (!hasToken) {
+        return { ok: false, error: 'Not signed in' };
+      }
+      const releaseAt = readPositiveFinite(obj.releaseAt);
+      if (releaseAt === undefined || Math.round(releaseAt) <= nowFn()) {
+        return { ok: false, code: 'past_time', error: 'Release time must be in the future' };
+      }
+      await ensureSchedulesLoaded(orca);
+      scheduledReleasesCache[id] = Math.round(releaseAt);
+      await saveScheduledReleases(orca);
+      armScheduleTimer(orca);
+      emitLog(orca, 'info', 'schedule.release.set', { id, releaseAt: scheduledReleasesCache[id] });
+      broadcastScheduleChanged(orca);
+      return {
+        ok: true,
+        scheduledReleases: cloneScheduledReleases(scheduledReleasesCache),
+        autoApply: cloneAutoApply(autoApplyState),
+      };
+    });
+
+    orca.panels.handle('colab.schedule.release.clear', async input => {
+      const obj = asRecord(input);
+      const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+      if (!id || !isValidEndpoint(id)) {
+        return { ok: false, error: 'Invalid runtime ID' };
+      }
+      const removed = await removeScheduledRelease(orca, id);
+      if (removed) {
+        emitLog(orca, 'info', 'schedule.release.clear', { id });
+        broadcastScheduleChanged(orca);
+      }
+      return {
+        ok: true,
+        scheduledReleases: cloneScheduledReleases(scheduledReleasesCache),
+        autoApply: cloneAutoApply(autoApplyState),
+      };
+    });
+
+    orca.panels.handle('colab.schedule.autoApply.start', async input => {
+      const obj = asRecord(input);
+      const tokens = memoryTokens ?? await loadTokens(orca);
+      const hasToken = Boolean(tokens && (nowFn() < tokens.expiresAt || tokens.refreshToken));
+      if (!hasToken) {
+        return { ok: false, error: 'Not signed in' };
+      }
+      await ensureSchedulesLoaded(orca);
+      if (autoApplyState.active) {
+        return {
+          ok: false,
+          code: 'already_active',
+          error: 'Auto-apply is already active',
+          scheduledReleases: cloneScheduledReleases(scheduledReleasesCache),
+          autoApply: cloneAutoApply(autoApplyState),
+        };
+      }
+      const now = nowFn();
+      let startAt: number | null = null;
+      if (obj.startAt !== null && obj.startAt !== undefined) {
+        const parsed = readPositiveFinite(obj.startAt);
+        if (parsed === undefined || Math.round(parsed) <= now) {
+          return { ok: false, code: 'past_time', error: 'Start time must be in the future' };
+        }
+        startAt = Math.round(parsed);
+      }
+      const settings = await loadSettings(orca);
+      const hw = typeof obj.hw === 'string' && obj.hw.trim()
+        ? normalizeTargetAccelerator(obj.hw.trim())
+        : normalizeTargetAccelerator(settings.hw);
+      const highRam = typeof obj.highRam === 'boolean' ? obj.highRam : settings.highRam;
+      const allowSpecMismatch = typeof obj.allowSpecMismatch === 'boolean'
+        ? obj.allowSpecMismatch
+        : settings.allowSpecMismatch;
+      const intervalSec = clampScheduleInt(
+        obj.intervalSec,
+        AUTO_APPLY_MIN_INTERVAL_SEC,
+        AUTO_APPLY_MAX_INTERVAL_SEC,
+        AUTO_APPLY_DEFAULT_INTERVAL_SEC
+      );
+      const maxAttempts = clampScheduleInt(
+        obj.maxAttempts,
+        AUTO_APPLY_MIN_ATTEMPTS,
+        AUTO_APPLY_MAX_ATTEMPTS,
+        AUTO_APPLY_DEFAULT_MAX_ATTEMPTS
+      );
+
+      autoApplyRunId += 1;
+      const runId = autoApplyRunId;
+      const gen = authGeneration;
+      if (startAt !== null) {
+        autoApplyState = {
+          active: true,
+          phase: 'scheduled',
+          hw,
+          highRam,
+          allowSpecMismatch,
+          intervalSec,
+          maxAttempts,
+          attempt: 0,
+          startAt,
+          nextAttemptAt: null,
+          attemptDeadlineAt: null,
+          cancelRequested: false,
+        };
+        await saveAutoApplyState(orca);
+        armScheduleTimer(orca);
+        emitLog(orca, 'info', 'schedule.autoApply.scheduled', { hw, highRam, intervalSec, maxAttempts, startAt });
+        broadcastScheduleChanged(orca);
+      } else {
+        autoApplyState = {
+          active: true,
+          phase: 'requesting',
+          hw,
+          highRam,
+          allowSpecMismatch,
+          intervalSec,
+          maxAttempts,
+          attempt: 1,
+          startAt: null,
+          nextAttemptAt: null,
+          attemptDeadlineAt: Math.round(now + ASSIGN_RUNTIME_TIMEOUT_MS),
+          cancelRequested: false,
+        };
+        await saveAutoApplyState(orca);
+        emitLog(orca, 'info', 'schedule.autoApply.started', { hw, highRam, intervalSec, maxAttempts });
+        broadcastScheduleChanged(orca);
+        void executeAutoApplyAttempt(orca, gen, runId);
+      }
+      return {
+        ok: true,
+        scheduledReleases: cloneScheduledReleases(scheduledReleasesCache),
+        autoApply: cloneAutoApply(autoApplyState),
+      };
+    });
+
+    orca.panels.handle('colab.schedule.autoApply.stop', async () => {
+      await ensureSchedulesLoaded(orca);
+      if (!autoApplyState.active) {
+        return {
+          ok: true,
+          stoppedImmediately: true,
+          scheduledReleases: cloneScheduledReleases(scheduledReleasesCache),
+          autoApply: cloneAutoApply(autoApplyState),
+        };
+      }
+      if (autoApplyState.phase === 'requesting') {
+        autoApplyState = { ...autoApplyState, cancelRequested: true };
+        broadcastScheduleChanged(orca);
+        return {
+          ok: true,
+          stoppedImmediately: false,
+          scheduledReleases: cloneScheduledReleases(scheduledReleasesCache),
+          autoApply: cloneAutoApply(autoApplyState),
+        };
+      }
+      autoApplyRunId += 1;
+      autoApplyState = createIdleAutoApply();
+      await saveAutoApplyState(orca);
+      armScheduleTimer(orca);
+      emitLog(orca, 'info', 'schedule.autoApply.stopped', {});
+      broadcastScheduleChanged(orca);
+      return {
+        ok: true,
+        stoppedImmediately: true,
+        scheduledReleases: cloneScheduledReleases(scheduledReleasesCache),
+        autoApply: cloneAutoApply(autoApplyState),
       };
     });
 
@@ -1856,6 +2718,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
           refreshPromise = null;
           lastAccountInfo = null;
           clearRuntimeCaches();
+          await clearAllSchedules(orca);
           const persisted = await storeTokens(orca, tokens);
           await orca.storage.set(STORAGE_PROFILE_KEY, profile as unknown as JsonValue);
           const gen = authGeneration;
@@ -1877,6 +2740,8 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
             runtimesError: runtimeRes.error,
             hardwareProfiles: hardwareProfiles as unknown as JsonValue,
             runtimeAliases: runtimeAliases as unknown as JsonValue,
+            scheduledReleases: {},
+            autoApply: createIdleAutoApply() as unknown as JsonValue,
           });
         })
         .catch(async err => {
@@ -1912,6 +2777,10 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
 }
 
 export async function deactivate() {
+  for (const cleanup of activeScheduleCleanups) {
+    try { cleanup(); } catch {}
+  }
+  activeScheduleCleanups.clear();
   if (activeAuthCleanup) {
     await activeAuthCleanup().catch(() => {});
   }

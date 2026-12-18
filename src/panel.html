@@ -373,7 +373,8 @@
 
     .btn-colab:hover:not(:disabled) { filter: brightness(1.06); }
     #btn-start-runtime,
-    #btn-auto-apply { font-variant-numeric: tabular-nums; }
+    #btn-auto-apply,
+    .btn-schedule-release { font-variant-numeric: tabular-nums; }
 
     .auto-apply-box {
       display: flex;
@@ -412,6 +413,28 @@
       width: 100%;
     }
 
+    .auto-apply-schedule-row {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      min-width: 0;
+    }
+
+    .auto-apply-field-full {
+      flex: 1 1 auto;
+    }
+
+    .auto-apply-clear-btn {
+      width: 24px;
+      height: 24px;
+      font-size: 15px;
+      line-height: 1;
+      flex: none;
+    }
+
+    html.dark input[type="datetime-local"] { color-scheme: dark; }
+    html.light input[type="datetime-local"] { color-scheme: light; }
+
     .btn-primary {
       background: var(--primary);
       color: var(--primary-fg);
@@ -434,6 +457,15 @@
     }
 
     .btn-danger:hover:not(:disabled) { filter: brightness(1.05); }
+
+    .btn-danger-solid {
+      background: linear-gradient(135deg, #ef4444, #dc2626);
+      color: #ffffff;
+      border-color: transparent;
+      box-shadow: 0 2px 8px rgb(220 38 38 / 28%);
+    }
+
+    .btn-danger-solid:hover:not(:disabled) { filter: brightness(1.06); }
 
     .btn-warn {
       background: var(--warn-soft);
@@ -463,6 +495,13 @@
     }
 
     /* Alert Banner */
+    .alerts-dock {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-top: auto;
+    }
+
     .alert {
       display: flex;
       align-items: flex-start;
@@ -493,6 +532,12 @@
     .alert-title {
       font-weight: 700;
       color: var(--danger);
+    }
+
+    .alert-list {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
     }
 
     /* Toast */
@@ -781,27 +826,6 @@
       line-height: 1.35;
     }
 
-    .runtime-error {
-      padding: 7px 9px;
-      border-radius: 7px;
-      border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
-      background: var(--danger-soft);
-      color: var(--danger);
-      font-size: 12px;
-      overflow-wrap: anywhere;
-    }
-
-    .metric-error {
-      grid-column: 1 / -1;
-      padding: 6px 8px;
-      border-radius: 7px;
-      border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
-      background: var(--warn-soft);
-      color: var(--warn);
-      font-size: 12px;
-      overflow-wrap: anywhere;
-    }
-
     .hw-spec {
       font-size: 11.5px;
       color: var(--muted);
@@ -1046,7 +1070,7 @@
     }
 
     .container-actions .btn[aria-pressed="true"] {
-      box-shadow: inset 0 0 0 1px currentColor;
+      box-shadow: inset 0 0 0 2px currentColor;
     }
 
     .container-confirm {
@@ -1304,21 +1328,6 @@
     </header>
 
     <main class="content">
-      <!-- Error Banner (shown in error preview state) -->
-      <div class="alert" id="error-banner" role="alert" hidden>
-        <svg class="alert-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-          <circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/>
-        </svg>
-        <div class="alert-body">
-          <div class="alert-title" id="error-title" data-i18n="err-title">无法连接 Colab 服务</div>
-          <div id="error-desc" data-i18n="err-desc">请求 Colab 服务失败，请检查网络连接或重试。</div>
-          <div class="btn-row">
-            <button class="btn btn-secondary btn-sm" id="btn-error-recheck" type="button" data-action="recheck" data-i18n="err-recheck">重新检测</button>
-            <button class="btn btn-secondary btn-sm" id="btn-error-dismiss" type="button" data-i18n="err-dismiss" hidden>关闭</button>
-          </div>
-        </div>
-      </div>
-
       <!-- WORKSPACE -->
       <section class="view" id="view-workspace">
         <!-- Sign-in & Colab Connectivity Card -->
@@ -1423,7 +1432,14 @@
                   <input class="input auto-apply-input" id="input-retry-max" type="number" min="1" max="100" step="1" value="10" inputmode="numeric">
                 </label>
               </div>
-              <button class="btn btn-colab btn-full" id="btn-auto-apply" type="button" data-i18n="btn-auto-apply">循环启动colab</button>
+              <div class="auto-apply-schedule-row">
+                <label class="auto-apply-field auto-apply-field-full">
+                  <span class="auto-apply-label" data-i18n="label-retry-start-at">开始时间</span>
+                  <input class="input auto-apply-input" id="input-retry-start-at" type="datetime-local">
+                </label>
+                <button class="icon-btn auto-apply-clear-btn" id="btn-clear-retry-start-at" type="button" title="清空开始时间" aria-label="清空开始时间" hidden>×</button>
+              </div>
+              <button class="btn btn-colab btn-full" id="btn-auto-apply" type="button" data-i18n="btn-auto-apply">定时循环启动</button>
             </div>
           </div>
         </article>
@@ -1447,10 +1463,50 @@
             <span class="hw-rate" id="active-burn-rate"></span>
             <span class="session-stat-val cu" id="active-total-cost"></span>
           </div>
-          <div class="runtime-error" id="runtimes-error" role="alert" hidden></div>
           <div class="container-card-list" id="active-container-list"></div>
         </article>
 
+      </section>
+
+      <!-- Unified bottom alerts dock -->
+      <section class="alerts-dock" id="alerts-dock" aria-live="polite" hidden>
+        <div class="alert" id="error-banner" role="alert" hidden>
+          <svg class="alert-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/>
+          </svg>
+          <div class="alert-body">
+            <div class="alert-title" id="error-title" data-i18n="err-title">无法连接 Colab 服务</div>
+            <div id="error-desc" data-i18n="err-desc">请求 Colab 服务失败，请检查网络连接或重试。</div>
+            <div class="btn-row">
+              <button class="btn btn-secondary btn-sm" id="btn-error-recheck" type="button" data-action="recheck" data-i18n="err-recheck">重新检测</button>
+              <button class="btn btn-secondary btn-sm" id="btn-error-dismiss" type="button" data-i18n="err-dismiss" hidden>关闭</button>
+            </div>
+          </div>
+        </div>
+        <div class="alert" id="runtimes-error" role="alert" hidden>
+          <svg class="alert-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/>
+          </svg>
+          <div class="alert-body">
+            <div class="alert-title" data-i18n="err-runtimes-title">获取容器列表失败</div>
+            <div id="runtimes-error-desc"></div>
+            <div class="btn-row">
+              <button class="btn btn-secondary btn-sm" id="btn-runtimes-error-dismiss" type="button" data-i18n="err-dismiss">关闭</button>
+            </div>
+          </div>
+        </div>
+        <div class="alert" id="metric-errors-banner" role="alert" hidden>
+          <svg class="alert-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/>
+          </svg>
+          <div class="alert-body">
+            <div class="alert-title" data-i18n="err-metrics-title">容器状态异常</div>
+            <div class="alert-list" id="metric-errors-desc"></div>
+            <div class="btn-row">
+              <button class="btn btn-secondary btn-sm" id="btn-metric-errors-dismiss" type="button" data-i18n="err-dismiss">关闭</button>
+            </div>
+          </div>
+        </div>
       </section>
     </main>
   </div>
@@ -1521,6 +1577,8 @@
           'err-title': '无法连接 Colab 服务',
           'err-auth-title': '登录或认证失败',
           'err-general-title': '操作失败',
+          'err-runtimes-title': '获取容器列表失败',
+          'err-metrics-title': '容器状态异常',
           'err-desc': '请求 Colab 服务失败，请检查网络连接或重试。',
           'err-recheck': '重新检测',
           'auth-loading': '加载中…',
@@ -1562,17 +1620,29 @@
           'opt-drive-desc': '勾选后仅在登录时请求 drive.file 授权；实际挂载 Drive 仍需在 Colab 网页端完成',
           'drive-authorized': '已授权',
           'drive-unauthorized': '未授权（需勾选重登）',
-          'btn-start-rt': '启动colab',
+          'btn-start-rt': '立即启动',
           'btn-starting-rt': '启动中...',
           'btn-starting-label': '启动中',
           'btn-confirming-rt': '确认结果中...',
           'label-retry-interval': '间隔(秒)',
           'label-retry-max': '最大次数',
-          'btn-auto-apply': '循环启动colab',
+          'label-retry-start-at': '开始时间',
+          'btn-clear-retry-start-at': '清空开始时间',
+          'btn-auto-apply': '定时循环启动',
+          'btn-auto-apply-scheduled': '定时循环启动',
           'toast-auto-apply-stopped': '已停止自动申请',
           'toast-auto-apply-stopping': '当前请求结束后将停止',
+          'toast-auto-apply-scheduled': '已设定定时循环启动',
           'auto-apply-exhausted': '已达到最大尝试次数，仍未申请到容器',
+          'auto-apply-expired': '定时循环启动已超过开始时间 5 分钟，已自动取消',
           'auto-apply-halted-prefix': '已停止自动申请：',
+          'err-schedule-past': '时间必须晚于当前本机时间',
+          'err-schedule-invalid': '请选择有效的本机时间',
+          'schedule-release-title': '定时释放',
+          'label-release-at': '释放时间',
+          'btn-clear-release-at': '清空释放时间',
+          'toast-schedule-release-saved': '已设定定时释放',
+          'toast-schedule-release-cleared': '已取消定时释放',
           'btn-refresh-account': '刷新剩余算力',
           'btn-refresh-runtimes': '刷新容器列表',
           'btn-open-colab': '终端',
@@ -1624,6 +1694,8 @@
           'err-title': 'Cannot reach Colab API',
           'err-auth-title': 'Authentication error',
           'err-general-title': 'Request error',
+          'err-runtimes-title': 'Failed to load runtimes',
+          'err-metrics-title': 'Container metrics warning',
           'err-desc': 'Failed to reach Colab service. Check network connection and try again.',
           'err-recheck': 'Recheck',
           'auth-loading': 'Loading…',
@@ -1665,17 +1737,29 @@
           'opt-drive-desc': 'Requests the drive.file OAuth scope at sign-in; actual Drive mounting is still done inside Colab web',
           'drive-authorized': 'Granted',
           'drive-unauthorized': 'Not granted · Re-sign in',
-          'btn-start-rt': 'Launch Colab',
+          'btn-start-rt': 'Start Now',
           'btn-starting-rt': 'Launching...',
           'btn-starting-label': 'Launching',
           'btn-confirming-rt': 'Confirming...',
           'label-retry-interval': 'Interval (s)',
           'label-retry-max': 'Max tries',
-          'btn-auto-apply': 'Loop Launch Colab',
+          'label-retry-start-at': 'Start time',
+          'btn-clear-retry-start-at': 'Clear start time',
+          'btn-auto-apply': 'Schedule Loop Launch',
+          'btn-auto-apply-scheduled': 'Schedule Loop Launch',
           'toast-auto-apply-stopped': 'Stopped auto apply',
           'toast-auto-apply-stopping': 'Will stop after current attempt',
+          'toast-auto-apply-scheduled': 'Scheduled loop launch',
           'auto-apply-exhausted': 'Reached max attempts without getting a runtime',
+          'auto-apply-expired': 'Scheduled loop launch missed start time by over 5 minutes and was cancelled',
           'auto-apply-halted-prefix': 'Stopped auto apply: ',
+          'err-schedule-past': 'Time must be in the future',
+          'err-schedule-invalid': 'Please select a valid local time',
+          'schedule-release-title': 'Scheduled Release',
+          'label-release-at': 'Release time',
+          'btn-clear-release-at': 'Clear release time',
+          'toast-schedule-release-saved': 'Scheduled release saved',
+          'toast-schedule-release-cleared': 'Scheduled release cancelled',
           'btn-refresh-account': 'Refresh balance',
           'btn-refresh-runtimes': 'Refresh runtimes',
           'btn-open-colab': 'Terminal',
@@ -1944,13 +2028,20 @@
         launchDeadlineAt: null,
         autoApply: {
           active: false,
-          phase: 'idle', // 'idle' | 'requesting' | 'waiting'
+          phase: 'idle', // 'idle' | 'scheduled' | 'requesting' | 'waiting'
+          hw: 'T4',
+          highRam: true,
+          allowSpecMismatch: false,
           attempt: 0,
           maxAttempts: AUTO_APPLY_DEFAULT_MAX_ATTEMPTS,
           intervalSec: AUTO_APPLY_DEFAULT_INTERVAL_SEC,
+          startAt: null,
           nextAttemptAt: null,
+          attemptDeadlineAt: null,
           cancelRequested: false
         },
+        scheduledReleases: Object.create(null),
+        releaseAtDraftById: Object.create(null),
         hw: 'T4',
         highRam: true,
         allowSpecMismatch: false,
@@ -1967,6 +2058,7 @@
         nextContainerSeq: 1,
         containers: [],
         resourcesById: Object.create(null),
+        dismissedMetricErrorKeys: new Set(),
         pendingReleaseIds: new Set(),
         pendingRestartContainerIds: new Set(),
         restartingIds: new Set(),
@@ -1988,10 +2080,9 @@
       let launchCountdownTimer = null;
       let lastLaunchCountdownSec = null;
       let isRenderingContainers = false;
-      let autoApplyRunId = 0;
-      let autoApplyWaitTimer = null;
+      let pendingContainersRender = false;
       let autoApplyTickTimer = null;
-      let autoApplyWaitResolve = null;
+      let lastSeenScheduleNoticeKey = '';
 
       function createEl(tag, className, text) {
         const el = document.createElement(tag);
@@ -2029,6 +2120,51 @@
         return `${h}:${m}:${s}`;
       }
 
+      function formatCountdown(ms) {
+        const totalSec = Math.max(0, Math.ceil(ms / 1000));
+        const h = String(Math.floor(totalSec / 3600)).padStart(2, '0');
+        const m = String(Math.floor((totalSec % 3600) / 60)).padStart(2, '0');
+        const s = String(totalSec % 60).padStart(2, '0');
+        return `${h}:${m}:${s}`;
+      }
+
+      function toDateTimeLocalValue(ms) {
+        if (typeof ms !== 'number' || !Number.isFinite(ms)) return '';
+        const d = new Date(ms);
+        const pad = n => String(n).padStart(2, '0');
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      }
+
+      function parseDateTimeLocalValue(raw) {
+        const text = String(raw ?? '').trim();
+        if (!text) return null;
+        const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(text);
+        if (!m) return Number.NaN;
+        const dt = new Date(
+          Number(m[1]),
+          Number(m[2]) - 1,
+          Number(m[3]),
+          Number(m[4]),
+          Number(m[5]),
+          m[6] ? Number(m[6]) : 0,
+          0
+        );
+        const ts = dt.getTime();
+        return Number.isFinite(ts) ? ts : Number.NaN;
+      }
+
+      function formatScheduleTime(ms, nowMs = Date.now()) {
+        if (typeof ms !== 'number' || !Number.isFinite(ms)) return '—';
+        const d = new Date(ms);
+        const now = new Date(nowMs);
+        const pad = n => String(n).padStart(2, '0');
+        const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+        const sameDay = d.getFullYear() === now.getFullYear()
+          && d.getMonth() === now.getMonth()
+          && d.getDate() === now.getDate();
+        return sameDay ? hm : `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm}`;
+      }
+
       function formatSessionCost(c, nowMs) {
         if (c.freeTier) return formatCu(0);
         const elapsedHours = Math.max(0, (nowMs - (c.startedAt ?? nowMs)) / 3600000);
@@ -2038,10 +2174,32 @@
 
       const t = key => (I18N[state.lang] && I18N[state.lang][key]) || I18N.zh[key] || key;
 
+      const ABORT_OR_TIMEOUT_RE = /aborted due to timeout|timed out|request was aborted|signal is aborted|operation was aborted|请求超时|响应超时/i;
+      function isAbortOrTimeoutMessage(msg) {
+        if (typeof msg !== 'string') return false;
+        const text = msg.trim();
+        return Boolean(text && ABORT_OR_TIMEOUT_RE.test(text));
+      }
+
+      function isAbortOrTimeoutError(err) {
+        if (!err) return false;
+        if (typeof err === 'string') {
+          return err === 'timeout' || isAbortOrTimeoutMessage(err);
+        }
+        if (typeof err === 'object') {
+          if (err.code === 'timeout' || err.name === 'TimeoutError' || err.name === 'AbortError') return true;
+          if (typeof err.message === 'string' && isAbortOrTimeoutMessage(err.message)) return true;
+          if (typeof err.error === 'string' && isAbortOrTimeoutMessage(err.error)) return true;
+        }
+        return false;
+      }
+
       let toastTimer = null;
       function showToast(msg) {
+        const text = String(msg ?? '');
+        if (isAbortOrTimeoutMessage(text)) return;
         const toast = $('toast');
-        $('toast-text').textContent = String(msg ?? '');
+        $('toast-text').textContent = text;
         toast.hidden = false;
         clearTimeout(toastTimer);
         toastTimer = setTimeout(() => { toast.hidden = true; }, 3200);
@@ -2065,6 +2223,11 @@
           refreshBtn.title = t('btn-refresh-runtimes');
           refreshBtn.setAttribute('aria-label', t('btn-refresh-runtimes'));
         }
+        const clearStartBtn = $('btn-clear-retry-start-at');
+        if (clearStartBtn) {
+          clearStartBtn.title = t('btn-clear-retry-start-at');
+          clearStartBtn.setAttribute('aria-label', t('btn-clear-retry-start-at'));
+        }
       }
 
       function renderContainersExpand() {
@@ -2073,16 +2236,17 @@
         $('containers-body').hidden = !expanded;
       }
 
-      function renderStatusAndCards() {
-        const isOut = state.preview === 'signed-out';
+      function renderAlerts() {
+        const dock = $('alerts-dock');
         const banner = $('error-banner');
         const recheckBtn = $('btn-error-recheck');
         const dismissBtn = $('btn-error-dismiss');
-        const showBetweenCards = !isOut && !state.connectivityError && state.appError?.kind === 'general';
-        const anchor = showBetweenCards ? $('card-active-containers') : $('view-workspace');
-        if (banner && anchor && banner.nextElementSibling !== anchor) {
-          anchor.before(banner);
-        }
+        const rtErrEl = $('runtimes-error');
+        const rtErrDesc = $('runtimes-error-desc');
+        const metricErrEl = $('metric-errors-banner');
+        const metricErrDesc = $('metric-errors-desc');
+        if (!dock || !banner) return;
+
         if (state.connectivityError) {
           banner.hidden = false;
           $('error-title').textContent = t('err-title');
@@ -2098,6 +2262,54 @@
         } else {
           banner.hidden = true;
         }
+
+        const isOut = state.preview === 'signed-out';
+        if (rtErrEl) {
+          if (!isOut && state.runtimesError && !isAbortOrTimeoutMessage(state.runtimesError)) {
+            rtErrEl.hidden = false;
+            if (rtErrDesc) rtErrDesc.textContent = state.runtimesError;
+          } else {
+            rtErrEl.hidden = true;
+            if (rtErrDesc) rtErrDesc.textContent = '';
+          }
+        }
+
+        if (metricErrEl && metricErrDesc) {
+          metricErrDesc.replaceChildren();
+          const lines = [];
+          const activeKeys = new Set();
+          if (!isOut) {
+            for (const c of state.containers) {
+              if (!c.isRemote) continue;
+              const entry = state.resourcesById[c.id];
+              const msg = entry && typeof entry === 'object' && typeof entry.error === 'string' ? entry.error.trim() : '';
+              if (!msg || isAbortOrTimeoutMessage(msg)) continue;
+              const key = `${c.id}:${msg}`;
+              activeKeys.add(key);
+              if (state.dismissedMetricErrorKeys.has(key)) continue;
+              const name = getRuntimeDisplayName(c.id);
+              lines.push(`${name}: ${msg}`);
+            }
+          }
+          for (const key of Array.from(state.dismissedMetricErrorKeys)) {
+            if (!activeKeys.has(key)) state.dismissedMetricErrorKeys.delete(key);
+          }
+          if (lines.length > 0) {
+            for (const line of lines) {
+              metricErrDesc.appendChild(createEl('div', '', line));
+            }
+            metricErrEl.hidden = false;
+          } else {
+            metricErrEl.hidden = true;
+          }
+        }
+
+        dock.hidden = banner.hidden && (!rtErrEl || rtErrEl.hidden) && (!metricErrEl || metricErrEl.hidden);
+      }
+
+      function renderStatusAndCards() {
+        const isOut = state.preview === 'signed-out';
+        renderAlerts();
         const authLoading = !state.bootstrapLoaded;
         $('ws-auth-loading').hidden = !authLoading;
         $('ws-auth-out').hidden = authLoading || !isOut;
@@ -2148,17 +2360,30 @@
           state.accountError = null;
           return;
         }
-        state.cuRemaining = typeof account.cuBalance === 'number' && Number.isFinite(account.cuBalance)
-          ? account.cuBalance
+        const isTransientTimeout = typeof account.error === 'string' && isAbortOrTimeoutMessage(account.error);
+        if (typeof account.cuBalance === 'number' && Number.isFinite(account.cuBalance)) {
+          state.cuRemaining = account.cuBalance;
+        } else if (!isTransientTimeout) {
+          state.cuRemaining = null;
+        }
+        if (Array.isArray(account.eligibleModels)) {
+          state.eligibleModels = account.eligibleModels;
+        } else if (!isTransientTimeout) {
+          state.eligibleModels = null;
+        }
+        if (typeof account.consumptionRateHourly === 'number' && Number.isFinite(account.consumptionRateHourly)) {
+          state.consumptionRateHourly = account.consumptionRateHourly;
+        } else if (!isTransientTimeout) {
+          state.consumptionRateHourly = null;
+        }
+        if (typeof account.assignmentsCount === 'number' && Number.isFinite(account.assignmentsCount)) {
+          state.assignmentsCount = account.assignmentsCount;
+        } else if (!isTransientTimeout) {
+          state.assignmentsCount = null;
+        }
+        state.accountError = typeof account.error === 'string' && account.error && !isTransientTimeout
+          ? account.error
           : null;
-        state.eligibleModels = Array.isArray(account.eligibleModels) ? account.eligibleModels : null;
-        state.consumptionRateHourly = typeof account.consumptionRateHourly === 'number' && Number.isFinite(account.consumptionRateHourly)
-          ? account.consumptionRateHourly
-          : null;
-        state.assignmentsCount = typeof account.assignmentsCount === 'number' && Number.isFinite(account.assignmentsCount)
-          ? account.assignmentsCount
-          : null;
-        state.accountError = typeof account.error === 'string' && account.error ? account.error : null;
       }
 
       function renderSettingsForm() {
@@ -2227,7 +2452,11 @@
         for (const key of Object.keys(resources)) {
           if (!validIds.has(key)) continue;
           if (!Object.prototype.hasOwnProperty.call(resources, key)) continue;
-          state.resourcesById[key] = resources[key];
+          const entry = resources[key];
+          if (entry && typeof entry === 'object' && typeof entry.error === 'string' && isAbortOrTimeoutMessage(entry.error)) {
+            continue;
+          }
+          state.resourcesById[key] = entry;
         }
       }
 
@@ -2660,66 +2889,150 @@
         return Math.max(min, Math.min(max, n));
       }
 
-      function clearAutoApplyWaitTimers(completed = false) {
-        if (autoApplyWaitTimer !== null) {
-          clearTimeout(autoApplyWaitTimer);
-          autoApplyWaitTimer = null;
-        }
+      function clearAutoApplyTickTimer() {
         if (autoApplyTickTimer !== null) {
           clearInterval(autoApplyTickTimer);
           autoApplyTickTimer = null;
         }
-        state.autoApply.nextAttemptAt = null;
-        if (autoApplyWaitResolve) {
-          const resolve = autoApplyWaitResolve;
-          autoApplyWaitResolve = null;
-          resolve(completed);
+      }
+
+      function syncAutoApplyTickTimer() {
+        if (state.autoApply.active && (!hasWorkerBridge || isVisible())) {
+          if (autoApplyTickTimer === null) {
+            autoApplyTickTimer = setInterval(() => {
+              if (!state.autoApply.active) {
+                clearAutoApplyTickTimer();
+                return;
+              }
+              const btn = $('btn-auto-apply');
+              if (btn) btn.textContent = formatAutoApplyButtonText();
+            }, 500);
+          }
+        } else {
+          clearAutoApplyTickTimer();
         }
       }
 
       function stopAutoApply() {
-        autoApplyRunId += 1;
         state.autoApply.active = false;
         state.autoApply.phase = 'idle';
         state.autoApply.attempt = 0;
+        state.autoApply.startAt = null;
+        state.autoApply.nextAttemptAt = null;
+        state.autoApply.attemptDeadlineAt = null;
         state.autoApply.cancelRequested = false;
-        clearAutoApplyWaitTimers(false);
+        clearAutoApplyTickTimer();
       }
 
-      function waitForAutoApplyInterval(runId, epoch, intervalSec) {
-        clearAutoApplyWaitTimers(false);
-        const deadline = Date.now() + intervalSec * 1000;
-        state.autoApply.phase = 'waiting';
-        state.autoApply.nextAttemptAt = deadline;
-        renderAutoApplyControls(getDisplayHardware());
-        return new Promise(resolve => {
-          autoApplyWaitResolve = resolve;
-          const finishIfDue = () => {
-            if (runId !== autoApplyRunId || epoch !== authSessionEpoch || !state.autoApply.active || state.autoApply.cancelRequested) {
-              clearAutoApplyWaitTimers(false);
-              return;
+      function applyScheduleState(src) {
+        if (!src || typeof src !== 'object') return;
+        if (src.scheduledReleases && typeof src.scheduledReleases === 'object' && !Array.isArray(src.scheduledReleases)) {
+          const next = Object.create(null);
+          for (const [id, ts] of Object.entries(src.scheduledReleases)) {
+            if (typeof ts === 'number' && Number.isFinite(ts) && ts > 0) {
+              next[id] = Math.round(ts);
             }
-            if (Date.now() >= deadline) {
-              clearAutoApplyWaitTimers(true);
-              return;
+          }
+          state.scheduledReleases = next;
+        }
+        if (src.autoApply && typeof src.autoApply === 'object') {
+          const a = src.autoApply;
+          state.autoApply.active = Boolean(a.active);
+          state.autoApply.phase = typeof a.phase === 'string' ? a.phase : 'idle';
+          if (typeof a.hw === 'string' && a.hw) state.autoApply.hw = a.hw;
+          if (typeof a.highRam === 'boolean') state.autoApply.highRam = a.highRam;
+          if (typeof a.allowSpecMismatch === 'boolean') state.autoApply.allowSpecMismatch = a.allowSpecMismatch;
+          state.autoApply.attempt = typeof a.attempt === 'number' ? a.attempt : 0;
+          state.autoApply.maxAttempts = typeof a.maxAttempts === 'number' ? a.maxAttempts : AUTO_APPLY_DEFAULT_MAX_ATTEMPTS;
+          state.autoApply.intervalSec = typeof a.intervalSec === 'number' ? a.intervalSec : AUTO_APPLY_DEFAULT_INTERVAL_SEC;
+          state.autoApply.startAt = typeof a.startAt === 'number' ? a.startAt : null;
+          state.autoApply.nextAttemptAt = typeof a.nextAttemptAt === 'number' ? a.nextAttemptAt : null;
+          state.autoApply.attemptDeadlineAt = typeof a.attemptDeadlineAt === 'number' ? a.attemptDeadlineAt : null;
+          state.autoApply.cancelRequested = Boolean(a.cancelRequested);
+          if (state.autoApply.active) {
+            const intervalInput = $('input-retry-interval');
+            const maxInput = $('input-retry-max');
+            const startInput = $('input-retry-start-at');
+            if (intervalInput) intervalInput.value = String(state.autoApply.intervalSec);
+            if (maxInput) maxInput.value = String(state.autoApply.maxAttempts);
+            if (startInput && state.autoApply.startAt !== null) {
+              startInput.value = toDateTimeLocalValue(state.autoApply.startAt);
             }
-            renderAutoApplyControls(getDisplayHardware());
-          };
-          autoApplyWaitTimer = setTimeout(finishIfDue, intervalSec * 1000);
-          autoApplyTickTimer = setInterval(finishIfDue, 250);
-        });
+          }
+          syncAutoApplyTickTimer();
+        }
+      }
+
+      function handleScheduleNotice(notice) {
+        if (!notice || typeof notice !== 'object' || typeof notice.kind !== 'string') return;
+        const key = `${notice.seq ?? ''}:${notice.at ?? ''}:${notice.kind}:${notice.runtimeId ?? ''}`;
+        if (key === lastSeenScheduleNoticeKey) return;
+        lastSeenScheduleNoticeKey = key;
+        const isZh = state.lang === 'zh';
+        const name = notice.runtimeName || notice.runtimeId || '';
+        const detail = typeof notice.message === 'string' && notice.message.trim() ? notice.message.trim() : '';
+        if (notice.kind === 'release-ok') {
+          showToast(isZh ? `已定时释放 ${name}` : `Released ${name} on schedule`);
+        } else if (notice.kind === 'release-not-found') {
+          showToast(isZh ? `定时释放：${name} 已不存在` : `Scheduled release: ${name} already gone`);
+        } else if (notice.kind === 'release-failed') {
+          if (isAbortOrTimeoutMessage(detail)) return;
+          const msg = isZh
+            ? `定时释放 ${name} 失败${detail ? `：${detail}` : ''}`
+            : `Scheduled release failed for ${name}${detail ? `: ${detail}` : ''}`;
+          showRuntimeActionError(msg);
+        } else if (notice.kind === 'auto-apply-ok') {
+          showToast(isZh
+            ? `第 ${notice.attempt}/${notice.maxAttempts} 次申请成功`
+            : `Succeeded on attempt ${notice.attempt}/${notice.maxAttempts}`);
+        } else if (notice.kind === 'auto-apply-stopped') {
+          showToast(t('toast-auto-apply-stopped'));
+        } else if (notice.kind === 'auto-apply-expired') {
+          showRuntimeActionError(t('auto-apply-expired'));
+        } else if (notice.kind === 'auto-apply-fatal') {
+          if (notice.outcome === 'timeout' || isAbortOrTimeoutMessage(detail)) return;
+          const outcomeText = notice.outcome
+            ? formatRuntimeOutcomeError({ outcome: notice.outcome, error: detail }, 'toast-start-fail')
+            : detail;
+          const msg = outcomeText ? `${t('auto-apply-halted-prefix')}${outcomeText}` : t('toast-auto-apply-stopped');
+          showRuntimeActionError(msg);
+        } else if (notice.kind === 'auto-apply-exhausted') {
+          const safeDetail = isAbortOrTimeoutMessage(detail) ? '' : detail;
+          const msg = isZh
+            ? `已尝试 ${notice.attempt}/${notice.maxAttempts} 次，仍未申请到容器${safeDetail ? `（${safeDetail}）` : ''}`
+            : `${t('auto-apply-exhausted')} (${notice.attempt}/${notice.maxAttempts})${safeDetail ? ` (${safeDetail})` : ''}`;
+          showRuntimeActionError(msg);
+        }
+      }
+
+      function formatScheduleReleaseButtonText(scheduledAt, nowMs = Date.now()) {
+        if (typeof scheduledAt !== 'number' || !Number.isFinite(scheduledAt)) {
+          return t('schedule-release-title');
+        }
+        const atText = formatScheduleTime(scheduledAt, nowMs);
+        const rem = formatCountdown(scheduledAt - nowMs);
+        return state.lang === 'zh' ? `停止 (${atText} 释放 · ${rem})` : `Stop (${atText} · ${rem})`;
       }
 
       function formatAutoApplyButtonText() {
         const aa = state.autoApply;
         const isZh = state.lang === 'zh';
-        if (!aa.active) return t('btn-auto-apply');
+        if (!aa.active) {
+          return t('btn-auto-apply');
+        }
+        if (aa.phase === 'scheduled' && typeof aa.startAt === 'number') {
+          const now = Date.now();
+          const atText = formatScheduleTime(aa.startAt, now);
+          const rem = formatCountdown(aa.startAt - now);
+          return isZh ? `停止 (${atText} 开始 · ${rem})` : `Stop (${atText} · ${rem})`;
+        }
         const progress = `${aa.attempt}/${aa.maxAttempts}`;
         if (aa.cancelRequested && aa.phase === 'requesting') {
           return isZh ? `停止中 (${progress})...` : `Stopping (${progress})...`;
         }
         if (aa.phase === 'requesting') {
-          const rem = getLaunchRemainingSeconds();
+          const deadline = typeof aa.attemptDeadlineAt === 'number' ? aa.attemptDeadlineAt : null;
+          const rem = deadline !== null ? Math.max(0, Math.ceil((deadline - Date.now()) / 1000)) : getLaunchRemainingSeconds();
           if (rem === 0) {
             return isZh ? `停止 (${progress} · 确认中...)` : `Stop (${progress} · Confirming...)`;
           }
@@ -2737,11 +3050,17 @@
         const btn = $('btn-auto-apply');
         const intervalInput = $('input-retry-interval');
         const maxInput = $('input-retry-max');
+        const startInput = $('input-retry-start-at');
+        const clearStartBtn = $('btn-clear-retry-start-at');
         if (!btn) return;
         const aa = state.autoApply;
         const hwAvailable = getHardwareStatus(displayHw) === 'available';
         if (intervalInput) intervalInput.disabled = aa.active || !isSignedIn();
         if (maxInput) maxInput.disabled = aa.active || !isSignedIn();
+        if (startInput) startInput.disabled = aa.active || !isSignedIn();
+        if (clearStartBtn) {
+          clearStartBtn.hidden = aa.active || !isSignedIn() || !Boolean(startInput?.value?.trim());
+        }
         if (aa.active) {
           btn.className = 'btn btn-warn btn-full';
           btn.disabled = Boolean(aa.cancelRequested && aa.phase === 'requesting');
@@ -2750,7 +3069,7 @@
         } else {
           btn.className = 'btn btn-colab btn-full';
           btn.disabled = state.launching || !isSignedIn() || !hwAvailable;
-          btn.textContent = t('btn-auto-apply');
+          btn.textContent = formatAutoApplyButtonText();
           btn.setAttribute('aria-busy', 'false');
         }
       }
@@ -3011,7 +3330,7 @@
         }
       }
 
-      function renderContainers() {
+      function renderContainers(options = {}) {
         const cuBadge = $('containers-cu-badge');
         if (typeof state.cuRemaining === 'number') {
           cuBadge.className = state.cuRemaining > 0 ? 'badge amber ping-badge' : 'badge ping-badge';
@@ -3025,15 +3344,7 @@
         cuBadge.title = state.accountError || '';
 
         renderRefreshButton();
-
-        const rtErrEl = $('runtimes-error');
-        if (state.runtimesError) {
-          rtErrEl.hidden = false;
-          rtErrEl.textContent = state.runtimesError;
-        } else {
-          rtErrEl.hidden = true;
-          rtErrEl.textContent = '';
-        }
+        renderAlerts();
 
         const nowMs = Date.now();
         renderActiveSummary(nowMs);
@@ -3063,6 +3374,16 @@
             };
           }
         }
+
+        if (
+          !options?.force &&
+          focusTarget?.action === 'schedule-release-input' &&
+          state.containers.some(item => item.id === focusTarget.id)
+        ) {
+          pendingContainersRender = true;
+          return;
+        }
+        pendingContainersRender = false;
 
         isRenderingContainers = true;
         try {
@@ -3215,10 +3536,6 @@
             const resErr = resEntry && typeof resEntry === 'object' && typeof resEntry.error === 'string' ? resEntry.error : null;
             const snap = resEntry && typeof resEntry === 'object' && !resErr ? resEntry : null;
 
-            if (resErr) {
-              metricsEl.appendChild(createEl('div', 'metric-error', resErr));
-            }
-
             // RAM (CPU is not exposed by Colab /api/colab/resources, so omit it)
             if (snap && isFinitePos(snap.memoryTotalBytes) && isFiniteNonNeg(snap.memoryUsedBytes)) {
               const pct = clampPct((snap.memoryUsedBytes / snap.memoryTotalBytes) * 100);
@@ -3323,7 +3640,7 @@
           actions.setAttribute('role', 'group');
           actions.setAttribute('aria-label', c.id);
 
-          const openBtn = createEl('button', 'btn btn-secondary btn-sm', t('btn-open-colab'));
+          const openBtn = createEl('button', 'btn btn-colab', t('btn-open-colab'));
           openBtn.type = 'button';
           openBtn.dataset.action = 'open-colab';
           if ((c.isRemote && !isSafeColabUrl(c.colabUrl)) || isRestartingContainer || isReleasing) {
@@ -3348,7 +3665,7 @@
 
           const restartContainerBtn = createEl(
             'button',
-            'btn btn-secondary btn-sm btn-restart-container',
+            'btn btn-colab btn-restart-container',
             isRestartingContainer ? t('btn-restarting-container') : t('btn-restart-container')
           );
           restartContainerBtn.type = 'button';
@@ -3369,7 +3686,7 @@
 
           const releaseBtn = createEl(
             'button',
-            'btn btn-danger btn-sm',
+            'btn btn-danger-solid',
             isReleasing ? t('btn-releasing') : t('btn-release')
           );
           releaseBtn.type = 'button';
@@ -3421,6 +3738,79 @@
             }
             card.appendChild(confirmWrap);
           }
+
+          // Scheduled release box (matches auto-apply style)
+          const scheduledAt = state.scheduledReleases && typeof state.scheduledReleases[c.id] === 'number'
+            ? state.scheduledReleases[c.id]
+            : null;
+          const isScheduledRelease = scheduledAt !== null;
+          const schedBox = createEl('div', 'auto-apply-box');
+          const schedRow = createEl('div', 'auto-apply-schedule-row');
+          const schedField = createEl('label', 'auto-apply-field auto-apply-field-full');
+          schedField.appendChild(createEl('span', 'auto-apply-label', t('label-release-at')));
+          const schedInput = document.createElement('input');
+          schedInput.className = 'input auto-apply-input';
+          schedInput.type = 'datetime-local';
+          schedInput.dataset.action = 'schedule-release-input';
+          schedInput.value = isScheduledRelease
+            ? toDateTimeLocalValue(scheduledAt)
+            : (typeof state.releaseAtDraftById[c.id] === 'string' ? state.releaseAtDraftById[c.id] : '');
+          schedInput.disabled = isScheduledRelease || isBusy;
+          const clearDraftBtn = createEl('button', 'icon-btn auto-apply-clear-btn', '×');
+          clearDraftBtn.type = 'button';
+          clearDraftBtn.dataset.action = 'clear-schedule-release-draft';
+          clearDraftBtn.title = t('btn-clear-release-at');
+          clearDraftBtn.setAttribute('aria-label', t('btn-clear-release-at'));
+          clearDraftBtn.hidden = isScheduledRelease || isBusy || !Boolean(schedInput.value.trim());
+
+          schedInput.addEventListener('input', () => {
+            state.releaseAtDraftById[c.id] = schedInput.value;
+            clearDraftBtn.hidden = !Boolean(schedInput.value.trim());
+          });
+          schedInput.addEventListener('blur', e => {
+            if (!pendingContainersRender) return;
+            const nextAction = e.relatedTarget?.dataset?.action;
+            if (nextAction === 'toggle-schedule-release' || nextAction === 'clear-schedule-release-draft') {
+              return;
+            }
+            setTimeout(() => {
+              if (!pendingContainersRender) return;
+              if (document.activeElement?.dataset?.action === 'schedule-release-input') return;
+              pendingContainersRender = false;
+              renderContainers();
+            }, 0);
+          });
+          clearDraftBtn.addEventListener('click', () => {
+            delete state.releaseAtDraftById[c.id];
+            schedInput.value = '';
+            clearDraftBtn.hidden = true;
+            if (pendingContainersRender) {
+              pendingContainersRender = false;
+              renderContainers({ force: true });
+            }
+          });
+          schedField.appendChild(schedInput);
+          schedRow.appendChild(schedField);
+          schedRow.appendChild(clearDraftBtn);
+          schedBox.appendChild(schedRow);
+
+          const toggleSchedBtn = createEl(
+            'button',
+            isScheduledRelease ? 'btn btn-warn btn-full btn-schedule-release' : 'btn btn-colab btn-full btn-schedule-release',
+            formatScheduleReleaseButtonText(scheduledAt, nowMs)
+          );
+          toggleSchedBtn.type = 'button';
+          toggleSchedBtn.dataset.action = 'toggle-schedule-release';
+          toggleSchedBtn.disabled = isBusy;
+          toggleSchedBtn.addEventListener('click', () => {
+            if (isScheduledRelease) {
+              void handleClearScheduledRelease(c.id);
+            } else {
+              void handleSaveScheduledRelease(c.id, schedInput.value);
+            }
+          });
+          schedBox.appendChild(toggleSchedBtn);
+          card.appendChild(schedBox);
           activeList.appendChild(card);
         }
 
@@ -3456,6 +3846,7 @@
         if (res?.runtimeAliases && typeof res.runtimeAliases === 'object') {
           applyRuntimeAliases(res.runtimeAliases);
         }
+        applyScheduleState(res);
         if (Array.isArray(res?.runtimes)) {
           syncRuntimes(res.runtimes);
           synced = true;
@@ -3487,12 +3878,7 @@
       }
 
       function isTimeoutError(err) {
-        if (!err) return false;
-        if (err === 'timeout') return true;
-        if (typeof err === 'object') {
-          if (err.code === 'timeout' || err.name === 'TimeoutError') return true;
-        }
-        return false;
+        return isAbortOrTimeoutError(err);
       }
 
       function formatRequestError(err, timeoutKey = 'err-request-timeout') {
@@ -3547,6 +3933,7 @@
       }
 
       function showRuntimeActionError(msg) {
+        if (isAbortOrTimeoutMessage(msg)) return;
         state.appError = { kind: 'general', message: msg };
         renderStatusAndCards();
         showToast(msg);
@@ -3675,15 +4062,18 @@
 
       async function handleAutoApplyClick() {
         const aa = state.autoApply;
+        if (!hasWorkerBridge) {
+          showToast(state.lang === 'zh' ? '界面预览模式不支持后台循环启动' : 'Preview mode does not run background loop launch');
+          return;
+        }
         if (aa.active) {
-          if (aa.phase === 'waiting') {
-            stopAutoApply();
+          try {
+            const res = await orca.plugin.request('colab.schedule.autoApply.stop');
+            applyScheduleState(res);
             renderLaunchButton(getDisplayHardware());
-            showToast(t('toast-auto-apply-stopped'));
-          } else if (!aa.cancelRequested) {
-            aa.cancelRequested = true;
-            renderAutoApplyControls(getDisplayHardware());
-            showToast(t('toast-auto-apply-stopping'));
+            showToast(res?.stoppedImmediately === false ? t('toast-auto-apply-stopping') : t('toast-auto-apply-stopped'));
+          } catch (err) {
+            showToast(formatRequestError(err));
           }
           return;
         }
@@ -3693,86 +4083,48 @@
 
         const intervalInput = $('input-retry-interval');
         const maxInput = $('input-retry-max');
+        const startInput = $('input-retry-start-at');
         const intervalSec = clampInt(intervalInput?.value, AUTO_APPLY_MIN_INTERVAL_SEC, AUTO_APPLY_MAX_INTERVAL_SEC, AUTO_APPLY_DEFAULT_INTERVAL_SEC);
         const maxAttempts = clampInt(maxInput?.value, AUTO_APPLY_MIN_ATTEMPTS, AUTO_APPLY_MAX_ATTEMPTS, AUTO_APPLY_DEFAULT_MAX_ATTEMPTS);
         if (intervalInput) intervalInput.value = String(intervalSec);
         if (maxInput) maxInput.value = String(maxAttempts);
 
-        const runId = ++autoApplyRunId;
-        const epoch = authSessionEpoch;
-        aa.active = true;
-        aa.phase = 'requesting';
-        aa.attempt = 0;
-        aa.maxAttempts = maxAttempts;
-        aa.intervalSec = intervalSec;
-        aa.nextAttemptAt = null;
-        aa.cancelRequested = false;
+        let startAt = null;
+        if (startInput && startInput.value.trim()) {
+          const parsed = parseDateTimeLocalValue(startInput.value);
+          if (typeof parsed !== 'number' || !Number.isFinite(parsed)) {
+            showToast(t('err-schedule-invalid'));
+            return;
+          }
+          if (parsed <= Date.now()) {
+            showToast(t('err-schedule-past'));
+            return;
+          }
+          startAt = parsed;
+        }
+
         if (state.appError?.kind === 'general') {
           state.appError = null;
           renderStatusAndCards();
         }
-        renderLaunchButton(hwObj);
-
-        let lastError = '';
-        let stopReason = 'exhausted';
-        for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-          if (runId !== autoApplyRunId || epoch !== authSessionEpoch || !aa.active || aa.cancelRequested) {
-            stopReason = 'cancelled';
-            break;
+        try {
+          const res = await orca.plugin.request('colab.schedule.autoApply.start', {
+            hw: hwObj.id,
+            highRam: effectiveHighRam(hwObj),
+            allowSpecMismatch: Boolean(state.allowSpecMismatch),
+            intervalSec,
+            maxAttempts,
+            startAt
+          });
+          applyScheduleState(res);
+          renderLaunchButton(getDisplayHardware());
+          if (!res?.ok) {
+            showToast(res?.code === 'past_time' ? t('err-schedule-past') : (res?.error || t('toast-start-fail')));
+          } else if (startAt !== null) {
+            showToast(t('toast-auto-apply-scheduled'));
           }
-          aa.attempt = attempt;
-          aa.phase = 'requesting';
-          renderAutoApplyControls(getDisplayHardware());
-
-          const result = await handleStartRuntime({ fromAutoApply: true });
-          if (runId !== autoApplyRunId || epoch !== authSessionEpoch || !aa.active) {
-            return;
-          }
-          if (result.ok || result.created) {
-            stopReason = 'succeeded';
-            stopAutoApply();
-            renderLaunchButton(getDisplayHardware());
-            showToast(state.lang === 'zh'
-              ? `第 ${attempt}/${maxAttempts} 次申请成功`
-              : `Succeeded on attempt ${attempt}/${maxAttempts}`);
-            return;
-          }
-          lastError = result.error || lastError;
-          if (aa.cancelRequested) {
-            stopReason = 'cancelled';
-            break;
-          }
-          if (result.shouldPromptRecaptcha || AUTO_APPLY_STOP_OUTCOMES.has(result.outcome)) {
-            stopReason = 'fatal';
-            break;
-          }
-          if (attempt < maxAttempts) {
-            const waited = await waitForAutoApplyInterval(runId, epoch, intervalSec);
-            if (!waited || runId !== autoApplyRunId || epoch !== authSessionEpoch || !aa.active || aa.cancelRequested) {
-              stopReason = 'cancelled';
-              break;
-            }
-          }
-        }
-
-        if (runId !== autoApplyRunId || epoch !== authSessionEpoch) return;
-        const doneAttempts = aa.attempt;
-        stopAutoApply();
-        renderLaunchButton(getDisplayHardware());
-        if (stopReason === 'cancelled') {
-          showToast(t('toast-auto-apply-stopped'));
-        } else if (stopReason === 'fatal') {
-          const msg = lastError ? `${t('auto-apply-halted-prefix')}${lastError}` : t('toast-auto-apply-stopped');
-          state.appError = { kind: 'general', message: msg };
-          renderStatusAndCards();
-          showToast(msg);
-        } else if (stopReason === 'exhausted') {
-          const msg = state.lang === 'zh'
-            ? `已尝试 ${doneAttempts}/${maxAttempts} 次，仍未申请到容器${lastError ? `（${lastError}）` : ''}`
-            : `${t('auto-apply-exhausted')} (${doneAttempts}/${maxAttempts})${lastError ? ` (${lastError})` : ''}`;
-          state.appError = { kind: 'general', message: msg };
-          renderStatusAndCards();
-          showToast(msg);
+        } catch (err) {
+          showToast(formatRequestError(err));
         }
       }
 
@@ -4028,6 +4380,13 @@
               costEl.textContent = formatSessionCost(c, nowMs);
             }
           }
+          const schedBtn = card.querySelector('[data-action="toggle-schedule-release"]');
+          if (schedBtn) {
+            const ts = state.scheduledReleases?.[c.id];
+            if (typeof ts === 'number') {
+              schedBtn.textContent = formatScheduleReleaseButtonText(ts, nowMs);
+            }
+          }
         }
       }
 
@@ -4161,8 +4520,9 @@
             if (res?.runtimeAliases && typeof res.runtimeAliases === 'object') {
               applyRuntimeAliases(res.runtimeAliases);
             }
+            applyScheduleState(res);
             if (typeof res?.error === 'string' && res.error) {
-              state.runtimesError = res.error;
+              state.runtimesError = isAbortOrTimeoutMessage(res.error) ? null : res.error;
               if (Array.isArray(res.runtimes) && (res.runtimes.length > 0 || state.containers.length === 0)) {
                 syncRuntimes(res.runtimes);
               }
@@ -4174,7 +4534,7 @@
         } catch (err) {
           if (epoch !== authSessionEpoch || mutEpoch !== runtimeMutationEpoch) {
             stale = true;
-          } else {
+          } else if (!isAbortOrTimeoutError(err)) {
             state.runtimesError = formatRequestError(err);
           }
         } finally {
@@ -4210,6 +4570,10 @@
         stopPolling();
         stopAutoApply();
         stopLaunchCountdown();
+        state.scheduledReleases = Object.create(null);
+        state.releaseAtDraftById = Object.create(null);
+        pendingContainersRender = false;
+        lastSeenScheduleNoticeKey = '';
         state.userEmail = hasWorkerBridge ? '' : 'jecy.demo@gmail.com';
         state.authPending = false;
         state.pendingAuthUrl = null;
@@ -4222,6 +4586,7 @@
         state.editingRuntimeDraft = '';
         state.renamingRuntimeIds.clear();
         state.resourcesById = Object.create(null);
+        state.dismissedMetricErrorKeys.clear();
         state.pendingReleaseIds.clear();
         state.pendingRestartContainerIds.clear();
         state.restartingIds.clear();
@@ -4354,6 +4719,59 @@
         if (e.key === 'Escape' && !$('settings-dialog').hidden) closeSettings();
       });
 
+      async function handleSaveScheduledRelease(id, rawValue) {
+        if (!id) return;
+        const parsed = parseDateTimeLocalValue(rawValue);
+        if (typeof parsed !== 'number' || !Number.isFinite(parsed)) {
+          showToast(t('err-schedule-invalid'));
+          return;
+        }
+        if (parsed <= Date.now()) {
+          showToast(t('err-schedule-past'));
+          return;
+        }
+        state.releaseAtDraftById[id] = String(rawValue ?? '').trim();
+        if (!hasWorkerBridge) {
+          state.scheduledReleases[id] = Math.round(parsed);
+          renderContainers({ force: true });
+          showToast(t('toast-schedule-release-saved'));
+          return;
+        }
+        try {
+          const res = await orca.plugin.request('colab.schedule.release.set', { id, releaseAt: parsed });
+          if (!res?.ok) {
+            showToast(res?.code === 'past_time' ? t('err-schedule-past') : (res?.error || t('err-schedule-invalid')));
+            return;
+          }
+          applyScheduleState(res);
+          renderContainers({ force: true });
+          showToast(t('toast-schedule-release-saved'));
+        } catch (err) {
+          showToast(formatRequestError(err));
+        }
+      }
+
+      async function handleClearScheduledRelease(id) {
+        if (!hasWorkerBridge) {
+          delete state.scheduledReleases[id];
+          renderContainers({ force: true });
+          showToast(t('toast-schedule-release-cleared'));
+          return;
+        }
+        try {
+          const res = await orca.plugin.request('colab.schedule.release.clear', { id });
+          applyScheduleState(res);
+          renderContainers({ force: true });
+          if (res?.ok) {
+            showToast(t('toast-schedule-release-cleared'));
+          } else {
+            showToast(res?.error || t('toast-release-fail'));
+          }
+        } catch (err) {
+          showToast(formatRequestError(err));
+        }
+      }
+
       // Auth mode toggle in settings (draft state until saved)
       qsa('#auth-mode-group .seg-btn').forEach(btn => {
         btn.addEventListener('click', () => {
@@ -4451,6 +4869,14 @@
       $('btn-auto-apply').addEventListener('click', () => {
         void handleAutoApplyClick();
       });
+      $('input-retry-start-at').addEventListener('input', () => {
+        renderAutoApplyControls(getDisplayHardware());
+      });
+      $('btn-clear-retry-start-at').addEventListener('click', () => {
+        const inp = $('input-retry-start-at');
+        if (inp) inp.value = '';
+        renderAutoApplyControls(getDisplayHardware());
+      });
 
       // Switches
       $('btn-toggle-containers').addEventListener('click', () => {
@@ -4526,7 +4952,19 @@
       qsa('[data-action="recheck"]').forEach(btn => btn.addEventListener('click', () => { void runConnectivityRecheck(); }));
       $('btn-error-dismiss').addEventListener('click', () => {
         state.appError = null;
-        renderStatusAndCards();
+        renderAlerts();
+      });
+      $('btn-runtimes-error-dismiss').addEventListener('click', () => {
+        state.runtimesError = null;
+        renderAlerts();
+      });
+      $('btn-metric-errors-dismiss').addEventListener('click', () => {
+        for (const c of state.containers) {
+          const entry = state.resourcesById[c.id];
+          const msg = entry && typeof entry === 'object' && typeof entry.error === 'string' ? entry.error.trim() : '';
+          if (msg) state.dismissedMetricErrorKeys.add(`${c.id}:${msg}`);
+        }
+        renderAlerts();
       });
       $('toast-close').addEventListener('click', () => { $('toast').hidden = true; });
 
@@ -4538,15 +4976,17 @@
             syncLaunchCountdownTimer();
           }
           syncPollingTimers();
+          syncAutoApplyTickTimer();
           void refreshRuntimes({ includeResources: true });
         } else {
           stopPolling();
+          clearAutoApplyTickTimer();
         }
       });
 
       window.addEventListener('pagehide', () => {
         stopPolling();
-        stopAutoApply();
+        clearAutoApplyTickTimer();
         stopLaunchCountdown();
       });
 
@@ -4567,11 +5007,16 @@
               stopPolling();
               stopAutoApply();
               stopLaunchCountdown();
+              state.scheduledReleases = Object.create(null);
+              state.releaseAtDraftById = Object.create(null);
+              pendingContainersRender = false;
+              lastSeenScheduleNoticeKey = '';
               state.launching = false;
               state.editingRuntimeId = null;
               state.editingRuntimeDraft = '';
               state.renamingRuntimeIds.clear();
               state.resourcesById = Object.create(null);
+              state.dismissedMetricErrorKeys.clear();
               state.pendingReleaseIds.clear();
               state.pendingRestartContainerIds.clear();
               state.restartingIds.clear();
@@ -4582,7 +5027,8 @@
               applyAccountInfo(payload.account);
               applyHardwareProfiles(payload.hardwareProfiles);
               applyRuntimeAliases(payload.runtimeAliases);
-              state.runtimesError = typeof payload.runtimesError === 'string' && payload.runtimesError
+              applyScheduleState(payload);
+              state.runtimesError = typeof payload.runtimesError === 'string' && payload.runtimesError && !isAbortOrTimeoutMessage(payload.runtimesError)
                 ? payload.runtimesError
                 : null;
               state.preview = 'idle';
@@ -4603,6 +5049,19 @@
               state.preview = 'signed-out';
               renderAll();
               if (state.appError) showToast(state.appError.message);
+            }
+          });
+          orca.plugin.on('colab.schedule.changed', payload => {
+            if (!payload || typeof payload !== 'object' || !isSignedIn()) return;
+            applyScheduleState(payload);
+            const hasRuntimeSync = Array.isArray(payload.runtimes) || Boolean(payload.account) || Boolean(payload.hardwareProfiles) || Boolean(payload.runtimeAliases);
+            if (hasRuntimeSync) {
+              applyRuntimeActionSync(payload);
+            }
+            renderLaunchButton(getDisplayHardware());
+            renderContainers();
+            if (payload.notice) {
+              handleScheduleNotice(payload.notice);
             }
           });
         }
@@ -4634,7 +5093,8 @@
               applyAccountInfo(boot.account);
               applyHardwareProfiles(boot.hardwareProfiles);
               applyRuntimeAliases(boot.runtimeAliases);
-              state.runtimesError = typeof boot.runtimesError === 'string' && boot.runtimesError
+              applyScheduleState(boot);
+              state.runtimesError = typeof boot.runtimesError === 'string' && boot.runtimesError && !isAbortOrTimeoutMessage(boot.runtimesError)
                 ? boot.runtimesError
                 : null;
               state.preview = 'idle';
@@ -4647,6 +5107,7 @@
               if (boot.runtimeAliases && Object.keys(boot.runtimeAliases).length > 0) {
                 applyRuntimeAliases(boot.runtimeAliases);
               }
+              applyScheduleState(boot);
             }
           } else {
             resetSignedOutState();
@@ -4663,6 +5124,9 @@
           renderAll();
           if (isSignedIn() && !keepHydrated) {
             savePanelSnapshot();
+          }
+          if (isSignedIn() && boot?.scheduleNotice) {
+            handleScheduleNotice(boot.scheduleNotice);
           }
           syncPollingTimers();
           if (isSignedIn() && boot?.stale === true) {

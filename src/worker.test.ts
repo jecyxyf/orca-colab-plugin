@@ -26,7 +26,7 @@ import {
   verifyOrReleaseAssignment,
   type ListedAssignment,
 } from './colab-runtime.ts';
-import { createWorkerRuntime } from './worker.ts';
+import { createWorkerRuntime, deactivate, type TimerHandle } from './worker.ts';
 
 function xssiJson(value: unknown, status = 200): Response {
   return new Response(`)]}'\n${JSON.stringify(value)}`, {
@@ -3665,6 +3665,332 @@ describe('colab worker handlers', () => {
       assertNoUndefinedValues(outBoot);
     } finally {
       await worker.deactivate();
+    }
+  });
+
+  function makeFakeClock(initialNow: number) {
+    let now = initialNow;
+    let nextId = 1;
+    const timers = new Map<number, { dueAt: number; ms: number; fn: () => void }>();
+    return {
+      nowFn: () => now,
+      setTimeoutFn: (fn: () => void, ms: number) => {
+        const id = nextId++;
+        timers.set(id, { dueAt: now + Math.max(0, ms), ms, fn });
+        return id as unknown as TimerHandle;
+      },
+      clearTimeoutFn: (handle: TimerHandle) => {
+        timers.delete(handle as unknown as number);
+      },
+      setNow(next: number) { now = next; },
+      activeDelays() { return Array.from(timers.values()).map(t => t.ms); },
+      async flushDue(limit = 20) {
+        for (let i = 0; i < limit; i += 1) {
+          let dueEntry: [number, { dueAt: number; fn: () => void }] | null = null;
+          for (const entry of timers.entries()) {
+            if (entry[1].dueAt <= now) {
+              if (!dueEntry || entry[1].dueAt < dueEntry[1].dueAt) dueEntry = entry;
+            }
+          }
+          if (!dueEntry) break;
+          timers.delete(dueEntry[0]);
+          dueEntry[1].fn();
+          await new Promise(r => setImmediate(r));
+          await new Promise(r => setImmediate(r));
+        }
+      },
+    };
+  }
+
+  test('scheduled release sets, caps timer at 60s, cancels, persists, catches up overdue, and handles failures', async () => {
+    const baseNow = 1_700_000_000_000;
+    const clock = makeFakeClock(baseNow);
+    const storage: Record<string, unknown> = {};
+    const host = makeSignedInHost({ expiresAt: baseNow + 3_600_000, storage });
+    let unassignMode: 'ok' | '404' | '500' = 'ok';
+    const unassigned: string[] = [];
+    let activeEndpoints = ['m-sched-1', 'm-sched-2'];
+
+    const makeFetch = () => async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/tun/m/ccu-info')) {
+        return xssiJson({ currentBalance: 50, eligibleAccelerators: [{ models: ['T4'] }], consumptionRateHourly: 0, assignmentsCount: activeEndpoints.length });
+      }
+      if (url.includes('/tun/m/assignments')) {
+        return xssiJson({
+          assignments: activeEndpoints.map(ep => ({
+            endpoint: ep,
+            accelerator: 'NONE',
+            variant: 0,
+            machineShape: 0,
+            runtimeProxyInfo: { url: `https://8080-${ep}.prod.colab.dev`, token: 'tok', tokenExpiresInSeconds: 3600 },
+          })),
+        });
+      }
+      if (url.includes('/tun/m/unassign/')) {
+        if ((init?.method ?? 'GET') === 'GET') {
+          return xssiJson({ token: 'xsrf-unassign' });
+        }
+        const ep = decodeURIComponent(url.split('/tun/m/unassign/')[1].split('?')[0]);
+        unassigned.push(ep);
+        if (unassignMode === 'ok') {
+          activeEndpoints = activeEndpoints.filter(x => x !== ep);
+          return new Response('', { status: 200 });
+        }
+        if (unassignMode === '404') {
+          activeEndpoints = activeEndpoints.filter(x => x !== ep);
+          return new Response('not found', { status: 404 });
+        }
+        return new Response('boom', { status: 500 });
+      }
+      return new Response('ok', { status: 200 });
+    };
+
+    const worker = await mountWorker(
+      { default: createWorkerRuntime({ fetchFn: makeFetch(), nowFn: clock.nowFn, setTimeoutFn: clock.setTimeoutFn, clearTimeoutFn: clock.clearTimeoutFn }), deactivate },
+      { host }
+    );
+    try {
+      await worker.request('colab.bootstrap');
+
+      // Past time rejected.
+      const pastRes = (await worker.request('colab.schedule.release.set', { id: 'm-sched-1', releaseAt: baseNow - 1000 })) as { ok: boolean; code?: string };
+      assert.equal(pastRes.ok, false);
+      assert.equal(pastRes.code, 'past_time');
+
+      // Future time (+120s) capped at 60_000ms timer.
+      const setRes = (await worker.request('colab.schedule.release.set', { id: 'm-sched-1', releaseAt: baseNow + 120_000 })) as { ok: boolean; scheduledReleases: Record<string, number> };
+      assert.equal(setRes.ok, true);
+      assert.equal(setRes.scheduledReleases['m-sched-1'], baseNow + 120_000);
+      assertNoUndefinedValues(setRes);
+      assert.deepEqual(clock.activeDelays(), [60_000]);
+
+      // At +60s still not due; re-arms for remaining 60s.
+      clock.setNow(baseNow + 60_000);
+      await clock.flushDue();
+      assert.equal(unassigned.length, 0);
+      assert.deepEqual(clock.activeDelays(), [60_000]);
+
+      // Cancel prevents release.
+      await worker.request('colab.schedule.release.clear', { id: 'm-sched-1' });
+      assert.deepEqual(clock.activeDelays(), []);
+      clock.setNow(baseNow + 120_000);
+      await clock.flushDue();
+      assert.equal(unassigned.length, 0);
+
+      // Schedule +90s and fire on time.
+      const fireAt = baseNow + 210_000;
+      await worker.request('colab.schedule.release.set', { id: 'm-sched-1', releaseAt: fireAt });
+      clock.setNow(fireAt);
+      await clock.flushDue();
+      assert.deepEqual(unassigned, ['m-sched-1']);
+      const okPost = [...worker.posts].reverse().find(p => p.event === 'colab.schedule.changed' && (p.payload as { notice?: { kind?: string } }).notice?.kind === 'release-ok');
+      assert.ok(okPost, 'expected release-ok schedule event');
+      assertNoUndefinedValues(okPost.payload);
+
+      // Failure (500) emits release-failed and clears schedule so it does not loop.
+      unassignMode = '500';
+      await worker.request('colab.schedule.release.set', { id: 'm-sched-2', releaseAt: fireAt + 10_000 });
+      clock.setNow(fireAt + 10_000);
+      await clock.flushDue();
+      const failPost = [...worker.posts].reverse().find(p => p.event === 'colab.schedule.changed' && (p.payload as { notice?: { kind?: string } }).notice?.kind === 'release-failed');
+      assert.ok(failPost, 'expected release-failed schedule event');
+      const bootAfterFail = (await worker.request('colab.bootstrap', { fast: true })) as { scheduledReleases: Record<string, number> };
+      assert.deepEqual(bootAfterFail.scheduledReleases, {});
+
+      // Persist before deactivate for overdue catch-up test.
+      await worker.request('colab.schedule.release.set', { id: 'm-sched-2', releaseAt: fireAt + 30_000 });
+    } finally {
+      await worker.deactivate();
+    }
+
+    // Restart worker after releaseAt passed -> overdue catch-up releases m-sched-2.
+    unassignMode = 'ok';
+    clock.setNow(baseNow + 210_000 + 600_000);
+    const worker2 = await mountWorker(
+      { default: createWorkerRuntime({ fetchFn: makeFetch(), nowFn: clock.nowFn, setTimeoutFn: clock.setTimeoutFn, clearTimeoutFn: clock.clearTimeoutFn }), deactivate },
+      { host }
+    );
+    try {
+      await worker2.request('colab.bootstrap', { fast: true });
+      await clock.flushDue();
+      assert.equal(activeEndpoints.includes('m-sched-2'), false, 'overdue scheduled release should catch up');
+      const post2 = [...worker2.posts].reverse().find(p => p.event === 'colab.schedule.changed' && (p.payload as { notice?: { kind?: string } }).notice?.kind === 'release-ok');
+      assert.ok(post2);
+    } finally {
+      await worker2.deactivate();
+    }
+  });
+
+  test('scheduled auto-apply supports immediate retry, scheduled start, grace catch-up, expiry >5m, stop, and signout clear', async () => {
+    const baseNow = 1_700_000_000_000;
+    const clock = makeFakeClock(baseNow);
+    const host = makeSignedInHost({ expiresAt: baseNow + 7_200_000 });
+    let assignAttempts = 0;
+    let assignMode: '503-then-ok' | 'hang' | 'ok' = '503-then-ok';
+    let resolveHang: (() => void) | null = null;
+    let activeEndpoints: string[] = [];
+
+    const makeFetch = () => async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/tun/m/ccu-info')) {
+        return xssiJson({ currentBalance: 100, eligibleAccelerators: [{ models: ['T4'] }], consumptionRateHourly: 0, assignmentsCount: activeEndpoints.length });
+      }
+      if (url.includes('/tun/m/assignments')) {
+        return xssiJson({
+          assignments: activeEndpoints.map(ep => ({
+            endpoint: ep,
+            accelerator: 'T4',
+            variant: 1,
+            machineShape: 0,
+            runtimeProxyInfo: { url: `https://8080-${ep}.prod.colab.dev`, token: 'tok', tokenExpiresInSeconds: 3600 },
+          })),
+        });
+      }
+      if (url.includes('/tun/m/assign')) {
+        if ((init?.method ?? 'GET') === 'GET') {
+          return xssiJson({ token: 'xsrf-1' });
+        }
+        assignAttempts += 1;
+        if (assignMode === 'hang') {
+          await new Promise<void>(r => { resolveHang = r; });
+          return new Response('unavailable', { status: 503 });
+        }
+        if (assignMode === '503-then-ok' && assignAttempts === 1) {
+          return new Response('unavailable', { status: 503 });
+        }
+        const ep = `m-aa-${assignAttempts}`;
+        activeEndpoints = [ep];
+        return xssiJson({
+          endpoint: ep,
+          accelerator: 'T4',
+          variant: 1,
+          machineShape: 0,
+          outcome: 4,
+          runtimeProxyInfo: { url: `https://8080-${ep}.prod.colab.dev`, token: 'tok', tokenExpiresInSeconds: 3600 },
+        });
+      }
+      return new Response('ok', { status: 200 });
+    };
+
+    const worker = await mountWorker(
+      { default: createWorkerRuntime({ fetchFn: makeFetch(), nowFn: clock.nowFn, setTimeoutFn: clock.setTimeoutFn, clearTimeoutFn: clock.clearTimeoutFn }), deactivate },
+      { host }
+    );
+    try {
+      await worker.request('colab.bootstrap');
+
+      // Past startAt rejected.
+      const past = (await worker.request('colab.schedule.autoApply.start', { hw: 'T4', startAt: baseNow - 10 })) as { ok: boolean; code?: string };
+      assert.equal(past.ok, false);
+      assert.equal(past.code, 'past_time');
+
+      // Schedule in future (+300s), clamps interval 10->60, maxAttempts 200->100.
+      const sched = (await worker.request('colab.schedule.autoApply.start', {
+        hw: 'T4',
+        highRam: false,
+        intervalSec: 10,
+        maxAttempts: 200,
+        startAt: baseNow + 300_000,
+      })) as { ok: boolean; autoApply: { phase: string; intervalSec: number; maxAttempts: number } };
+      assert.equal(sched.ok, true);
+      assert.equal(sched.autoApply.phase, 'scheduled');
+      assert.equal(sched.autoApply.intervalSec, 60);
+      assert.equal(sched.autoApply.maxAttempts, 100);
+      assertNoUndefinedValues(sched);
+
+      // Stop while scheduled stops immediately.
+      const stopSched = (await worker.request('colab.schedule.autoApply.stop')) as { ok: boolean; stoppedImmediately: boolean };
+      assert.equal(stopSched.ok, true);
+      assert.equal(stopSched.stoppedImmediately, true);
+
+      // Immediate start: attempt 1 -> 503 -> silent wait (60s) -> attempt 2 -> ok.
+      const postCountBefore = worker.posts.length;
+      const startNow = (await worker.request('colab.schedule.autoApply.start', {
+        hw: 'T4',
+        highRam: false,
+        intervalSec: 60,
+        maxAttempts: 3,
+        startAt: null,
+      })) as { ok: boolean; autoApply: { phase: string } };
+      assert.equal(startNow.ok, true);
+      await new Promise(r => setImmediate(r));
+      await new Promise(r => setImmediate(r));
+      await new Promise(r => setImmediate(r));
+      assert.equal(assignAttempts, 1);
+      const midBoot = (await worker.request('colab.bootstrap', { fast: true })) as { autoApply: { phase: string; attempt: number } };
+      assert.equal(midBoot.autoApply.phase, 'waiting');
+      assert.equal(midBoot.autoApply.attempt, 1);
+      const midErrorNotice = worker.posts.slice(postCountBefore).find(p => p.event === 'colab.schedule.changed' && (p.payload as { notice?: unknown }).notice);
+      assert.equal(midErrorNotice, undefined, 'mid-loop failure must stay silent');
+
+      clock.setNow(baseNow + 60_000);
+      await clock.flushDue();
+      await new Promise(r => setImmediate(r));
+      assert.equal(assignAttempts, 2);
+      const okNotice = [...worker.posts].reverse().find(p => p.event === 'colab.schedule.changed' && (p.payload as { notice?: { kind?: string } }).notice?.kind === 'auto-apply-ok');
+      assert.ok(okNotice, 'expected auto-apply-ok');
+
+      // Stop while requesting sets cancelRequested, finishes as auto-apply-stopped.
+      assignMode = 'hang';
+      await worker.request('colab.schedule.autoApply.start', { hw: 'T4', highRam: false, intervalSec: 60, maxAttempts: 5, startAt: null });
+      await new Promise(r => setImmediate(r));
+      await new Promise(r => setImmediate(r));
+      const stopMid = (await worker.request('colab.schedule.autoApply.stop')) as { ok: boolean; stoppedImmediately: boolean };
+      assert.equal(stopMid.stoppedImmediately, false);
+      resolveHang?.();
+      await new Promise(r => setImmediate(r));
+      await new Promise(r => setImmediate(r));
+      await new Promise(r => setImmediate(r));
+      const stoppedNotice = [...worker.posts].reverse().find(p => p.event === 'colab.schedule.changed' && (p.payload as { notice?: { kind?: string } }).notice?.kind === 'auto-apply-stopped');
+      assert.ok(stoppedNotice, 'expected auto-apply-stopped');
+
+      // Persist scheduled start for >5 min expiry test across restart.
+      await worker.request('colab.schedule.autoApply.start', { hw: 'T4', highRam: false, intervalSec: 60, maxAttempts: 2, startAt: clock.nowFn() + 10_000 });
+    } finally {
+      await worker.deactivate();
+    }
+
+    // 6 minutes late -> expired, 0 new assign attempts.
+    assignMode = 'ok';
+    const beforeExpireAttempts = assignAttempts;
+    clock.setNow(clock.nowFn() + 10_000 + 6 * 60_000);
+    const worker2 = await mountWorker(
+      { default: createWorkerRuntime({ fetchFn: makeFetch(), nowFn: clock.nowFn, setTimeoutFn: clock.setTimeoutFn, clearTimeoutFn: clock.clearTimeoutFn }), deactivate },
+      { host }
+    );
+    try {
+      await worker2.request('colab.bootstrap', { fast: true });
+      await clock.flushDue();
+      assert.equal(assignAttempts, beforeExpireAttempts, 'expired auto-apply must not assign');
+      const expNotice = [...worker2.posts].reverse().find(p => p.event === 'colab.schedule.changed' && (p.payload as { notice?: { kind?: string } }).notice?.kind === 'auto-apply-expired');
+      assert.ok(expNotice, 'expected auto-apply-expired');
+
+      // Persist scheduled start for <=5 min grace catch-up (2 min late).
+      await worker2.request('colab.schedule.autoApply.start', { hw: 'T4', highRam: false, intervalSec: 60, maxAttempts: 2, startAt: clock.nowFn() + 10_000 });
+    } finally {
+      await worker2.deactivate();
+    }
+
+    clock.setNow(clock.nowFn() + 10_000 + 2 * 60_000);
+    const worker3 = await mountWorker(
+      { default: createWorkerRuntime({ fetchFn: makeFetch(), nowFn: clock.nowFn, setTimeoutFn: clock.setTimeoutFn, clearTimeoutFn: clock.clearTimeoutFn }), deactivate },
+      { host }
+    );
+    try {
+      await worker3.request('colab.bootstrap', { fast: true });
+      await clock.flushDue();
+      await new Promise(r => setImmediate(r));
+      assert.equal(assignAttempts, beforeExpireAttempts + 1, 'within-grace auto-apply should catch up');
+
+      // Sign-out clears schedules.
+      await worker3.request('colab.schedule.autoApply.start', { hw: 'T4', highRam: false, intervalSec: 60, maxAttempts: 2, startAt: clock.nowFn() + 60_000 });
+      await worker3.request('colab.auth.signout');
+      const bootOut = (await worker3.request('colab.bootstrap', { fast: true })) as { autoApply: { active: boolean }; scheduledReleases: Record<string, number> };
+      assert.equal(bootOut.autoApply.active, false);
+      assert.deepEqual(bootOut.scheduledReleases, {});
+    } finally {
+      await worker3.deactivate();
     }
   });
 });
