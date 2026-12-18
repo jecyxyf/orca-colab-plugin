@@ -1079,6 +1079,39 @@
       gap: 6px;
     }
 
+    .container-drive-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .field-hint {
+      font-size: 11px;
+      color: var(--muted);
+      line-height: 1.4;
+      margin-top: 2px;
+    }
+
+    .init-script-toggle {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 13px;
+      color: var(--fg);
+      cursor: pointer;
+    }
+
+    .init-script-path {
+      font-size: 11px;
+      color: var(--muted);
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 8px;
+      overflow-wrap: anywhere;
+      user-select: all;
+    }
+
     .session-cost {
       display: inline-flex;
       align-items: center;
@@ -1465,7 +1498,6 @@
           </div>
           <div class="container-card-list" id="active-container-list"></div>
         </article>
-
       </section>
 
       <!-- Unified bottom alerts dock -->
@@ -1504,6 +1536,20 @@
             <div class="alert-list" id="metric-errors-desc"></div>
             <div class="btn-row">
               <button class="btn btn-secondary btn-sm" id="btn-metric-errors-dismiss" type="button" data-i18n="err-dismiss">关闭</button>
+            </div>
+          </div>
+        </div>
+        <div class="alert" id="drive-consent-banner" role="alert" hidden>
+          <svg class="alert-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/>
+          </svg>
+          <div class="alert-body">
+            <div class="alert-title" data-i18n="drive-consent-title">需要授权挂载 Google Drive</div>
+            <div id="drive-consent-desc"></div>
+            <div class="btn-row">
+              <button class="btn btn-secondary btn-sm" id="btn-drive-consent-open" type="button" data-i18n="btn-drive-consent-open">去浏览器同意</button>
+              <button class="btn btn-secondary btn-sm" id="btn-drive-consent-continue" type="button" data-i18n="btn-drive-consent-continue">我已同意，继续挂载</button>
+              <button class="btn btn-secondary btn-sm" id="btn-drive-consent-dismiss" type="button" data-i18n="err-dismiss">关闭</button>
             </div>
           </div>
         </div>
@@ -1547,6 +1593,17 @@
             </label>
           </div>
         </div>
+      </div>
+
+      <div class="form-group">
+        <span class="form-label" data-i18n="set-init-script">容器初始化脚本</span>
+        <label class="init-script-toggle">
+          <input type="checkbox" id="chk-auto-run-init-script" checked>
+          <span data-i18n="set-init-script-toggle">打开远程终端时自动上传并运行</span>
+        </label>
+        <div class="init-script-path mono" id="init-script-path-text">~/.orca/orca-colab-plugin/colab-drive-init.py</div>
+        <button class="btn btn-secondary btn-sm btn-full" id="btn-open-init-script" type="button" data-i18n="btn-open-init-script">打开文件位置</button>
+        <div class="field-hint" data-i18n="set-init-script-desc">打开远程终端或挂载网盘时，若容器原本未挂载 Google Drive，会自动复制到 /content/colab-drive-init.py 并运行；已挂载、空文件或纯注释时自动跳过。</div>
       </div>
 
       <button class="btn btn-primary btn-full" id="btn-save-settings" type="button" data-i18n="btn-done">完成</button>
@@ -1617,9 +1674,26 @@
           'hw-unmeasured': '待实测',
           'hw-spec-pending': '启动后自动读取',
           'opt-drive': '自动挂载 Google Drive',
-          'opt-drive-desc': '勾选后仅在登录时请求 drive.file 授权；实际挂载 Drive 仍需在 Colab 网页端完成',
+          'opt-drive-desc': '勾选后打开远程终端时会自动挂载 Google Drive 到 /content/drive（首次需在浏览器点一次同意）',
           'drive-authorized': '已授权',
           'drive-unauthorized': '未授权（需勾选重登）',
+          'btn-mount-drive': '挂载 Drive',
+          'btn-mounting-drive': '挂载中...',
+          'btn-mounted-drive': '已挂载 Drive',
+          'drive-consent-title': '需要授权挂载 Google Drive',
+          'btn-drive-consent-open': '去浏览器同意',
+          'btn-drive-consent-continue': '我已同意，继续挂载',
+          'set-init-script': '容器初始化脚本',
+          'set-init-script-toggle': '打开远程终端时自动上传并运行',
+          'btn-open-init-script': '打开文件位置',
+          'set-init-script-desc': '打开远程终端或挂载网盘时，若容器原本未挂载 Google Drive，会自动复制到 /content/colab-drive-init.py 并运行；已挂载、空文件或纯注释时自动跳过。',
+          'toast-open-init-script-fail': '打开脚本文件夹失败',
+          'toast-drive-mounted': '已挂载 Google Drive 到 /content/drive',
+          'toast-drive-mount-fail': '挂载 Google Drive 失败',
+          'toast-drive-consent-open': '请在浏览器中同意 Google Drive 访问授权',
+          'toast-drive-consent-invalid': 'Google 授权链接无效，请重试',
+          'toast-startup-ok': '初始化脚本执行完成',
+          'toast-startup-fail': '初始化脚本执行失败',
           'btn-start-rt': '立即启动',
           'btn-starting-rt': '启动中...',
           'btn-starting-label': '启动中',
@@ -1646,6 +1720,10 @@
           'btn-refresh-account': '刷新剩余算力',
           'btn-refresh-runtimes': '刷新容器列表',
           'btn-open-colab': '远程终端',
+          'toast-open-terminal-ok': '已打开远程终端',
+          'toast-open-terminal-reused': '已切换到远程终端',
+          'toast-open-terminal-fail': '打开远程终端失败',
+          'err-no-local-workspace': '请先在 Orca 中打开一个本地工作区后再连接远程终端',
           'btn-restart': '重启内核',
           'btn-restarting': '重启中...',
           'btn-restart-container': '重置',
@@ -1734,9 +1812,26 @@
           'hw-unmeasured': 'Unmeasured',
           'hw-spec-pending': 'Detected on launch',
           'opt-drive': 'Auto-mount Google Drive',
-          'opt-drive-desc': 'Requests the drive.file OAuth scope at sign-in; actual Drive mounting is still done inside Colab web',
+          'opt-drive-desc': 'Automatically mounts Google Drive to /content/drive when opening the remote terminal (first time requires browser consent)',
           'drive-authorized': 'Granted',
           'drive-unauthorized': 'Not granted · Re-sign in',
+          'btn-mount-drive': 'Mount Drive',
+          'btn-mounting-drive': 'Mounting...',
+          'btn-mounted-drive': 'Drive Mounted',
+          'drive-consent-title': 'Google Drive consent required',
+          'btn-drive-consent-open': 'Open browser to allow',
+          'btn-drive-consent-continue': 'I allowed, continue mount',
+          'set-init-script': 'Container init script',
+          'set-init-script-toggle': 'Auto-upload and run when opening terminal',
+          'btn-open-init-script': 'Open file location',
+          'set-init-script-desc': 'When opening the remote terminal or mounting Drive, if Google Drive is not already mounted, copies this file to /content/colab-drive-init.py and runs it. Skipped if already mounted, empty, or comments-only.',
+          'toast-open-init-script-fail': 'Failed to open script folder',
+          'toast-drive-mounted': 'Mounted Google Drive at /content/drive',
+          'toast-drive-mount-fail': 'Failed to mount Google Drive',
+          'toast-drive-consent-open': 'Approve Google Drive access in your browser',
+          'toast-drive-consent-invalid': 'Invalid Google consent link; please try again',
+          'toast-startup-ok': 'Init script finished',
+          'toast-startup-fail': 'Init script failed',
           'btn-start-rt': 'Start Now',
           'btn-starting-rt': 'Launching...',
           'btn-starting-label': 'Launching',
@@ -1763,6 +1858,10 @@
           'btn-refresh-account': 'Refresh balance',
           'btn-refresh-runtimes': 'Refresh runtimes',
           'btn-open-colab': 'Terminal',
+          'toast-open-terminal-ok': 'Opened remote terminal',
+          'toast-open-terminal-reused': 'Focused existing terminal',
+          'toast-open-terminal-fail': 'Failed to open remote terminal',
+          'err-no-local-workspace': 'Open a local workspace in Orca first to launch the remote terminal',
           'btn-restart': 'Restart kernel',
           'btn-restarting': 'Restarting...',
           'btn-restart-container': 'Reset',
@@ -2064,6 +2163,12 @@
         restartingIds: new Set(),
         restartingContainerIds: new Set(),
         releasingIds: new Set(),
+        openingTerminalIds: new Set(),
+        mountingDriveIds: new Set(),
+        mountedDriveIds: new Set(),
+        pendingDriveConsent: null,
+        autoRunInitScript: true,
+        initScriptPath: '',
         authMode: 'builtin',
         customClientId: '',
         hasCustomSecret: false
@@ -2094,6 +2199,16 @@
       const isSignedIn = () => state.preview !== 'signed-out';
       const isVisible = () => document.visibilityState === 'visible';
       const isSafeColabUrl = url => typeof url === 'string' && url.startsWith(COLAB_URL_PREFIX);
+      function isSafeGoogleConsentUrl(raw) {
+        if (typeof raw !== 'string' || !raw.trim()) return false;
+        try {
+          const parsed = new URL(raw);
+          const host = parsed.hostname.toLowerCase();
+          return parsed.protocol === 'https:' && (host === 'google.com' || host.endsWith('.google.com'));
+        } catch {
+          return false;
+        }
+      }
       const isFiniteNonNeg = n => typeof n === 'number' && Number.isFinite(n) && n >= 0;
       const isFinitePos = n => typeof n === 'number' && Number.isFinite(n) && n > 0;
       const clampPct = val => Math.max(0, Math.min(100, Math.round(val)));
@@ -2304,7 +2419,28 @@
           }
         }
 
-        dock.hidden = banner.hidden && (!rtErrEl || rtErrEl.hidden) && (!metricErrEl || metricErrEl.hidden);
+        const driveConsentEl = $('drive-consent-banner');
+        const driveConsentDesc = $('drive-consent-desc');
+        if (driveConsentEl && driveConsentDesc) {
+          const pending = !isOut ? state.pendingDriveConsent : null;
+          if (pending && pending.runtimeId && isSafeGoogleConsentUrl(pending.redirectUri)) {
+            const label = pending.runtimeName || getRuntimeDisplayName(pending.runtimeId);
+            driveConsentDesc.textContent = state.lang === 'zh'
+              ? `首次挂载需要你在浏览器同意 Colab 访问 Google Drive（容器：${label}）。`
+              : `First-time mount requires approving Google Drive access in your browser (container: ${label}).`;
+            const contBtn = $('btn-drive-consent-continue');
+            if (contBtn) contBtn.disabled = state.mountingDriveIds.has(pending.runtimeId);
+            driveConsentEl.hidden = false;
+          } else {
+            driveConsentEl.hidden = true;
+            driveConsentDesc.textContent = '';
+          }
+        }
+
+        dock.hidden = banner.hidden
+          && (!rtErrEl || rtErrEl.hidden)
+          && (!metricErrEl || metricErrEl.hidden)
+          && (!driveConsentEl || driveConsentEl.hidden);
       }
 
       function renderStatusAndCards() {
@@ -2398,6 +2534,10 @@
           ? (state.lang === 'zh' ? '已保存（留空保持不变）' : 'Saved (leave blank to keep)')
           : 'GOCSPX-...';
         $('chk-drive').checked = Boolean(state.mountDrive);
+        const autoRunChk = $('chk-auto-run-init-script');
+        if (autoRunChk) autoRunChk.checked = Boolean(state.autoRunInitScript);
+        const initPathEl = $('init-script-path-text');
+        if (initPathEl) initPathEl.textContent = state.initScriptPath || '~/.orca/orca-colab-plugin/colab-drive-init.py';
       }
 
       function hasPaidQuotaAccess() {
@@ -2509,6 +2649,8 @@
               allowSpecMismatch: Boolean(state.allowSpecMismatch),
               hw: state.hw,
               lang: state.lang,
+              autoRunInitScript: Boolean(state.autoRunInitScript),
+              initScriptPath: state.initScriptPath || '',
               hasCustomSecret: Boolean(state.hasCustomSecret)
             },
             account: {
@@ -3293,6 +3435,15 @@
         for (const id of Array.from(state.releasingIds)) {
           if (!seen.has(id)) state.releasingIds.delete(id);
         }
+        for (const id of Array.from(state.mountingDriveIds)) {
+          if (!seen.has(id)) state.mountingDriveIds.delete(id);
+        }
+        for (const id of Array.from(state.mountedDriveIds)) {
+          if (!seen.has(id)) state.mountedDriveIds.delete(id);
+        }
+        if (state.pendingDriveConsent && !seen.has(state.pendingDriveConsent.runtimeId)) {
+          state.pendingDriveConsent = null;
+        }
         if (isSignedIn()) {
           state.preview = mapped.length ? 'running' : 'idle';
         }
@@ -3643,23 +3794,35 @@
           const openBtn = createEl('button', 'btn btn-colab', t('btn-open-colab'));
           openBtn.type = 'button';
           openBtn.dataset.action = 'open-colab';
-          if ((c.isRemote && !isSafeColabUrl(c.colabUrl)) || isRestartingContainer || isReleasing) {
+          if (isRestartingContainer || isReleasing || state.openingTerminalIds.has(c.id)) {
             openBtn.disabled = true;
-            if (c.isRemote && !isSafeColabUrl(c.colabUrl)) {
-              openBtn.title = state.lang === 'zh' ? '缺少有效的 Colab 链接' : 'Missing valid Colab URL';
-            }
           }
           openBtn.addEventListener('click', () => {
-            if (!c.isRemote) {
-              showToast(state.lang === 'zh' ? `界面预览：将在 Colab 打开 ${c.id}` : `UI preview: would open ${c.id} in Colab`);
+            if (!c.isRemote || !hasWorkerBridge) {
+              showToast(state.lang === 'zh' ? `界面预览：将打开远程终端 ${c.id}` : `UI preview: would open terminal for ${c.id}`);
               return;
             }
-            if (!isSafeColabUrl(c.colabUrl)) return;
-            void openExternalUrl(c.colabUrl, {
-              openedToast: t('toast-open-colab-ok'),
-              blockedToast: t('toast-open-colab-blocked'),
-              cancelledToast: t('toast-open-colab-cancelled')
-            });
+            if (state.openingTerminalIds.has(c.id)) return;
+            state.openingTerminalIds.add(c.id);
+            openBtn.disabled = true;
+            void orca.plugin.request('colab.runtimes.openTerminal', { id: c.id })
+              .then(res => {
+                if (res?.ok) {
+                  showToast(res.reused ? t('toast-open-terminal-reused') : t('toast-open-terminal-ok'));
+                } else {
+                  const msg = res?.code === 'no_local_workspace'
+                    ? t('err-no-local-workspace')
+                    : (res?.error || t('toast-open-terminal-fail'));
+                  showRuntimeActionError(msg);
+                }
+              })
+              .catch(err => {
+                showRuntimeActionError(formatRequestError(err));
+              })
+              .finally(() => {
+                state.openingTerminalIds.delete(c.id);
+                renderContainers();
+              });
           });
           actions.appendChild(openBtn);
 
@@ -3737,6 +3900,27 @@
               confirmWrap.appendChild(confirmBtn);
             }
             card.appendChild(confirmWrap);
+          }
+
+          if (c.isRemote) {
+            const isMountingDrive = state.mountingDriveIds.has(c.id);
+            const isMountedDrive = state.mountedDriveIds.has(c.id);
+            const driveRow = createEl('div', 'container-drive-row');
+            const driveBtn = createEl(
+              'button',
+              'btn btn-secondary btn-sm btn-full',
+              isMountingDrive
+                ? t('btn-mounting-drive')
+                : (isMountedDrive ? t('btn-mounted-drive') : t('btn-mount-drive'))
+            );
+            driveBtn.type = 'button';
+            driveBtn.dataset.action = 'mount-drive';
+            driveBtn.disabled = isBusy || isMountingDrive;
+            driveBtn.addEventListener('click', () => {
+              void handleMountDrive(c.id);
+            });
+            driveRow.appendChild(driveBtn);
+            card.appendChild(driveRow);
           }
 
           // Scheduled release box (matches auto-apply style)
@@ -4592,6 +4776,10 @@
         state.restartingIds.clear();
         state.restartingContainerIds.clear();
         state.releasingIds.clear();
+        state.openingTerminalIds.clear();
+        state.mountingDriveIds.clear();
+        state.mountedDriveIds.clear();
+        state.pendingDriveConsent = null;
         applyAccountInfo(null);
       }
 
@@ -4624,7 +4812,8 @@
           highRam: state.highRam,
           allowSpecMismatch: Boolean(state.allowSpecMismatch),
           hw: state.hw,
-          lang: state.lang
+          lang: state.lang,
+          autoRunInitScript: Boolean(state.autoRunInitScript)
         }).catch(() => {});
       }
 
@@ -4638,6 +4827,8 @@
         if (typeof settings.allowSpecMismatch === 'boolean') state.allowSpecMismatch = settings.allowSpecMismatch;
         if (typeof settings.hw === 'string') state.hw = settings.hw;
         if (settings.lang === 'zh' || settings.lang === 'en') state.lang = settings.lang;
+        if (typeof settings.autoRunInitScript === 'boolean') state.autoRunInitScript = settings.autoRunInitScript;
+        if (typeof settings.initScriptPath === 'string' && settings.initScriptPath) state.initScriptPath = settings.initScriptPath;
       }
 
       // Language toggle
@@ -4675,19 +4866,37 @@
         settingsDraftAuthMode = state.authMode;
         $('settings-dialog').hidden = true;
       };
+      $('btn-open-init-script')?.addEventListener('click', () => {
+        if (!hasWorkerBridge) return;
+        void orca.plugin.request('colab.settings.openInitScript')
+          .then(res => {
+            if (res?.ok && typeof res.path === 'string' && res.path) {
+              state.initScriptPath = res.path;
+              const el = $('init-script-path-text');
+              if (el) el.textContent = res.path;
+            } else if (!res?.ok) {
+              showToast(res?.error || t('toast-open-init-script-fail'));
+            }
+          })
+          .catch(err => {
+            showToast(formatRequestError(err) || t('toast-open-init-script-fail'));
+          });
+      });
       $('btn-settings').addEventListener('click', openSettings);
       $('btn-close-settings').addEventListener('click', closeSettings);
       $('btn-save-settings').addEventListener('click', async () => {
         const nextAuthMode = settingsDraftAuthMode === 'custom' ? 'custom' : 'builtin';
         const nextClientId = $('input-oauth-client-id').value.trim();
         const secretVal = $('input-oauth-client-secret').value.trim();
+        const nextAutoRunInitScript = Boolean($('chk-auto-run-init-script')?.checked);
         let showedKeyringWarn = false;
 
         if (hasWorkerBridge) {
           try {
             const payload = {
               authMode: nextAuthMode,
-              customClientId: nextClientId
+              customClientId: nextClientId,
+              autoRunInitScript: nextAutoRunInitScript
             };
             if (secretVal) payload.customClientSecret = secretVal;
             const res = await orca.plugin.request('colab.settings.save', payload);
@@ -4695,6 +4904,7 @@
             if (!res?.settings) {
               state.authMode = nextAuthMode;
               state.customClientId = nextClientId;
+              state.autoRunInitScript = nextAutoRunInitScript;
             }
             if (secretVal && res?.secretSaved === false) {
               showedKeyringWarn = true;
@@ -4706,6 +4916,7 @@
         } else {
           state.authMode = nextAuthMode;
           state.customClientId = nextClientId;
+          state.autoRunInitScript = nextAutoRunInitScript;
         }
 
         closeSettings();
@@ -4966,7 +5177,118 @@
         }
         renderAlerts();
       });
+      $('btn-drive-consent-open').addEventListener('click', () => {
+        const pending = state.pendingDriveConsent;
+        if (!pending || !isSafeGoogleConsentUrl(pending.redirectUri)) {
+          showToast(t('toast-drive-consent-invalid'));
+          return;
+        }
+        void openExternalUrl(pending.redirectUri, {
+          openedToast: t('toast-drive-consent-open'),
+          blockedToast: t('toast-open-colab-blocked'),
+          cancelledToast: t('toast-open-colab-cancelled')
+        });
+      });
+      $('btn-drive-consent-continue').addEventListener('click', () => {
+        const pending = state.pendingDriveConsent;
+        if (!pending || !pending.runtimeId) return;
+        void handleMountDrive(pending.runtimeId, { runStartupScript: Boolean(pending.runStartupScript) });
+      });
+      $('btn-drive-consent-dismiss').addEventListener('click', () => {
+        state.pendingDriveConsent = null;
+        renderAlerts();
+      });
       $('toast-close').addEventListener('click', () => { $('toast').hidden = true; });
+
+      let lastDriveStatusSeq = 0;
+      const lastDriveStatusByRuntime = Object.create(null);
+
+      function handleDriveStatusEvent(payload) {
+        if (!payload || typeof payload !== 'object' || !isSignedIn()) return;
+        const runtimeId = typeof payload.runtimeId === 'string' ? payload.runtimeId : '';
+        const status = typeof payload.status === 'string' ? payload.status : '';
+        if (!runtimeId || !status) return;
+        lastDriveStatusSeq += 1;
+        lastDriveStatusByRuntime[runtimeId] = lastDriveStatusSeq;
+        const runtimeName = typeof payload.runtimeName === 'string' && payload.runtimeName
+          ? payload.runtimeName
+          : getRuntimeDisplayName(runtimeId);
+        const msg = typeof payload.message === 'string' ? payload.message.trim() : '';
+
+        if (status === 'consent_required') {
+          if (isSafeGoogleConsentUrl(payload.redirectUri)) {
+            state.pendingDriveConsent = {
+              runtimeId,
+              runtimeName,
+              redirectUri: payload.redirectUri,
+              runStartupScript: Boolean(payload.runStartupScript)
+            };
+          }
+          renderAlerts();
+          renderContainers();
+          return;
+        }
+        if (status === 'mounted') {
+          state.mountedDriveIds.add(runtimeId);
+          if (state.pendingDriveConsent?.runtimeId === runtimeId) {
+            state.pendingDriveConsent = null;
+          }
+          renderAlerts();
+          renderContainers();
+          showToast(t('toast-drive-mounted'));
+          return;
+        }
+        if (status === 'error') {
+          showRuntimeActionError(msg ? `${t('toast-drive-mount-fail')}：${msg}` : t('toast-drive-mount-fail'));
+          renderContainers();
+          return;
+        }
+        if (status === 'startup_ok') {
+          showToast(t('toast-startup-ok'));
+          return;
+        }
+        if (status === 'startup_error') {
+          showRuntimeActionError(msg ? `${t('toast-startup-fail')}：${msg}` : t('toast-startup-fail'));
+        }
+      }
+
+      async function handleMountDrive(id, opts = {}) {
+        if (!id || !hasWorkerBridge || state.mountingDriveIds.has(id)) return;
+        state.mountingDriveIds.add(id);
+        renderAlerts();
+        renderContainers();
+        const seqBefore = lastDriveStatusByRuntime[id] || 0;
+        try {
+          const payload = { id };
+          if (typeof opts.runStartupScript === 'boolean') {
+            payload.runStartupScript = opts.runStartupScript;
+          }
+          const res = await orca.plugin.request('colab.runtimes.mountDrive', payload);
+          const handledByEvent = (lastDriveStatusByRuntime[id] || 0) > seqBefore;
+          if (res?.consentRequired && isSafeGoogleConsentUrl(res.redirectUri)) {
+            state.pendingDriveConsent = {
+              runtimeId: id,
+              runtimeName: getRuntimeDisplayName(id),
+              redirectUri: res.redirectUri,
+              runStartupScript: Boolean(opts.runStartupScript ?? state.pendingDriveConsent?.runStartupScript)
+            };
+          } else if (res?.ok && res?.mounted) {
+            state.mountedDriveIds.add(id);
+            if (state.pendingDriveConsent?.runtimeId === id) {
+              state.pendingDriveConsent = null;
+            }
+            if (!handledByEvent) showToast(t('toast-drive-mounted'));
+          } else if (!handledByEvent && res?.error) {
+            showRuntimeActionError(`${t('toast-drive-mount-fail')}：${res.error}`);
+          }
+        } catch (err) {
+          showRuntimeActionError(formatRequestError(err));
+        } finally {
+          state.mountingDriveIds.delete(id);
+          renderAlerts();
+          renderContainers();
+        }
+      }
 
       document.addEventListener('visibilitychange', () => {
         if (!hasWorkerBridge) return;
@@ -5022,6 +5344,10 @@
               state.restartingIds.clear();
               state.restartingContainerIds.clear();
               state.releasingIds.clear();
+              state.openingTerminalIds.clear();
+              state.mountingDriveIds.clear();
+              state.mountedDriveIds.clear();
+              state.pendingDriveConsent = null;
               state.userEmail = payload.profile.email;
               applyAuthScopes(payload.profile.scopes);
               applyAccountInfo(payload.account);
@@ -5063,6 +5389,9 @@
             if (payload.notice) {
               handleScheduleNotice(payload.notice);
             }
+          });
+          orca.plugin.on('colab.drive.status', payload => {
+            handleDriveStatusEvent(payload);
           });
         }
 

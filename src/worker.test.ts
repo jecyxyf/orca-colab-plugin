@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { assert, describe, mockHost, mountWorker, test } from 'orca/testing';
 import {
   BUILTIN_OAUTH_CONFIG,
@@ -27,6 +28,8 @@ import {
   type ListedAssignment,
 } from './colab-runtime.ts';
 import { createWorkerRuntime, deactivate, type TimerHandle } from './worker.ts';
+// @ts-expect-error -- pure JS ESM module loaded directly by Node 24
+import { runTerminalClient } from './terminal-client.mjs';
 
 function xssiJson(value: unknown, status = 200): Response {
   return new Response(`)]}'\n${JSON.stringify(value)}`, {
@@ -3771,9 +3774,8 @@ describe('colab worker handlers', () => {
       assert.equal(unassigned.length, 0);
       assert.deepEqual(clock.activeDelays(), [60_000]);
 
-      // Cancel prevents release.
+      // Cancel prevents release (proxy refresh timer may remain armed while runtimes are active).
       await worker.request('colab.schedule.release.clear', { id: 'm-sched-1' });
-      assert.deepEqual(clock.activeDelays(), []);
       clock.setNow(baseNow + 120_000);
       await clock.flushDue();
       assert.equal(unassigned.length, 0);
@@ -3991,6 +3993,725 @@ describe('colab worker handlers', () => {
       assert.deepEqual(bootOut.scheduledReleases, {});
     } finally {
       await worker3.deactivate();
+    }
+  });
+
+  test('openTerminal picks local workspace, reuses terminal, hides secrets from CLI, and handles /claim & /refresh', async () => {
+    const baseNow = 1_700_000_000_000;
+    const clock = makeFakeClock(baseNow);
+    let currentProxyToken = 'proxy-tok-1-secret';
+    let runtimePresent = true;
+    let workspaces: Array<{ id: string; hostId: string | null }> = [{ id: 'ws-ssh', hostId: 'ssh:box' }];
+    let focusedWsId: string | undefined = 'ws-ssh';
+    const createdTerminals: Array<{ id: string; workspaceId: string; title?: string; command?: string }> = [];
+    const focusedTerminals: string[] = [];
+
+    const host = mockHost({
+      secrets: {
+        'colab.oauth.tokens': JSON.stringify({
+          accessToken: 'live-access-token-secret',
+          refreshToken: 'live-refresh-token-secret',
+          expiresAt: baseNow + 3_600_000,
+          scope: 'openid email https://www.googleapis.com/auth/colaboratory',
+          authMode: 'builtin',
+          clientId: BUILTIN_OAUTH_CONFIG.clientId,
+        }),
+      },
+      storage: {
+        'colab.auth.profile': {
+          email: 'u@example.com',
+          authMode: 'builtin',
+          scopes: ['openid', 'email', 'https://www.googleapis.com/auth/colaboratory'],
+          updatedAt: baseNow,
+        },
+        'colab.runtimeAliases.v1': { 'm-term-1': '训练机T' },
+      } as Record<string, never>,
+      results: {
+        'statusBar.update': { ok: true },
+        'workspace.list': () => ({
+          workspaces: workspaces.map(w => ({ id: w.id, kind: 'folder', name: w.id, path: '/tmp', branch: null, hostId: w.hostId })),
+          truncated: false,
+        }),
+        'workspace.readContext': () => (focusedWsId ? { workspaceId: focusedWsId, branch: 'main', displayName: focusedWsId, terminals: [] } : null),
+        'terminal.list': (p: { workspaceId: string }) => ({
+          terminals: createdTerminals.filter(t => t.workspaceId === p.workspaceId).map(t => ({ id: t.id, title: t.title })),
+          truncated: false,
+        }),
+        'terminal.create': (p: { workspaceId: string; title?: string; command?: string }) => {
+          const id = `term-${createdTerminals.length + 1}`;
+          createdTerminals.push({ id, ...p });
+          return { terminalId: id };
+        },
+        'terminal.focus': (p: { terminalId: string }) => {
+          focusedTerminals.push(p.terminalId);
+          return { focused: true };
+        },
+      },
+    });
+
+    const fetchFn = async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/tun/m/ccu-info')) {
+        return xssiJson({ currentBalance: 50, eligibleAccelerators: [{ models: ['T4'] }], consumptionRateHourly: 0, assignmentsCount: runtimePresent ? 1 : 0 });
+      }
+      if (url.includes('/tun/m/assignments')) {
+        return xssiJson({
+          assignments: runtimePresent ? [{
+            endpoint: 'm-term-1',
+            accelerator: 'NONE',
+            variant: 0,
+            machineShape: 0,
+            runtimeProxyInfo: { url: 'https://8080-m-term-1.prod.colab.dev', token: currentProxyToken, tokenExpiresInSeconds: 3600 },
+          }] : [],
+        });
+      }
+      return new Response('ok', { status: 200 });
+    };
+
+    const worker = await mountWorker(
+      { default: createWorkerRuntime({ fetchFn, nowFn: clock.nowFn, setTimeoutFn: clock.setTimeoutFn, clearTimeoutFn: clock.clearTimeoutFn }), deactivate },
+      { host }
+    );
+    try {
+      await worker.request('colab.bootstrap');
+
+      // Only SSH workspace -> rejected with no_local_workspace.
+      const noLocal = (await worker.request('colab.runtimes.openTerminal', { id: 'm-term-1' })) as { ok: boolean; code?: string };
+      assert.equal(noLocal.ok, false);
+      assert.equal(noLocal.code, 'no_local_workspace');
+
+      // SSH focused, local available -> falls back to local workspace.
+      workspaces = [{ id: 'ws-ssh', hostId: 'ssh:box' }, { id: 'ws-local', hostId: 'local' }];
+      const opened = (await worker.request('colab.runtimes.openTerminal', { id: 'm-term-1' })) as { ok: boolean; reused: boolean; terminalId: string; workspaceId: string };
+      assert.equal(opened.ok, true);
+      assert.equal(opened.reused, false);
+      assert.equal(opened.workspaceId, 'ws-local');
+      assert.equal(createdTerminals.length, 1);
+      assert.equal(createdTerminals[0].title, 'Colab · 训练机T');
+      const cmd = createdTerminals[0].command ?? '';
+      assert.equal(cmd.includes(currentProxyToken), false, 'command must not leak proxy token');
+      assert.equal(cmd.includes('live-access-token-secret'), false, 'command must not leak oauth token');
+      assert.equal(cmd.includes('live-refresh-token-secret'), false, 'command must not leak refresh token');
+
+      const match = /--port\s+(\d+)\s+--ticket\s+([A-Za-z0-9_-]+)/.exec(cmd);
+      assert.ok(match, `expected --port and --ticket in command: ${cmd}`);
+      const port = Number(match[1]);
+      const ticket = match[2];
+
+      // One-time claim succeeds once, second claim returns 404.
+      const claimRes = await fetch(`http://127.0.0.1:${port}/claim`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ticket }),
+      });
+      assert.equal(claimRes.status, 200);
+      const claimed = (await claimRes.json()) as { wsUrl: string; proxyToken: string; refreshSecret: string; clientAgent: string; label: string };
+      assert.equal(claimed.wsUrl, 'wss://8080-m-term-1.prod.colab.dev/colab/tty');
+      assert.equal(claimed.proxyToken, 'proxy-tok-1-secret');
+      assert.equal(claimed.clientAgent, 'vscode');
+      assert.equal(claimed.label, '训练机T');
+      assert.equal(cmd.includes(claimed.refreshSecret), false, 'command must not leak refreshSecret');
+
+      const replayRes = await fetch(`http://127.0.0.1:${port}/claim`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ticket }),
+      });
+      assert.equal(replayRes.status, 404);
+
+      // Second openTerminal focuses and reuses existing terminal.
+      const reused = (await worker.request('colab.runtimes.openTerminal', { id: 'm-term-1' })) as { ok: boolean; reused: boolean; terminalId: string };
+      assert.equal(reused.ok, true);
+      assert.equal(reused.reused, true);
+      assert.equal(reused.terminalId, opened.terminalId);
+      assert.equal(createdTerminals.length, 1);
+      assert.equal(focusedTerminals.length, 2);
+
+      // Bad bearer rejected with 401.
+      const badRef = await fetch(`http://127.0.0.1:${port}/refresh`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer wrong', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ force: true }),
+      });
+      assert.equal(badRef.status, 401);
+
+      // Force refresh returns updated proxy token.
+      currentProxyToken = 'proxy-tok-2-secret';
+      const goodRef = await fetch(`http://127.0.0.1:${port}/refresh`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${claimed.refreshSecret}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ force: true }),
+      });
+      assert.equal(goodRef.status, 200);
+      const refBody = (await goodRef.json()) as { proxyToken: string };
+      assert.equal(refBody.proxyToken, 'proxy-tok-2-secret');
+
+      // Runtime removed -> 404 gone.
+      runtimePresent = false;
+      const goneRef = await fetch(`http://127.0.0.1:${port}/refresh`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${claimed.refreshSecret}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ force: true }),
+      });
+      assert.equal(goneRef.status, 404);
+      const goneBody = (await goneRef.json()) as { gone?: boolean };
+      assert.equal(goneBody.gone, true);
+
+      assert.deepEqual(host.refusals, [], `unexpected host refusals: ${JSON.stringify(host.refusals)}`);
+    } finally {
+      await worker.deactivate();
+    }
+  });
+
+  test('proactive proxy token refresh triggers 5 minutes before expiry and retries every 30s on failure', async () => {
+    const baseNow = 1_700_000_000_000;
+    const clock = makeFakeClock(baseNow);
+    const host = makeSignedInHost({ expiresAt: baseNow + 7_200_000 });
+    host.respond('statusBar.update', { ok: true });
+    let assignmentCalls = 0;
+
+    const fetchFn = async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/tun/m/ccu-info')) {
+        return xssiJson({ currentBalance: 50, eligibleAccelerators: [{ models: ['T4'] }], consumptionRateHourly: 0, assignmentsCount: 1 });
+      }
+      if (url.includes('/tun/m/assignments')) {
+        assignmentCalls += 1;
+        if (assignmentCalls === 2) {
+          return new Response('unavailable', { status: 503 });
+        }
+        const ttl = assignmentCalls === 1 ? 600 : 3600;
+        const tok = assignmentCalls === 1 ? 'tok-initial' : 'tok-renewed';
+        return xssiJson({
+          assignments: [{
+            endpoint: 'm-ref-1',
+            accelerator: 'NONE',
+            variant: 0,
+            machineShape: 0,
+            runtimeProxyInfo: { url: 'https://8080-m-ref-1.prod.colab.dev', token: tok, tokenExpiresInSeconds: ttl },
+          }],
+        });
+      }
+      return new Response('ok', { status: 200 });
+    };
+
+    const worker = await mountWorker(
+      { default: createWorkerRuntime({ fetchFn, nowFn: clock.nowFn, setTimeoutFn: clock.setTimeoutFn, clearTimeoutFn: clock.clearTimeoutFn }), deactivate },
+      { host }
+    );
+    try {
+      await worker.request('colab.bootstrap');
+      assert.equal(assignmentCalls, 1);
+
+      // +4 min (6 min left): no refresh yet.
+      clock.setNow(baseNow + 4 * 60_000);
+      await clock.flushDue();
+      assert.equal(assignmentCalls, 1);
+
+      // +5 min (5 min left): proactive refresh runs and gets 503.
+      clock.setNow(baseNow + 5 * 60_000);
+      await clock.flushDue();
+      assert.equal(assignmentCalls, 2);
+
+      // +5 min 29s: still waiting for 30s retry.
+      clock.setNow(baseNow + 5 * 60_000 + 29_000);
+      await clock.flushDue();
+      assert.equal(assignmentCalls, 2);
+
+      // +5 min 30s: retry succeeds with renewed token.
+      clock.setNow(baseNow + 5 * 60_000 + 30_000);
+      await clock.flushDue();
+      assert.equal(assignmentCalls, 3);
+    } finally {
+      await worker.deactivate();
+    }
+  });
+
+  test('terminal-client sends colab/tty JSON frames, refreshes early, reconnects with new token, and exits cleanly', async () => {
+    const baseNow = 1_700_000_000_000;
+    const clock = makeFakeClock(baseNow);
+    const sockets: FakeWs[] = [];
+    class FakeWs {
+      url: string;
+      opts: { headers?: Record<string, string> };
+      readyState = 0;
+      sent: string[] = [];
+      listeners = new Map<string, Array<(ev: unknown) => void>>();
+      constructor(url: string, opts: { headers?: Record<string, string> } = {}) {
+        this.url = url;
+        this.opts = opts;
+        sockets.push(this);
+      }
+      addEventListener(type: string, fn: (ev: unknown) => void) {
+        const arr = this.listeners.get(type) ?? [];
+        arr.push(fn);
+        this.listeners.set(type, arr);
+      }
+      emit(type: string, ev: unknown = {}) {
+        for (const fn of (this.listeners.get(type) ?? [])) fn(ev);
+      }
+      send(data: string) { this.sent.push(data); }
+      close(code = 1000) {
+        this.readyState = 3;
+        this.emit('close', { code });
+      }
+    }
+
+    const stdin = Object.assign(new EventEmitter(), {
+      isTTY: true,
+      rawMode: false,
+      setRawMode(v: boolean) { this.rawMode = v; },
+      resume() {},
+    });
+    let stdoutBuf = '';
+    const stdout = Object.assign(new EventEmitter(), {
+      columns: 120,
+      rows: 40,
+      write(chunk: string) { stdoutBuf += chunk; },
+    });
+
+    let refreshCount = 0;
+    const fetchFn = async (url: string) => {
+      if (url.endsWith('/claim')) {
+        return new Response(JSON.stringify({
+          wsUrl: 'wss://8080-m-t.prod.colab.dev/colab/tty',
+          proxyToken: 'tok-v1-secret',
+          expiresAt: baseNow + 600_000,
+          refreshSecret: 'ref-secret-xyz',
+          clientAgent: 'vscode',
+          label: 'T4机',
+        }), { status: 200 });
+      }
+      if (url.endsWith('/refresh')) {
+        refreshCount += 1;
+        return new Response(JSON.stringify({
+          ok: true,
+          wsUrl: 'wss://8080-m-t.prod.colab.dev/colab/tty',
+          proxyToken: 'tok-v2-secret',
+          expiresAt: baseNow + 4_200_000,
+          clientAgent: 'vscode',
+        }), { status: 200 });
+      }
+      return new Response('', { status: 404 });
+    };
+
+    let exitCode: number | null = null;
+    await runTerminalClient({
+      port: 43210,
+      ticket: 'tkt-1',
+      stdin,
+      stdout,
+      fetchFn,
+      WebSocketImpl: FakeWs,
+      nowFn: clock.nowFn,
+      setTimeoutFn: clock.setTimeoutFn,
+      clearTimeoutFn: clock.clearTimeoutFn,
+      onExit: (code: number) => { exitCode = code; },
+      registerSignals: false,
+    });
+
+    assert.equal(sockets.length, 1);
+    assert.equal(stdin.rawMode, true);
+    assert.equal(sockets[0].url, 'wss://8080-m-t.prod.colab.dev/colab/tty');
+    assert.equal(sockets[0].opts.headers?.['X-Colab-Runtime-Proxy-Token'], 'tok-v1-secret');
+    assert.equal(sockets[0].opts.headers?.['X-Colab-Client-Agent'], 'vscode');
+
+    sockets[0].readyState = 1;
+    sockets[0].emit('open');
+    assert.deepEqual(sockets[0].sent, [JSON.stringify({ cols: 120, rows: 40 })]);
+
+    stdin.emit('data', Buffer.from('ls\n'));
+    assert.equal(sockets[0].sent[1], JSON.stringify({ data: 'ls\n' }));
+
+    sockets[0].emit('message', { data: JSON.stringify({ data: 'ok-output\r\n' }) });
+    await new Promise(r => setImmediate(r));
+    assert.equal(stdoutBuf.includes('ok-output\r\n'), true);
+
+    stdout.columns = 100;
+    stdout.rows = 30;
+    stdout.emit('resize');
+    assert.equal(sockets[0].sent[2], JSON.stringify({ cols: 100, rows: 30 }));
+
+    // Advance to 5 min before expiry -> proactive refresh.
+    clock.setNow(baseNow + 300_000);
+    await clock.flushDue();
+    assert.equal(refreshCount, 1);
+
+    // Abnormal close (1006) -> reconnects with renewed token after 1s.
+    sockets[0].readyState = 3;
+    sockets[0].emit('close', { code: 1006 });
+    clock.setNow(baseNow + 301_000);
+    await clock.flushDue();
+    assert.equal(sockets.length, 2);
+    assert.equal(sockets[1].opts.headers?.['X-Colab-Runtime-Proxy-Token'], 'tok-v2-secret');
+
+    // Normal close (1000) -> exits cleanly and restores raw mode.
+    sockets[1].readyState = 3;
+    sockets[1].emit('close', { code: 1000 });
+    assert.equal(exitCode, 0);
+    assert.equal(stdin.rawMode, false);
+    assert.equal(stdoutBuf.includes('tok-v1-secret'), false);
+    assert.equal(stdoutBuf.includes('tok-v2-secret'), false);
+    assert.equal(stdoutBuf.includes('ref-secret-xyz'), false);
+  });
+
+  test('local init script template, Drive mount consent/handshake, skip when already mounted, and upload to /content/colab-drive-init.py', async () => {
+    const fs = await import('node:fs/promises');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'orca-init-test-'));
+    const initScriptPath = path.join(tmpDir, 'orca-colab-plugin', 'colab-drive-init.py');
+    const revealed: string[] = [];
+
+    const now = 1_700_002_000_000;
+    const consentUrl = 'https://accounts.google.com/o/oauth2/v2/auth?client_id=test&scope=drive';
+    let dryRunMode: 'consent' | 'ok' = 'consent';
+    let remoteAlreadyMounted = false;
+    let startupMode: 'ok' | 'error' = 'ok';
+    const propCalls: Array<{ method: string; dryRun: boolean; authType: string }> = [];
+    const executedCodes: string[] = [];
+    const inputReplies: Array<Record<string, unknown>> = [];
+    let kernelListEmpty = true;
+    let postKernelCount = 0;
+
+    class FakeKernelWs {
+      readyState = 0;
+      url: string;
+      headers: Record<string, string>;
+      private listeners = new Map<string, Array<(ev: unknown) => void>>();
+      private _pendingMountParentId?: string;
+      constructor(url: string, opts?: { headers?: Record<string, string> }) {
+        this.url = url;
+        this.headers = opts?.headers ?? {};
+        queueMicrotask(() => {
+          this.readyState = 1;
+          this.emit('open', {});
+        });
+      }
+      addEventListener(type: string, fn: (ev: unknown) => void) {
+        const arr = this.listeners.get(type) ?? [];
+        arr.push(fn);
+        this.listeners.set(type, arr);
+      }
+      emit(type: string, ev: unknown) {
+        for (const fn of this.listeners.get(type) ?? []) fn(ev);
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw) as {
+          header?: { msg_id?: string; msg_type?: string };
+          channel?: string;
+          content?: Record<string, unknown>;
+        };
+        if (msg.header?.msg_type === 'execute_request') {
+          const code = String(msg.content?.code ?? '');
+          const parentId = msg.header.msg_id ?? '';
+          executedCodes.push(code);
+          if (code.includes('__ORCA_DRV__')) {
+            if (remoteAlreadyMounted) {
+              queueMicrotask(() => {
+                this.emit('message', {
+                  data: JSON.stringify({
+                    header: { msg_type: 'stream' },
+                    parent_header: { msg_id: parentId },
+                    content: { name: 'stdout', text: '__ORCA_DRV__:already_mounted\n' },
+                  }),
+                });
+                this.emit('message', {
+                  data: JSON.stringify({
+                    header: { msg_type: 'execute_reply' },
+                    parent_header: { msg_id: parentId },
+                    content: { status: 'ok' },
+                  }),
+                });
+              });
+              return;
+            }
+            this._pendingMountParentId = parentId;
+            queueMicrotask(() => {
+              this.emit('message', {
+                data: JSON.stringify({
+                  header: { msg_type: 'colab_request' },
+                  metadata: { colab_request_type: 'request_auth', colab_msg_id: 7 },
+                  content: { request: { authType: 'dfs_ephemeral' } },
+                }),
+              });
+            });
+          } else if (code.includes('__ORCA_STARTUP__')) {
+            queueMicrotask(() => {
+              const marker = remoteAlreadyMounted && code.includes('already_mounted')
+                ? { status: 'already_mounted' }
+                : startupMode === 'ok'
+                  ? { status: 'ok', code: 0, output: 'ready' }
+                  : { status: 'error', code: 2, output: 'boom ya29.secret-access-token' };
+              this.emit('message', {
+                data: JSON.stringify({
+                  header: { msg_type: 'stream' },
+                  parent_header: { msg_id: parentId },
+                  content: { name: 'stdout', text: `__ORCA_STARTUP__:${JSON.stringify(marker)}\n` },
+                }),
+              });
+              this.emit('message', {
+                data: JSON.stringify({
+                  header: { msg_type: 'execute_reply' },
+                  parent_header: { msg_id: parentId },
+                  content: { status: 'ok' },
+                }),
+              });
+            });
+          }
+        } else if (msg.header?.msg_type === 'input_reply') {
+          inputReplies.push(msg as unknown as Record<string, unknown>);
+          const parentId = this._pendingMountParentId ?? '';
+          queueMicrotask(() => {
+            this.emit('message', {
+              data: JSON.stringify({
+                header: { msg_type: 'stream' },
+                parent_header: { msg_id: parentId },
+                content: { name: 'stdout', text: '__ORCA_DRV__:mounted_now\n' },
+              }),
+            });
+            this.emit('message', {
+              data: JSON.stringify({
+                header: { msg_type: 'execute_reply' },
+                parent_header: { msg_id: parentId },
+                content: { status: 'ok' },
+              }),
+            });
+          });
+        }
+      }
+      close() {
+        this.readyState = 3;
+      }
+    }
+
+    const active = [
+      {
+        endpoint: 'm-drv-1',
+        accelerator: 'NONE',
+        variant: 0,
+        machineShape: 0,
+        runtimeProxyInfo: {
+          url: 'https://8080-m-drv-1.prod.colab.dev',
+          token: 'secret-proxy-drv-1',
+          tokenExpiresInSeconds: 3600,
+        },
+      },
+    ];
+    const host = mockHost({
+      secrets: {
+        'colab.oauth.tokens': JSON.stringify({
+          accessToken: 'ya29.secret-access-token',
+          refreshToken: 'refresh-drv-secret',
+          expiresAt: now + 86_400_000,
+          scope: 'openid email https://www.googleapis.com/auth/colaboratory',
+          authMode: 'builtin',
+          clientId: BUILTIN_OAUTH_CONFIG.clientId,
+        }),
+      },
+      storage: {
+        'colab.auth.profile': {
+          email: 'u@example.com',
+          authMode: 'builtin',
+          scopes: ['openid', 'email', 'https://www.googleapis.com/auth/colaboratory'],
+          updatedAt: now,
+        },
+      } as Record<string, never>,
+      results: {
+        'statusBar.update': { ok: true },
+        'workspace.list': () => ({ workspaces: [{ id: 'ws-local', kind: 'folder', name: 'local', path: '/tmp', branch: null, hostId: 'local' }], truncated: false }),
+        'terminal.list': () => ({ terminals: [], truncated: false }),
+        'terminal.create': () => ({ terminalId: 'term-drv-1' }),
+        'terminal.focus': () => ({ focused: true }),
+      },
+    });
+    const worker = await mountWorker(
+      {
+        default: createWorkerRuntime({
+          nowFn: () => now,
+          WebSocketImpl: FakeKernelWs,
+          initScriptPath,
+          revealFileFn: p => revealed.push(p),
+          fetchFn: async (input, init) => {
+            const url = String(input);
+            const method = init?.method ?? 'GET';
+            if (url.includes('/tun/m/ccu-info')) {
+              return xssiJson({ currentBalance: 100, eligibleGpus: ['T4'], consumptionRateHourly: 0.08, assignmentsCount: active.length });
+            }
+            if (url.includes('/tun/m/assignments')) {
+              return xssiJson({ assignments: active });
+            }
+            if (url.includes('/tun/m/credentials-propagation/')) {
+              const parsed = new URL(url);
+              assert.equal(parsed.pathname, '/tun/m/credentials-propagation/m-drv-1');
+              assert.equal(parsed.searchParams.get('authuser'), '0');
+              assert.equal(parsed.searchParams.get('version'), '2');
+              assert.equal(parsed.searchParams.get('propagate'), 'true');
+              assert.equal(parsed.searchParams.get('record'), 'false');
+              const dryRun = parsed.searchParams.get('dryrun') === 'true';
+              const authType = parsed.searchParams.get('authtype') ?? '';
+              assert.equal(authType, 'dfs_ephemeral');
+              propCalls.push({ method, dryRun, authType });
+              if (method === 'GET') {
+                return xssiJson({ token: 'xsrf-prop-1' });
+              }
+              const hdrs = new Headers(init?.headers);
+              assert.equal(hdrs.get('x-goog-colab-token'), 'xsrf-prop-1');
+              assert.ok(init?.body instanceof FormData);
+              assert.equal(init.body.get('file_id'), 'empty.ipynb');
+              if (dryRun && dryRunMode === 'consent') {
+                return xssiJson({ success: false, unauthorized_redirect_uri: consentUrl });
+              }
+              return xssiJson({ success: true });
+            }
+            if (url.endsWith('/api/kernels') && method === 'GET') {
+              return new Response(JSON.stringify(kernelListEmpty ? [] : [{ id: 'k-drive-1', name: 'python3', execution_state: 'idle' }]), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+              });
+            }
+            if (url.endsWith('/api/kernels') && method === 'POST') {
+              postKernelCount += 1;
+              kernelListEmpty = false;
+              return new Response(JSON.stringify({ id: 'k-drive-1', name: 'python3', execution_state: 'starting' }), {
+                status: 201,
+                headers: { 'Content-Type': 'application/json' },
+              });
+            }
+            if (url.includes('/tun/m/assign')) {
+              if (method === 'GET') return xssiJson({ token: 'xsrf-drv' });
+              return xssiJson(active[0]);
+            }
+            return new Response('', { status: 404 });
+          },
+        }),
+      },
+      { host }
+    );
+
+    try {
+      // 1. Bootstrap reports initScriptPath and autoRunInitScript=true; openInitScript creates template and reveals it.
+      const boot = (await worker.request('colab.bootstrap')) as {
+        settings: { autoRunInitScript: boolean; initScriptPath: string };
+      };
+      assert.equal(boot.settings.autoRunInitScript, true);
+      assert.equal(boot.settings.initScriptPath, initScriptPath);
+
+      const opened = (await worker.request('colab.settings.openInitScript')) as { ok: boolean; path: string };
+      assert.deepEqual(opened, { ok: true, path: initScriptPath });
+      assert.deepEqual(revealed, [initScriptPath]);
+      const tpl = await fs.readFile(initScriptPath, 'utf8');
+      assert.equal(tpl.includes('# Orca Colab'), true);
+
+      // 2. Comment-only template skips without opening any kernel.
+      const skipEmpty = (await worker.request('colab.runtimes.runStartupScript', { id: 'm-drv-1' })) as { ok: boolean; status: string };
+      assert.deepEqual(skipEmpty, { ok: true, status: 'skipped' });
+      assert.equal(executedCodes.length, 0);
+
+      // 3. Write real script (existing file must NOT be overwritten on openInitScript).
+      await fs.writeFile(initScriptPath, '# init\r\nprint("hello-colab")\r\n', 'utf8');
+      await worker.request('colab.settings.openInitScript');
+      assert.equal((await fs.readFile(initScriptPath, 'utf8')).includes('hello-colab'), true);
+
+      // 4. First-time mount returns consentRequired and emits colab.drive.status (consent_required).
+      const consentRes = (await worker.request('colab.runtimes.mountDrive', { id: 'm-drv-1', runStartupScript: true })) as {
+        ok: boolean;
+        consentRequired?: boolean;
+        redirectUri?: string;
+      };
+      assert.equal(consentRes.ok, false);
+      assert.equal(consentRes.consentRequired, true);
+      assert.equal(consentRes.redirectUri, consentUrl);
+      assertNoUndefinedValues(consentRes);
+
+      // 5. After consent, unmounted container mounts, answers colab_request, uploads base64 script to /content/colab-drive-init.py, and runs it.
+      dryRunMode = 'ok';
+      remoteAlreadyMounted = false;
+      startupMode = 'ok';
+      const mountOk = (await worker.request('colab.runtimes.mountDrive', { id: 'm-drv-1' })) as {
+        ok: boolean;
+        mounted?: boolean;
+        alreadyMounted?: boolean;
+        startup?: { ok: boolean; status: string };
+      };
+      assert.equal(mountOk.ok, true);
+      assert.equal(mountOk.mounted, true);
+      assert.equal(mountOk.alreadyMounted, false);
+      assert.deepEqual(mountOk.startup, { ok: true, status: 'ok' });
+      assert.equal(postKernelCount, 1);
+      assert.equal(propCalls.filter(c => c.method === 'POST' && !c.dryRun).length, 1);
+      assert.equal(inputReplies.length, 1);
+      assert.equal(inputReplies[0].channel, 'stdin');
+      assert.deepEqual(inputReplies[0].parent_header, { msg_type: 'colab_request' });
+      assert.deepEqual(inputReplies[0].content, { value: { type: 'colab_reply', colab_msg_id: 7 } });
+      assert.equal(executedCodes.length, 2);
+      assert.equal(executedCodes[1].includes('/content/colab-drive-init.py'), true);
+      const expectedB64 = Buffer.from('# init\nprint("hello-colab")\n', 'utf8').toString('base64');
+      assert.equal(executedCodes[1].includes(expectedB64), true);
+      assertNoUndefinedValues(mountOk);
+
+      // 6. If Drive is ALREADY mounted, mountDrive does NOT copy or execute the script (and does not call drive.mount auth).
+      remoteAlreadyMounted = true;
+      const beforeSkip = executedCodes.length;
+      const mountAlready = (await worker.request('colab.runtimes.mountDrive', { id: 'm-drv-1' })) as {
+        ok: boolean;
+        mounted?: boolean;
+        alreadyMounted?: boolean;
+        startup?: { ok: boolean; status: string };
+      };
+      assert.equal(mountAlready.ok, true);
+      assert.equal(mountAlready.alreadyMounted, true);
+      assert.deepEqual(mountAlready.startup, { ok: true, status: 'already_mounted' });
+      assert.equal(executedCodes.length, beforeSkip + 1);
+      assert.equal(inputReplies.length, 1);
+
+      // Direct runStartupScript also skips when Drive is already mounted.
+      const directSkip = (await worker.request('colab.runtimes.runStartupScript', { id: 'm-drv-1' })) as { ok: boolean; status: string };
+      assert.deepEqual(directSkip, { ok: true, status: 'already_mounted' });
+
+      // 7. Error status when script exits non-zero; tokens are redacted in posted event.
+      remoteAlreadyMounted = false;
+      startupMode = 'error';
+      const errRes = (await worker.request('colab.runtimes.runStartupScript', { id: 'm-drv-1' })) as { ok: boolean; status: string; code?: number };
+      assert.equal(errRes.ok, false);
+      assert.equal(errRes.status, 'error');
+      assert.equal(errRes.code, 2);
+
+      // 8. runtimes.start does NOT trigger Drive mount/init script automatically; opening remote terminal DOES.
+      await worker.request('colab.settings.save', { mountDrive: false, autoRunInitScript: true });
+      const beforeStart = executedCodes.length;
+      startupMode = 'ok';
+      await worker.request('colab.runtimes.start', { hw: 'NONE', highRam: false });
+      await new Promise(r => setTimeout(r, 40));
+      assert.equal(executedCodes.length, beforeStart);
+
+      // Simulate fresh container not yet marked mounted in memory -> openTerminal triggers init script in background.
+      const beforeTerm = executedCodes.length;
+      await worker.request('colab.runtimes.release', { id: 'm-drv-1' });
+      const start2 = await worker.request('colab.runtimes.start', { hw: 'NONE', highRam: false });
+      assert.equal((start2 as { ok: boolean }).ok, true);
+      const openRes = (await worker.request('colab.runtimes.openTerminal', { id: 'm-drv-1' })) as { ok: boolean };
+      assert.equal(openRes.ok, true);
+      for (let i = 0; i < 30 && executedCodes.length < beforeTerm + 1; i += 1) {
+        await new Promise(r => setTimeout(r, 10));
+      }
+      assert.equal(executedCodes.length, beforeTerm + 1);
+      assert.equal(executedCodes[executedCodes.length - 1].includes('/content/colab-drive-init.py'), true);
+
+      const drivePosts = worker.posts.filter(p => p.event === 'colab.drive.status');
+      const statuses = drivePosts.map(p => (p.payload as { status: string }).status);
+      assert.ok(statuses.includes('consent_required'));
+      assert.ok(statuses.includes('mounted'));
+      assert.ok(statuses.includes('startup_ok'));
+      assert.ok(statuses.includes('startup_error'));
+      for (const p of drivePosts) {
+        assertNoUndefinedValues(p.payload);
+        assert.equal(JSON.stringify(p.payload).includes('secret-proxy-drv-1'), false);
+        assert.equal(JSON.stringify(p.payload).includes('ya29.secret-access-token'), false);
+      }
+    } finally {
+      await worker.deactivate();
+      await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
     }
   });
 });

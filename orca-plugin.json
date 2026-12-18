@@ -32,6 +32,13 @@
         "entry": "src/panel.html",
         "ui": "html"
       }
+    ],
+    "statusBarItems": [
+      {
+        "id": "colab-status",
+        "icon": "cloud",
+        "text": ""
+      }
     ]
   },
   "capabilities": [
@@ -40,6 +47,15 @@
     },
     {
       "kind": "storage:own"
+    },
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "terminal:send"
     }
   ]
 }

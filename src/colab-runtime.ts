@@ -12,6 +12,9 @@ const COLAB_ASSIGN_URL = 'https://colab.research.google.com/tun/m/assign';
 const COLAB_ASSIGNMENTS_URL = 'https://colab.research.google.com/tun/m/assignments?authuser=0';
 const COLAB_UNASSIGN_BASE_URL = 'https://colab.research.google.com/tun/m/unassign';
 const COLAB_NOTEBOOK_URL = 'https://colab.research.google.com/notebooks/empty.ipynb';
+const COLAB_CREDENTIAL_PROPAGATION_BASE_URL = 'https://colab.research.google.com/tun/m/credentials-propagation';
+const COLAB_TERMINAL_AGENT = 'vscode';
+const KERNEL_STREAM_MAX_CHARS = 16_384;
 
 const SAFE_ENDPOINT_RE = /^[A-Za-z0-9._:~-]+$/;
 const ACTIVE_KERNEL_STATES = new Set(['busy', 'starting']);
@@ -1204,4 +1207,368 @@ export async function verifyOrReleaseAssignment(params: {
     reason: released ? failureReason : `${failureReason} (release failed: ${releaseError})`,
     actual,
   };
+}
+
+export type ColabCredentialAuthType = 'dfs_ephemeral' | 'auth_user_ephemeral';
+
+export type PropagateCredentialsResult =
+  | { ok: true }
+  | { ok: false; consentRequired: true; redirectUri: string }
+  | { ok: false; consentRequired?: false; status?: number; error: string };
+
+function isSafeGoogleConsentUrl(raw: unknown): raw is string {
+  if (typeof raw !== 'string' || !raw.trim()) return false;
+  try {
+    const u = new URL(raw.trim());
+    if (u.protocol !== 'https:') return false;
+    const host = u.hostname.toLowerCase();
+    return host === 'google.com' || host.endsWith('.google.com');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Propagates ephemeral Drive/user credentials to a Colab runtime via the
+ * official tunnel endpoint used by googlecolab/google-colab-cli (`colab drivemount`),
+ * compatible with the bundled public OAuth client without a GCP quota project.
+ */
+export async function propagateColabCredentials(params: {
+  fetchFn?: FetchLike;
+  accessToken: string;
+  endpoint: string;
+  authType?: ColabCredentialAuthType;
+  dryRun: boolean;
+  timeoutMs?: number;
+}): Promise<PropagateCredentialsResult> {
+  if (!isValidEndpoint(params.endpoint)) {
+    return { ok: false, error: 'Invalid runtime endpoint' };
+  }
+  const accessToken = params.accessToken.trim();
+  if (!accessToken) {
+    return { ok: false, error: 'Missing access token' };
+  }
+  const fetchFn = params.fetchFn ?? fetch;
+  const timeoutMs = params.timeoutMs ?? 15_000;
+  const authType = params.authType === 'auth_user_ephemeral' ? 'auth_user_ephemeral' : 'dfs_ephemeral';
+  const url = new URL(`${COLAB_CREDENTIAL_PROPAGATION_BASE_URL}/${encodeURIComponent(params.endpoint)}`);
+  url.searchParams.set('authuser', '0');
+  url.searchParams.set('authtype', authType);
+  url.searchParams.set('version', '2');
+  url.searchParams.set('dryrun', params.dryRun ? 'true' : 'false');
+  url.searchParams.set('propagate', 'true');
+  url.searchParams.set('record', 'false');
+
+  const baseHeaders = {
+    Authorization: `Bearer ${accessToken}`,
+    Accept: 'application/json',
+    'X-Colab-Client-Agent': COLAB_CLIENT_AGENT,
+  };
+
+  try {
+    const getRes = await fetchFn(url.toString(), {
+      method: 'GET',
+      headers: baseHeaders,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const getData = await parseColabJsonSafe(getRes);
+    const xsrfToken = getData && typeof getData.token === 'string' ? getData.token.trim() : '';
+    if (!getRes.ok || !xsrfToken) {
+      const detail = getData && typeof getData.error === 'string'
+        ? getData.error
+        : (getData && typeof getData.message === 'string' ? getData.message : '');
+      const msg = detail ? `HTTP ${getRes.status}: ${detail}` : `HTTP ${getRes.status}`;
+      return { ok: false, status: getRes.status, error: redactSensitiveText(msg, [accessToken]) };
+    }
+
+    const form = new FormData();
+    form.append('file_id', 'empty.ipynb');
+    const postRes = await fetchFn(url.toString(), {
+      method: 'POST',
+      headers: {
+        ...baseHeaders,
+        'x-goog-colab-token': xsrfToken,
+      },
+      body: form,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const rawText = await postRes.text().catch(() => '');
+    let postData: Record<string, unknown> | null = null;
+    for (const candidate of [stripXssiPrefix(rawText), rawText.split('\n', 2)[1] ?? '']) {
+      const trimmed = candidate.trim();
+      if (!trimmed) continue;
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          postData = parsed as Record<string, unknown>;
+          break;
+        }
+      } catch {
+        // Ignore non-JSON bodies (e.g. HTML error pages).
+      }
+    }
+
+    if (postRes.ok && postData?.success === true) {
+      return { ok: true };
+    }
+    const redirectUri = postData?.unauthorized_redirect_uri;
+    if (isSafeGoogleConsentUrl(redirectUri)) {
+      return { ok: false, consentRequired: true, redirectUri: redirectUri.trim() };
+    }
+    const detail = (typeof postData?.error === 'string' && postData.error.trim())
+      || (typeof postData?.message === 'string' && postData.message.trim())
+      || '';
+    const msg = detail
+      ? `HTTP ${postRes.status}: ${detail.slice(0, 200)}`
+      : `HTTP ${postRes.status}`;
+    return {
+      ok: false,
+      status: postRes.status,
+      error: redactSensitiveText(msg, [accessToken, xsrfToken]),
+    };
+  } catch (err) {
+    return { ok: false, error: errorMessage(err, [accessToken]) };
+  }
+}
+
+/** Returns an existing Jupyter kernel ID or starts a new python3 kernel. */
+export async function ensureKernel(params: {
+  fetchFn?: FetchLike;
+  proxyUrl: string;
+  proxyToken: string;
+  timeoutMs?: number;
+}): Promise<{ ok: true; kernelId: string; created: boolean } | { ok: false; status?: number; error: string }> {
+  const listed = await listKernels(params);
+  if (listed.ok && listed.kernels.length > 0) {
+    return { ok: true, kernelId: listed.kernels[0].id, created: false };
+  }
+  const base = normalizeTrustedProxyBase(params.proxyUrl);
+  if (!base) {
+    return { ok: false, error: 'Untrusted runtime proxy URL' };
+  }
+  const fetchFn = params.fetchFn ?? fetch;
+  const timeoutMs = params.timeoutMs ?? 20_000;
+  try {
+    const res = await fetchFn(`${base}/api/kernels`, {
+      method: 'POST',
+      headers: {
+        ...buildProxyHeaders(params.proxyToken),
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ name: 'python3' }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      return { ok: false, status: res.status, error: `HTTP ${res.status}` };
+    }
+    const json = await parseColabJsonSafe(res);
+    const id = typeof json?.id === 'string' ? json.id.trim() : '';
+    if (!id) {
+      return { ok: false, status: res.status, error: 'Missing kernel ID' };
+    }
+    return { ok: true, kernelId: id, created: true };
+  } catch (err) {
+    return { ok: false, error: errorMessage(err, [params.proxyToken]) };
+  }
+}
+
+export type KernelWebSocketLike = {
+  readyState: number;
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+  addEventListener(type: string, fn: (ev: unknown) => void): void;
+};
+
+export type KernelWebSocketCtor = new (
+  url: string,
+  opts?: { headers?: Record<string, string> }
+) => KernelWebSocketLike;
+
+/**
+ * Executes Python code on a Jupyter kernel over WebSocket and handles Colab's
+ * `colab_request` (`request_auth`) handshake via `input_reply` on stdin.
+ */
+export async function executeKernelCode(params: {
+  WebSocketImpl?: KernelWebSocketCtor;
+  proxyUrl: string;
+  proxyToken: string;
+  kernelId: string;
+  code: string;
+  timeoutMs?: number;
+  onAuthRequest?: (authType: ColabCredentialAuthType) => Promise<void>;
+}): Promise<{ ok: boolean; stdout: string; stderr: string; error?: string }> {
+  const base = normalizeTrustedProxyBase(params.proxyUrl);
+  if (!base) {
+    return { ok: false, stdout: '', stderr: '', error: 'Untrusted runtime proxy URL' };
+  }
+  const WsCtor = params.WebSocketImpl ?? (globalThis.WebSocket as unknown as KernelWebSocketCtor);
+  const url = new URL(base);
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+  const sessionId = randomUUID();
+  const msgId = randomUUID();
+  url.pathname = `${url.pathname.replace(/\/$/, '')}/api/kernels/${encodeURIComponent(params.kernelId)}/channels`;
+  url.search = `?session_id=${encodeURIComponent(sessionId)}`;
+
+  const timeoutMs = params.timeoutMs ?? 90_000;
+  let stdout = '';
+  let stderr = '';
+  let execError = '';
+  let settled = false;
+
+  return await new Promise(resolve => {
+    let ws: KernelWebSocketLike | null = null;
+    const finish = (result: { ok: boolean; stdout: string; stderr: string; error?: string }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (ws) {
+        try {
+          if (ws.readyState === 0 || ws.readyState === 1) ws.close(1000, 'done');
+        } catch {}
+        ws = null;
+      }
+      resolve(result);
+    };
+
+    const timer = setTimeout(() => {
+      finish({ ok: false, stdout, stderr, error: 'Kernel execution timed out' });
+    }, timeoutMs);
+    if (typeof (timer as { unref?: () => void }).unref === 'function') {
+      (timer as { unref: () => void }).unref();
+    }
+
+    try {
+      ws = new WsCtor(url.toString(), {
+        headers: {
+          'X-Colab-Runtime-Proxy-Token': params.proxyToken,
+          'X-Colab-Client-Agent': COLAB_TERMINAL_AGENT,
+        },
+      });
+    } catch (err) {
+      finish({ ok: false, stdout, stderr, error: errorMessage(err, [params.proxyToken]) });
+      return;
+    }
+
+    ws.addEventListener('open', () => {
+      if (settled || !ws) return;
+      ws.send(JSON.stringify({
+        header: {
+          msg_id: msgId,
+          username: 'username',
+          session: sessionId,
+          date: new Date().toISOString(),
+          msg_type: 'execute_request',
+          version: '5.3',
+        },
+        parent_header: {},
+        metadata: {},
+        content: {
+          code: params.code,
+          silent: false,
+          store_history: false,
+          user_expressions: {},
+          allow_stdin: true,
+          stop_on_error: true,
+        },
+        channel: 'shell',
+      }));
+    });
+
+    ws.addEventListener('message', (ev: unknown) => {
+      if (settled || !ws) return;
+      const raw = (ev as { data?: unknown })?.data;
+      const text = typeof raw === 'string'
+        ? raw
+        : (ArrayBuffer.isView(raw) ? Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength).toString('utf8') : String(raw ?? ''));
+      let msg: {
+        header?: { msg_type?: string };
+        parent_header?: { msg_id?: string };
+        metadata?: { colab_request_type?: string; colab_msg_id?: number };
+        content?: Record<string, unknown>;
+      };
+      try {
+        msg = JSON.parse(text);
+      } catch {
+        return;
+      }
+
+      if (msg.header?.msg_type === 'colab_request' && msg.metadata?.colab_request_type === 'request_auth') {
+        const colabMsgId = msg.metadata.colab_msg_id;
+        const reqObj = msg.content?.request as { authType?: unknown } | undefined;
+        const authType: ColabCredentialAuthType = reqObj?.authType === 'auth_user_ephemeral'
+          ? 'auth_user_ephemeral'
+          : 'dfs_ephemeral';
+        const sendReply = (err?: unknown) => {
+          if (settled || !ws || ws.readyState !== 1) return;
+          ws.send(JSON.stringify({
+            header: {
+              msg_id: randomUUID(),
+              msg_type: 'input_reply',
+              session: sessionId,
+              date: new Date().toISOString(),
+              username: 'username',
+              version: '5.0',
+            },
+            parent_header: msg.header && typeof msg.header === 'object' ? msg.header : {},
+            metadata: {},
+            channel: 'stdin',
+            content: {
+              value: {
+                type: 'colab_reply',
+                colab_msg_id: colabMsgId,
+                ...(err ? { error: err instanceof Error ? err.message : String(err) } : {}),
+              },
+            },
+          }));
+        };
+        if (!params.onAuthRequest) {
+          sendReply(new Error('No auth handler registered'));
+          return;
+        }
+        Promise.resolve(params.onAuthRequest(authType)).then(
+          () => sendReply(),
+          err => sendReply(err)
+        );
+        return;
+      }
+
+      if (msg.parent_header?.msg_id !== msgId) return;
+      const msgType = msg.header?.msg_type;
+      if (msgType === 'stream') {
+        const chunk = typeof msg.content?.text === 'string' ? msg.content.text : '';
+        if (msg.content?.name === 'stderr') {
+          if (stderr.length < KERNEL_STREAM_MAX_CHARS) stderr += chunk.slice(0, KERNEL_STREAM_MAX_CHARS - stderr.length);
+        } else if (stdout.length < KERNEL_STREAM_MAX_CHARS) {
+          stdout += chunk.slice(0, KERNEL_STREAM_MAX_CHARS - stdout.length);
+        }
+      } else if (msgType === 'error') {
+        const ename = typeof msg.content?.ename === 'string' ? msg.content.ename : 'Error';
+        const evalue = typeof msg.content?.evalue === 'string' ? msg.content.evalue : '';
+        execError = evalue ? `${ename}: ${evalue}` : ename;
+      } else if (msgType === 'execute_reply') {
+        const ok = msg.content?.status === 'ok';
+        finish({
+          ok,
+          stdout,
+          stderr,
+          ...(!ok ? { error: execError || 'Kernel execution failed' } : {}),
+        });
+      }
+    });
+
+    ws.addEventListener('error', (ev: unknown) => {
+      if (settled) return;
+      const msg = (ev as { message?: string; error?: { message?: string } })?.message
+        || (ev as { error?: { message?: string } })?.error?.message
+        || 'Kernel WebSocket error';
+      execError = redactSensitiveText(msg, [params.proxyToken]);
+    });
+
+    ws.addEventListener('close', () => {
+      if (!settled) {
+        finish({ ok: false, stdout, stderr, error: execError || 'Kernel WebSocket closed before completion' });
+      }
+    });
+  });
 }

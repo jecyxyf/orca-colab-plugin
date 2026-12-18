@@ -1,3 +1,10 @@
+import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { createServer, type IncomingMessage, type Server } from 'node:http';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { JsonValue, OrcaWorkerApi } from 'orca/worker';
 import {
   BUILTIN_OAUTH_CONFIG,
@@ -24,15 +31,20 @@ import {
   PROXY_REFRESH_WINDOW_MS,
   assignRuntime,
   buildColabUrl,
+  ensureKernel,
+  executeKernelCode,
   fetchRuntimeResourceSnapshot,
+  isTrustedProxyUrl,
   isValidEndpoint,
   listAssignments,
   parseAccelerator,
   parseVariant,
+  propagateColabCredentials,
   restartRuntimeKernels,
   unassignRuntime,
   verifyOrReleaseAssignment,
   type AssignOutcome,
+  type KernelWebSocketCtor,
   type ListedAssignment,
   type ResourceSnapshot,
   type RuntimeProxyCredentials,
@@ -66,6 +78,22 @@ const AUTO_APPLY_DEFAULT_MAX_ATTEMPTS = 10;
 const AUTO_APPLY_MIN_ATTEMPTS = 1;
 const AUTO_APPLY_MAX_ATTEMPTS = 100;
 const AUTO_APPLY_STOP_OUTCOMES = new Set(['captcha', 'quota', 'too_many', 'denylisted', 'mismatch']);
+const COLAB_TERMINAL_CLIENT_AGENT = 'vscode';
+const TERMINAL_TICKET_TTL_MS = 30_000;
+const TERMINAL_BODY_MAX_BYTES = 4096;
+const PROXY_REFRESH_RETRY_MS = 30_000;
+const STATUS_BAR_ITEM_ID = 'colab-status';
+const INIT_SCRIPT_DIR_NAME = 'orca-colab-plugin';
+const INIT_SCRIPT_FILE_NAME = 'colab-drive-init.py';
+const INIT_SCRIPT_REMOTE_PATH = '/content/colab-drive-init.py';
+const INIT_SCRIPT_MAX_BYTES = 256 * 1024;
+const INIT_SCRIPT_TEMPLATE = [
+  '# Orca Colab 容器初始化脚本',
+  '# 容器启动且 Google Drive 原本未挂载时，插件会自动把本文件复制到',
+  '# /content/colab-drive-init.py 并运行（空文件或纯注释会自动跳过）。',
+  '# 如果容器里原本已经挂载了 Google Drive，则不会复制也不会运行。',
+  '',
+].join('\n');
 
 export type StoredSettings = {
   authMode: AuthMode;
@@ -75,6 +103,7 @@ export type StoredSettings = {
   allowSpecMismatch: boolean;
   hw: string;
   lang: 'zh' | 'en' | null;
+  autoRunInitScript: boolean;
 };
 
 export type LearnedHardwareProfile = {
@@ -141,6 +170,7 @@ const DEFAULT_SETTINGS: StoredSettings = {
   allowSpecMismatch: false,
   hw: 'T4',
   lang: null,
+  autoRunInitScript: true,
 };
 
 let activeAuthCleanup: (() => Promise<void>) | null = null;
@@ -153,6 +183,10 @@ export type WorkerDeps = {
   nowFn?: () => number;
   setTimeoutFn?: (fn: () => void, ms: number) => TimerHandle;
   clearTimeoutFn?: (handle: TimerHandle) => void;
+  terminalClientPath?: string;
+  WebSocketImpl?: KernelWebSocketCtor;
+  initScriptPath?: string;
+  revealFileFn?: (filePath: string) => void;
 };
 
 function roundRateHourly(value: number): number {
@@ -361,6 +395,68 @@ function sanitizeStoredAutoApply(raw: unknown): AutoApplyState {
   return createIdleAutoApply();
 }
 
+function hasExecutablePythonContent(raw: string): boolean {
+  const clean = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
+  return clean.split(/\r?\n/).some(line => {
+    const trimmed = line.trim();
+    return Boolean(trimmed && !trimmed.startsWith('#'));
+  });
+}
+
+function defaultRevealFile(filePath: string): void {
+  const child = process.platform === 'win32'
+    ? spawn('explorer.exe', [`/select,${filePath}`], { detached: true, stdio: 'ignore' })
+    : process.platform === 'darwin'
+      ? spawn('open', ['-R', filePath], { detached: true, stdio: 'ignore' })
+      : spawn('xdg-open', [dirname(filePath)], { detached: true, stdio: 'ignore' });
+  child.on('error', () => {});
+  child.unref();
+}
+
+function buildTerminalWsUrl(proxyUrl: string): string | null {
+  if (!isTrustedProxyUrl(proxyUrl)) return null;
+  try {
+    const url = new URL(proxyUrl);
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+    url.pathname = '/colab/tty';
+    url.search = '';
+    url.hash = '';
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
+function readLoopbackJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    req.on('data', (chunk: Buffer) => {
+      total += chunk.length;
+      if (total > TERMINAL_BODY_MAX_BYTES) {
+        req.destroy();
+        reject(new Error('Request body too large'));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (chunks.length === 0) {
+        resolve({});
+        return;
+      }
+      try {
+        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        resolve(parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {});
+      } catch {
+        reject(new Error('Invalid JSON body'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
 function parseScopes(scope: string): string[] {
   return scope ? scope.split(/\s+/).filter(Boolean) : [];
 }
@@ -471,6 +567,32 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   const releasingScheduledIds = new Set<string>();
   let activeOrca: OrcaWorkerApi | null = null;
   let disposed = false;
+  const refreshingProxyIds = new Set<string>();
+  const proxyRefreshRetryAt = new Map<string, number>();
+  let terminalBridgeServer: Server | null = null;
+  let terminalBridgePort = 0;
+  let terminalBridgeStartPromise: Promise<number> | null = null;
+  type TerminalTicket = {
+    runtimeId: string;
+    wsUrl: string;
+    proxyToken: string;
+    expiresAt: number;
+    refreshSecret: string;
+    label: string;
+    ticketExpiresAt: number;
+  };
+  type TerminalSession = {
+    runtimeId: string;
+    workspaceId: string;
+    terminalId: string | null;
+  };
+  const terminalTickets = new Map<string, TerminalTicket>();
+  const terminalSessions = new Map<string, TerminalSession>();
+  const runtimeTerminalMap = new Map<string, { workspaceId: string; terminalId: string }>();
+  const autoInitDoneIds = new Set<string>();
+  const mountedDriveIds = new Set<string>();
+  const mountingDriveIds = new Set<string>();
+  const pendingDriveConsent = new Map<string, { runtimeId: string; redirectUri: string; runStartupScript: boolean }>();
 
   function emitLog(
     _orca: OrcaWorkerApi | null | undefined,
@@ -523,6 +645,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     for (const id of Array.from(lastResources.keys())) {
       if (!active.has(id)) lastResources.delete(id);
     }
+    updateStatusBar(activeOrca, active.size);
   }
 
   function cloneLastResources(): Record<string, ResourceSnapshot> {
@@ -730,6 +853,235 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     }
   }
 
+  function updateStatusBar(orca: OrcaWorkerApi | null, count: number): void {
+    if (!orca || disposed) return;
+    if (!orca.host || typeof orca.host.has !== 'function' || !orca.host.has('statusBar.update')) return;
+    const payload = count > 0
+      ? {
+          id: STATUS_BAR_ITEM_ID,
+          icon: 'cloud' as const,
+          text: `Colab · ${count}`,
+          tooltip: `Colab: ${count} active runtime(s)`,
+          visible: true,
+        }
+      : { id: STATUS_BAR_ITEM_ID, text: '', visible: false };
+    void orca.host.call('statusBar.update', payload).catch(() => {});
+  }
+
+  function revokeTerminalSessionsForRuntime(id: string): void {
+    proxyRefreshRetryAt.delete(id);
+    runtimeTerminalMap.delete(id);
+    autoInitDoneIds.delete(id);
+    mountedDriveIds.delete(id);
+    mountingDriveIds.delete(id);
+    pendingDriveConsent.delete(id);
+    for (const [ticket, info] of Array.from(terminalTickets.entries())) {
+      if (info.runtimeId === id) terminalTickets.delete(ticket);
+    }
+    for (const [secret, sess] of Array.from(terminalSessions.entries())) {
+      if (sess.runtimeId === id) terminalSessions.delete(secret);
+    }
+  }
+
+  function closeTerminalBridgeServer(): void {
+    terminalTickets.clear();
+    terminalSessions.clear();
+    runtimeTerminalMap.clear();
+    autoInitDoneIds.clear();
+    mountedDriveIds.clear();
+    mountingDriveIds.clear();
+    pendingDriveConsent.clear();
+    terminalBridgePort = 0;
+    terminalBridgeStartPromise = null;
+    if (terminalBridgeServer) {
+      const srv = terminalBridgeServer;
+      terminalBridgeServer = null;
+      try { srv.close(); } catch {}
+    }
+  }
+
+  async function ensureTerminalBridgeServer(orca: OrcaWorkerApi): Promise<number> {
+    if (terminalBridgeServer && terminalBridgePort > 0) {
+      return terminalBridgePort;
+    }
+    if (terminalBridgeStartPromise) {
+      return await terminalBridgeStartPromise;
+    }
+    const startPromise = new Promise<number>((resolve, reject) => {
+      const sendJson = (res: import('node:http').ServerResponse, status: number, body: Record<string, unknown>) => {
+        if (res.writableEnded) return;
+        const payload = JSON.stringify(body);
+        res.writeHead(status, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'Content-Length': Buffer.byteLength(payload),
+        });
+        res.end(payload);
+      };
+
+      const srv = createServer(async (req, res) => {
+        try {
+          if (disposed || activeOrca !== orca) {
+            sendJson(res, 503, { ok: false, error: 'Worker stopped' });
+            return;
+          }
+          const reqPath = (req.url || '').split('?')[0];
+          if (req.method !== 'POST') {
+            sendJson(res, 405, { ok: false, error: 'Method not allowed' });
+            return;
+          }
+          if (reqPath === '/claim') {
+            const body = await readLoopbackJsonBody(req);
+            const ticket = typeof body.ticket === 'string' ? body.ticket.trim() : '';
+            const now = nowFn();
+            for (const [k, v] of Array.from(terminalTickets.entries())) {
+              if (v.ticketExpiresAt <= now) terminalTickets.delete(k);
+            }
+            const info = ticket ? terminalTickets.get(ticket) : undefined;
+            if (!info) {
+              sendJson(res, 404, { ok: false, error: 'Ticket invalid or expired' });
+              return;
+            }
+            terminalTickets.delete(ticket);
+            sendJson(res, 200, {
+              wsUrl: info.wsUrl,
+              proxyToken: info.proxyToken,
+              expiresAt: info.expiresAt,
+              refreshSecret: info.refreshSecret,
+              clientAgent: COLAB_TERMINAL_CLIENT_AGENT,
+              label: info.label,
+            });
+            return;
+          }
+          if (reqPath === '/refresh') {
+            const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+            const secret = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+            const session = secret ? terminalSessions.get(secret) : undefined;
+            if (!session) {
+              sendJson(res, 401, { ok: false, error: 'Unauthorized' });
+              return;
+            }
+            const body = await readLoopbackJsonBody(req);
+            const force = body.force === true;
+            const id = session.runtimeId;
+            let proxy = proxyCache.get(id);
+            const needsRefresh = force || !proxy || proxy.expiresAt - nowFn() <= PROXY_REFRESH_WINDOW_MS;
+            if (needsRefresh) {
+              const settings = await loadSettings(orca);
+              const auth = await ensureValidTokens(orca, settings);
+              if (!auth.tokens) {
+                sendJson(res, 401, { ok: false, error: auth.error ?? 'Not signed in' });
+                return;
+              }
+              const refreshed = await refreshProxyCache(auth.tokens.accessToken);
+              proxy = proxyCache.get(id);
+              if (!proxy) {
+                if (refreshed.ok) {
+                  revokeTerminalSessionsForRuntime(id);
+                  sendJson(res, 404, { ok: false, gone: true, error: 'Runtime not found' });
+                  return;
+                }
+                sendJson(res, 502, { ok: false, error: refreshed.error ?? 'Failed to refresh proxy token' });
+                return;
+              }
+              proxyRefreshRetryAt.delete(id);
+              armScheduleTimer(orca);
+            }
+            const wsUrl = proxy ? buildTerminalWsUrl(proxy.url) : null;
+            if (!proxy || !wsUrl) {
+              sendJson(res, 404, { ok: false, gone: true, error: 'Runtime proxy unavailable' });
+              return;
+            }
+            sendJson(res, 200, {
+              ok: true,
+              wsUrl,
+              proxyToken: proxy.token,
+              expiresAt: proxy.expiresAt,
+              clientAgent: COLAB_TERMINAL_CLIENT_AGENT,
+            });
+            return;
+          }
+          sendJson(res, 404, { ok: false, error: 'Not found' });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : 'Bad request' });
+        }
+      });
+
+      srv.once('error', err => {
+        if (terminalBridgeServer === srv) terminalBridgeServer = null;
+        terminalBridgePort = 0;
+        terminalBridgeStartPromise = null;
+        reject(err);
+      });
+      srv.listen(0, '127.0.0.1', () => {
+        const addr = srv.address();
+        if (!addr || typeof addr === 'string') {
+          try { srv.close(); } catch {}
+          terminalBridgeStartPromise = null;
+          reject(new Error('Failed to bind local terminal bridge'));
+          return;
+        }
+        srv.unref();
+        if (disposed || activeOrca !== orca) {
+          try { srv.close(); } catch {}
+          terminalBridgeStartPromise = null;
+          reject(new Error('Worker disposed'));
+          return;
+        }
+        terminalBridgeServer = srv;
+        terminalBridgePort = addr.port;
+        terminalBridgeStartPromise = null;
+        resolve(addr.port);
+      });
+    });
+    terminalBridgeStartPromise = startPromise;
+    return await startPromise;
+  }
+
+  async function refreshRuntimeProxyProactively(orca: OrcaWorkerApi, id: string, gen: number): Promise<void> {
+    refreshingProxyIds.add(id);
+    try {
+      if (disposed || gen !== authGeneration || !proxyCache.has(id)) return;
+      const settings = await loadSettings(orca);
+      const auth = await ensureValidTokens(orca, settings);
+      if (disposed || gen !== authGeneration) return;
+      if (!auth.tokens) {
+        emitLog(orca, 'warn', 'proxy.refresh.skipped', { id, reason: 'not_signed_in' });
+        return;
+      }
+      const refreshed = await refreshProxyCache(auth.tokens.accessToken);
+      if (disposed || gen !== authGeneration) return;
+      if (refreshed.ok) {
+        proxyRefreshRetryAt.delete(id);
+        if (!proxyCache.has(id)) {
+          revokeTerminalSessionsForRuntime(id);
+        } else {
+          emitLog(orca, 'info', 'proxy.refresh.ok', { id });
+        }
+      } else if (proxyCache.has(id)) {
+        proxyRefreshRetryAt.set(id, nowFn() + PROXY_REFRESH_RETRY_MS);
+        emitLog(orca, 'warn', 'proxy.refresh.failed', {
+          id,
+          retryInMs: PROXY_REFRESH_RETRY_MS,
+          error: refreshed.error ?? 'Failed to refresh proxy token',
+        });
+      }
+    } catch (err) {
+      if (!disposed && gen === authGeneration && proxyCache.has(id)) {
+        proxyRefreshRetryAt.set(id, nowFn() + PROXY_REFRESH_RETRY_MS);
+        emitLog(orca, 'warn', 'proxy.refresh.error', {
+          id,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    } finally {
+      refreshingProxyIds.delete(id);
+      if (!disposed && activeOrca === orca) {
+        armScheduleTimer(orca);
+      }
+    }
+  }
+
   function armScheduleTimer(orca: OrcaWorkerApi): void {
     clearScheduleTimer();
     if (disposed || activeOrca !== orca) return;
@@ -744,6 +1096,12 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       } else if (autoApplyState.phase === 'waiting' && autoApplyState.nextAttemptAt !== null) {
         if (earliest === null || autoApplyState.nextAttemptAt < earliest) earliest = autoApplyState.nextAttemptAt;
       }
+    }
+    for (const [id, proxy] of proxyCache.entries()) {
+      if (refreshingProxyIds.has(id)) continue;
+      const retryAt = proxyRefreshRetryAt.get(id);
+      const dueAt = retryAt !== undefined ? retryAt : (proxy.expiresAt - PROXY_REFRESH_WINDOW_MS);
+      if (earliest === null || dueAt < earliest) earliest = dueAt;
     }
     if (earliest === null) return;
     const delay = Math.max(0, Math.min(earliest - nowFn(), SCHEDULE_MAX_TIMEOUT_MS));
@@ -779,6 +1137,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       if (disposed || gen !== authGeneration) return;
       if (res.ok || res.status === 404 || res.notFound === true) {
         proxyCache.delete(id);
+        revokeTerminalSessionsForRuntime(id);
         firstSeenAtMap.delete(id);
         runtimeMetaCache.delete(id);
         lastResources.delete(id);
@@ -1042,6 +1401,16 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       }
     }
 
+    for (const [id, proxy] of proxyCache.entries()) {
+      if (refreshingProxyIds.has(id)) continue;
+      const retryAt = proxyRefreshRetryAt.get(id);
+      const due = retryAt !== undefined ? retryAt <= now : (proxy.expiresAt - now <= PROXY_REFRESH_WINDOW_MS);
+      if (due) {
+        proxyRefreshRetryAt.delete(id);
+        void refreshRuntimeProxyProactively(orca, id, gen);
+      }
+    }
+
     armScheduleTimer(orca);
   }
 
@@ -1262,13 +1631,20 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     }
 
     for (const id of Array.from(proxyCache.keys())) {
-      if (!activeIds.has(id)) proxyCache.delete(id);
+      if (!activeIds.has(id)) {
+        proxyCache.delete(id);
+        revokeTerminalSessionsForRuntime(id);
+      }
     }
     for (const id of Array.from(firstSeenAtMap.keys())) {
       if (!activeIds.has(id)) firstSeenAtMap.delete(id);
     }
     for (const id of Array.from(runtimeMetaCache.keys())) {
       if (!activeIds.has(id)) runtimeMetaCache.delete(id);
+    }
+
+    if (activeOrca && !disposed) {
+      armScheduleTimer(activeOrca);
     }
 
     return summaries;
@@ -1290,6 +1666,9 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         : DEFAULT_SETTINGS.allowSpecMismatch,
       hw: typeof obj.hw === 'string' ? obj.hw : DEFAULT_SETTINGS.hw,
       lang: obj.lang === 'zh' || obj.lang === 'en' ? obj.lang : null,
+      autoRunInitScript: typeof obj.autoRunInitScript === 'boolean'
+        ? obj.autoRunInitScript
+        : DEFAULT_SETTINGS.autoRunInitScript,
     };
   }
 
@@ -1350,6 +1729,10 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     lastAccountInfo = null;
     refreshPromise = null;
     clearRuntimeCaches();
+    closeTerminalBridgeServer();
+    proxyRefreshRetryAt.clear();
+    refreshingProxyIds.clear();
+    updateStatusBar(orca, 0);
     runtimeAliasesCache = null;
     lastSavedTrackingJson = '';
     await deleteSecret(orca, SECRET_TOKENS_KEY);
@@ -1783,6 +2166,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       const listedProxy = runtime ? proxyCache.get(endpoint) : undefined;
       if (assignRes.assignment.proxy && (!listedProxy || assignRes.assignment.proxy.expiresAt > listedProxy.expiresAt)) {
         proxyCache.set(endpoint, assignRes.assignment.proxy);
+        if (activeOrca && !disposed) armScheduleTimer(activeOrca);
       }
       if (!firstSeenAtMap.has(endpoint)) {
         firstSeenAtMap.set(endpoint, fallbackFirstSeenAt);
@@ -1850,15 +2234,336 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     };
   }
 
+  const initScriptPath = deps.initScriptPath ?? join(homedir(), '.orca', INIT_SCRIPT_DIR_NAME, INIT_SCRIPT_FILE_NAME);
+  const revealFileFn = deps.revealFileFn ?? defaultRevealFile;
+
+  async function ensureLocalInitScript(): Promise<void> {
+    await mkdir(dirname(initScriptPath), { recursive: true });
+    try {
+      await writeFile(initScriptPath, INIT_SCRIPT_TEMPLATE, { encoding: 'utf8', flag: 'wx' });
+    } catch (err) {
+      if ((err as { code?: string })?.code !== 'EEXIST') throw err;
+    }
+  }
+
+  async function readLocalInitScript(): Promise<
+    | { status: 'ready'; content: string }
+    | { status: 'empty' }
+    | { status: 'error'; error: string }
+  > {
+    try {
+      await ensureLocalInitScript();
+      const info = await stat(initScriptPath);
+      if (info.size > INIT_SCRIPT_MAX_BYTES) {
+        return { status: 'error', error: `Init script exceeds ${Math.round(INIT_SCRIPT_MAX_BYTES / 1024)}KB limit` };
+      }
+      const raw = await readFile(initScriptPath, 'utf8');
+      if (!hasExecutablePythonContent(raw)) {
+        return { status: 'empty' };
+      }
+      const normalized = (raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw).replace(/\r\n/g, '\n');
+      return { status: 'ready', content: normalized };
+    } catch (err) {
+      return { status: 'error', error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  function postDriveStatus(orca: OrcaWorkerApi, payload: Record<string, unknown>): void {
+    if (disposed) return;
+    try {
+      orca.panels.post('colab.drive.status', payload as unknown as JsonValue);
+    } catch {
+      // Ignore when no panel is open.
+    }
+  }
+
+  async function runStartupScriptForRuntime(
+    orca: OrcaWorkerApi,
+    id: string,
+    opts?: { kernelId?: string; skipMountCheck?: boolean; force?: boolean }
+  ): Promise<{ ok: boolean; status: 'skipped' | 'already_mounted' | 'ok' | 'error'; code?: number; output?: string; error?: string }> {
+    const settings = await loadSettings(orca);
+    if (!opts?.force && !settings.autoRunInitScript) {
+      return { ok: true, status: 'skipped' };
+    }
+    const aliases = await loadRuntimeAliases(orca);
+    const runtimeName = aliases[id] || id;
+    const localScript = await readLocalInitScript();
+    if (localScript.status === 'empty') {
+      return { ok: true, status: 'skipped' };
+    }
+    if (localScript.status === 'error') {
+      emitLog(orca, 'warn', 'runtimes.startup.failed', { id, error: localScript.error });
+      postDriveStatus(orca, { runtimeId: id, runtimeName, status: 'startup_error', message: sanitizeLogMessage(localScript.error) });
+      return { ok: false, status: 'error', error: localScript.error };
+    }
+    const auth = await ensureValidTokens(orca, settings);
+    if (!auth.tokens) {
+      return { ok: false, status: 'error', error: auth.error ?? 'Not signed in' };
+    }
+    const proxyRes = await ensureProxyCredentials(id, auth.tokens.accessToken);
+    if ('error' in proxyRes) {
+      return { ok: false, status: 'error', error: proxyRes.error };
+    }
+    let kernelId = opts?.kernelId ?? '';
+    if (!kernelId) {
+      const k = await ensureKernel({ fetchFn, proxyUrl: proxyRes.proxy.url, proxyToken: proxyRes.proxy.token });
+      if (!k.ok) {
+        postDriveStatus(orca, { runtimeId: id, runtimeName, status: 'startup_error', message: k.error });
+        return { ok: false, status: 'error', error: k.error };
+      }
+      kernelId = k.kernelId;
+    }
+    const encoded = Buffer.from(localScript.content, 'utf8').toString('base64');
+    const codeLines = ['import base64, json, os, subprocess, sys'];
+    if (!opts?.skipMountCheck) {
+      codeLines.push(
+        "if os.path.ismount('/content/drive') or os.path.isdir('/content/drive/MyDrive'):",
+        '    print("__ORCA_STARTUP__:" + json.dumps({"status": "already_mounted"}))',
+        'else:',
+        `    _p = ${JSON.stringify(INIT_SCRIPT_REMOTE_PATH)}`,
+        '    with open(_p, "wb") as _f:',
+        `        _f.write(base64.b64decode(${JSON.stringify(encoded)}))`,
+        '    _r = subprocess.run([sys.executable, _p], capture_output=True, text=True)',
+        '    _tail = ((_r.stdout or "") + "\\n" + (_r.stderr or "")).strip()[-1000:]',
+        '    print("__ORCA_STARTUP__:" + json.dumps({"status": "ok" if _r.returncode == 0 else "error", "code": _r.returncode, "output": _tail}))'
+      );
+    } else {
+      codeLines.push(
+        `_p = ${JSON.stringify(INIT_SCRIPT_REMOTE_PATH)}`,
+        'with open(_p, "wb") as _f:',
+        `    _f.write(base64.b64decode(${JSON.stringify(encoded)}))`,
+        '_r = subprocess.run([sys.executable, _p], capture_output=True, text=True)',
+        '_tail = ((_r.stdout or "") + "\\n" + (_r.stderr or "")).strip()[-1000:]',
+        'print("__ORCA_STARTUP__:" + json.dumps({"status": "ok" if _r.returncode == 0 else "error", "code": _r.returncode, "output": _tail}))'
+      );
+    }
+    const exec = await executeKernelCode({
+      WebSocketImpl: deps.WebSocketImpl,
+      proxyUrl: proxyRes.proxy.url,
+      proxyToken: proxyRes.proxy.token,
+      kernelId,
+      code: codeLines.join('\n'),
+      timeoutMs: 120_000,
+    });
+    if (!exec.ok) {
+      const msg = exec.error ?? 'Startup script execution failed';
+      emitLog(orca, 'warn', 'runtimes.startup.failed', { id, error: msg });
+      postDriveStatus(orca, { runtimeId: id, runtimeName, status: 'startup_error', message: msg });
+      return { ok: false, status: 'error', error: msg };
+    }
+    const lines = exec.stdout.split(/\r?\n/);
+    const markerLine = [...lines].reverse().find(l => l.startsWith('__ORCA_STARTUP__:'));
+    if (!markerLine) {
+      emitLog(orca, 'info', 'runtimes.startup.ok', { id });
+      postDriveStatus(orca, { runtimeId: id, runtimeName, status: 'startup_ok', message: null });
+      return { ok: true, status: 'ok', code: 0 };
+    }
+    try {
+      const parsed = JSON.parse(markerLine.slice('__ORCA_STARTUP__:'.length)) as { status?: string; code?: number; output?: string };
+      if (parsed.status === 'already_mounted') {
+        mountedDriveIds.add(id);
+        emitLog(orca, 'info', 'runtimes.startup.skipped_mounted', { id });
+        return { ok: true, status: 'already_mounted' };
+      }
+      if (parsed.status === 'ok') {
+        emitLog(orca, 'info', 'runtimes.startup.ok', { id, code: 0 });
+        postDriveStatus(orca, { runtimeId: id, runtimeName, status: 'startup_ok', message: null });
+        return { ok: true, status: 'ok', code: 0, ...(parsed.output ? { output: parsed.output } : {}) };
+      }
+      const exitCode = typeof parsed.code === 'number' ? parsed.code : 1;
+      const tail = typeof parsed.output === 'string' && parsed.output ? parsed.output : `Exit code ${exitCode}`;
+      emitLog(orca, 'warn', 'runtimes.startup.failed', { id, code: exitCode, error: tail });
+      postDriveStatus(orca, { runtimeId: id, runtimeName, status: 'startup_error', message: sanitizeLogMessage(tail) });
+      return { ok: false, status: 'error', code: exitCode, output: tail, error: tail };
+    } catch {
+      return { ok: true, status: 'ok', code: 0 };
+    }
+  }
+
+  async function mountDriveForRuntime(
+    orca: OrcaWorkerApi,
+    id: string,
+    opts?: { runStartupScript?: boolean }
+  ): Promise<
+    | { ok: true; mounted: true; alreadyMounted?: boolean; startup?: { ok: boolean; status: string; error?: string } }
+    | { ok: false; consentRequired: true; redirectUri: string }
+    | { ok: false; error: string }
+  > {
+    if (!id || !isValidEndpoint(id)) {
+      return { ok: false, error: 'Invalid runtime ID' };
+    }
+    if (mountingDriveIds.has(id)) {
+      return { ok: false, error: 'Drive mount already in progress' };
+    }
+    const settings = await loadSettings(orca);
+    const aliases = await loadRuntimeAliases(orca);
+    const runtimeName = aliases[id] || id;
+    const auth = await ensureValidTokens(orca, settings);
+    if (!auth.tokens) {
+      return { ok: false, error: auth.error ?? 'Not signed in' };
+    }
+    const accessToken = auth.tokens.accessToken;
+    const proxyRes = await ensureProxyCredentials(id, accessToken);
+    if ('error' in proxyRes) {
+      return { ok: false, error: proxyRes.error };
+    }
+
+    mountingDriveIds.add(id);
+    try {
+      const dry = await propagateColabCredentials({
+        fetchFn,
+        accessToken,
+        endpoint: id,
+        authType: 'dfs_ephemeral',
+        dryRun: true,
+      });
+      if (!dry.ok) {
+        if (dry.consentRequired) {
+          const runStartupScript = Boolean(opts?.runStartupScript);
+          pendingDriveConsent.set(id, { runtimeId: id, redirectUri: dry.redirectUri, runStartupScript });
+          emitLog(orca, 'info', 'runtimes.drive.consent_required', { id });
+          postDriveStatus(orca, {
+            runtimeId: id,
+            runtimeName,
+            status: 'consent_required',
+            redirectUri: dry.redirectUri,
+            runStartupScript,
+          });
+          return { ok: false, consentRequired: true, redirectUri: dry.redirectUri };
+        }
+        emitLog(orca, 'warn', 'runtimes.drive.failed', { id, step: 'dryRun', error: dry.error });
+        postDriveStatus(orca, { runtimeId: id, runtimeName, status: 'error', message: dry.error });
+        return { ok: false, error: dry.error };
+      }
+
+      const kernel = await ensureKernel({ fetchFn, proxyUrl: proxyRes.proxy.url, proxyToken: proxyRes.proxy.token });
+      if (!kernel.ok) {
+        emitLog(orca, 'warn', 'runtimes.drive.failed', { id, step: 'kernel', error: kernel.error });
+        postDriveStatus(orca, { runtimeId: id, runtimeName, status: 'error', message: kernel.error });
+        return { ok: false, error: kernel.error };
+      }
+
+      let consentUriDuringExec: string | null = null;
+      const mountCode = [
+        'import os',
+        "if os.path.ismount('/content/drive') or os.path.isdir('/content/drive/MyDrive'):",
+        '    print("__ORCA_DRV__:already_mounted")',
+        'else:',
+        '    from google.colab import drive',
+        "    drive.mount('/content/drive')",
+        '    print("__ORCA_DRV__:mounted_now")',
+      ].join('\n');
+      const exec = await executeKernelCode({
+        WebSocketImpl: deps.WebSocketImpl,
+        proxyUrl: proxyRes.proxy.url,
+        proxyToken: proxyRes.proxy.token,
+        kernelId: kernel.kernelId,
+        code: mountCode,
+        timeoutMs: 90_000,
+        onAuthRequest: async authType => {
+          const prop = await propagateColabCredentials({
+            fetchFn,
+            accessToken,
+            endpoint: id,
+            authType,
+            dryRun: false,
+          });
+          if (!prop.ok) {
+            if (prop.consentRequired) {
+              consentUriDuringExec = prop.redirectUri;
+              throw new Error('OAUTH_CONSENT_REQUIRED');
+            }
+            throw new Error(prop.error);
+          }
+        },
+      });
+
+      if (consentUriDuringExec) {
+        const runStartupScript = Boolean(opts?.runStartupScript);
+        pendingDriveConsent.set(id, { runtimeId: id, redirectUri: consentUriDuringExec, runStartupScript });
+        postDriveStatus(orca, {
+          runtimeId: id,
+          runtimeName,
+          status: 'consent_required',
+          redirectUri: consentUriDuringExec,
+          runStartupScript,
+        });
+        return { ok: false, consentRequired: true, redirectUri: consentUriDuringExec };
+      }
+      if (!exec.ok) {
+        const msg = exec.error ?? 'Failed to mount Google Drive';
+        emitLog(orca, 'warn', 'runtimes.drive.failed', { id, step: 'mount', error: msg });
+        postDriveStatus(orca, { runtimeId: id, runtimeName, status: 'error', message: msg });
+        return { ok: false, error: msg };
+      }
+
+      const alreadyMounted = exec.stdout.includes('__ORCA_DRV__:already_mounted');
+      pendingDriveConsent.delete(id);
+      mountedDriveIds.add(id);
+      emitLog(orca, 'info', 'runtimes.drive.mounted', { id, alreadyMounted });
+      postDriveStatus(orca, { runtimeId: id, runtimeName, status: 'mounted', alreadyMounted, message: null });
+
+      if (opts?.runStartupScript && !alreadyMounted) {
+        const startup = await runStartupScriptForRuntime(orca, id, { kernelId: kernel.kernelId, skipMountCheck: true });
+        return {
+          ok: true,
+          mounted: true,
+          alreadyMounted: false,
+          startup: { ok: startup.ok, status: startup.status, ...(startup.error ? { error: startup.error } : {}) },
+        };
+      }
+      if (opts?.runStartupScript && alreadyMounted) {
+        return { ok: true, mounted: true, alreadyMounted: true, startup: { ok: true, status: 'already_mounted' } };
+      }
+      return { ok: true, mounted: true, alreadyMounted };
+    } finally {
+      mountingDriveIds.delete(id);
+    }
+  }
+
+  async function triggerPostProvisionHooks(orca: OrcaWorkerApi, id: string, gen: number): Promise<void> {
+    if (autoInitDoneIds.has(id)) return;
+    autoInitDoneIds.add(id);
+    try {
+      const settings = await loadSettings(orca);
+      if (disposed || gen !== authGeneration) return;
+      if (!settings.mountDrive && !settings.autoRunInitScript) return;
+      if (settings.mountDrive) {
+        const res = await mountDriveForRuntime(orca, id, { runStartupScript: settings.autoRunInitScript });
+        if (!res.ok && !('consentRequired' in res && res.consentRequired)) {
+          autoInitDoneIds.delete(id);
+        }
+      } else if (settings.autoRunInitScript) {
+        const res = await runStartupScriptForRuntime(orca, id);
+        if (!res.ok) {
+          autoInitDoneIds.delete(id);
+        }
+      }
+    } catch (err) {
+      emitLog(orca, 'warn', 'runtimes.postProvision.error', {
+        id,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
   return function activate(orca: OrcaWorkerApi) {
     disposed = false;
     activeOrca = orca;
     const cleanup = () => {
       disposed = true;
       clearScheduleTimer();
+      closeTerminalBridgeServer();
+      proxyRefreshRetryAt.clear();
+      refreshingProxyIds.clear();
       if (activeOrca === orca) activeOrca = null;
     };
     activeScheduleCleanups.add(cleanup);
+    updateStatusBar(orca, 0);
+    void ensureLocalInitScript().catch(err => {
+      emitLog(orca, 'warn', 'initScript.ensure.failed', { error: err instanceof Error ? err.message : String(err) });
+    });
     void restoreSchedulesIfSignedIn(orca);
 
     orca.panels.handle('colab.bootstrap', async input => {
@@ -1896,6 +2601,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
           settings: {
             ...settings,
             hasCustomSecret,
+            initScriptPath,
           },
           lastConnectivity,
           stale: hasToken,
@@ -1948,6 +2654,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         settings: {
           ...settings,
           hasCustomSecret,
+          initScriptPath,
         },
         lastConnectivity,
         stale: false,
@@ -2257,8 +2964,10 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       lastResources.delete(id);
       if (lastRuntimes) {
         lastRuntimes = lastRuntimes.filter(rt => rt.id !== id);
+        updateStatusBar(orca, lastRuntimes.length);
       }
       await removeScheduledRelease(orca, id);
+      revokeTerminalSessionsForRuntime(id);
 
       emitLog(orca, 'info', 'runtimes.restartContainer.released', {
         oldId: id,
@@ -2377,6 +3086,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       const res = await unassignRuntime({ fetchFn, accessToken, endpoint: id });
       if (res.ok || res.status === 404 || res.notFound === true) {
         proxyCache.delete(id);
+        revokeTerminalSessionsForRuntime(id);
         firstSeenAtMap.delete(id);
         await removeScheduledRelease(orca, id);
         const gen = authGeneration;
@@ -2460,6 +3170,107 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         ...(cleanName ? { name: cleanName } : {}),
         runtimeAliases: cloneRuntimeAliases(aliases),
       };
+    });
+
+    orca.panels.handle('colab.runtimes.openTerminal', async input => {
+      const obj = asRecord(input);
+      const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+      if (!id || !isValidEndpoint(id)) {
+        return { ok: false, error: 'Invalid runtime ID' };
+      }
+      if (!orca.host || !orca.host.has('terminal.create') || !orca.host.has('workspace.list')) {
+        return { ok: false, error: 'Current Orca version does not support creating terminals from plugins' };
+      }
+
+      const settings = await loadSettings(orca);
+      const auth = await ensureValidTokens(orca, settings);
+      if (!auth.tokens) {
+        return { ok: false, error: auth.error ?? 'Not signed in' };
+      }
+
+      const proxyRes = await ensureProxyCredentials(id, auth.tokens.accessToken);
+      if ('error' in proxyRes) {
+        return { ok: false, error: proxyRes.error };
+      }
+      const wsUrl = buildTerminalWsUrl(proxyRes.proxy.url);
+      if (!wsUrl) {
+        return { ok: false, error: 'Untrusted or invalid Colab proxy URL' };
+      }
+
+      // Reuse already-open terminal for this runtime if it still exists.
+      const existing = runtimeTerminalMap.get(id);
+      if (existing && orca.host.has('terminal.list') && orca.host.has('terminal.focus')) {
+        const listed = await orca.host.call('terminal.list', { workspaceId: existing.workspaceId }).catch(() => null);
+        if (listed && listed.terminals.some(t => t.id === existing.terminalId)) {
+          await orca.host.call('terminal.focus', { terminalId: existing.terminalId }).catch(() => {});
+          if (!disposed && !mountedDriveIds.has(id) && !mountingDriveIds.has(id) && !pendingDriveConsent.has(id)) {
+            void triggerPostProvisionHooks(orca, id, authGeneration);
+          }
+          return { ok: true, reused: true, terminalId: existing.terminalId, workspaceId: existing.workspaceId };
+        }
+        runtimeTerminalMap.delete(id);
+      }
+
+      // Always pick a local workspace so the Node client runs on this machine (never on an SSH host).
+      const wsList = await orca.host.call('workspace.list');
+      const localWorkspaces = wsList.workspaces.filter(w => w.hostId === 'local');
+      if (localWorkspaces.length === 0) {
+        return { ok: false, code: 'no_local_workspace', error: 'No local workspace is open in Orca' };
+      }
+      let targetWorkspaceId = localWorkspaces[0].id;
+      if (orca.host.has('workspace.readContext')) {
+        const ctx = await orca.host.call('workspace.readContext').catch(() => null);
+        if (ctx?.workspaceId && localWorkspaces.some(w => w.id === ctx.workspaceId)) {
+          targetWorkspaceId = ctx.workspaceId;
+        }
+      }
+
+      const aliases = await loadRuntimeAliases(orca);
+      const label = aliases[id] || id;
+      const port = await ensureTerminalBridgeServer(orca);
+      const ticket = randomBytes(24).toString('base64url');
+      const refreshSecret = randomBytes(32).toString('base64url');
+      terminalTickets.set(ticket, {
+        runtimeId: id,
+        wsUrl,
+        proxyToken: proxyRes.proxy.token,
+        expiresAt: proxyRes.proxy.expiresAt,
+        refreshSecret,
+        label,
+        ticketExpiresAt: nowFn() + TERMINAL_TICKET_TTL_MS,
+      });
+      const session: TerminalSession = { runtimeId: id, workspaceId: targetWorkspaceId, terminalId: null };
+      terminalSessions.set(refreshSecret, session);
+
+      const scriptPath = deps.terminalClientPath ?? fileURLToPath(new URL('./terminal-client.mjs', import.meta.url));
+      const escapedPath = scriptPath.replace(/"/g, '\\"');
+      const command = `node "${escapedPath}" --port ${port} --ticket ${ticket}`;
+      const title = `Colab · ${label}`;
+
+      try {
+        const created = await orca.host.call('terminal.create', {
+          workspaceId: targetWorkspaceId,
+          title,
+          command,
+        });
+        session.terminalId = created.terminalId;
+        runtimeTerminalMap.set(id, { workspaceId: targetWorkspaceId, terminalId: created.terminalId });
+        if (orca.host.has('terminal.focus')) {
+          await orca.host.call('terminal.focus', { terminalId: created.terminalId }).catch(() => {});
+        }
+        armScheduleTimer(orca);
+        emitLog(orca, 'info', 'runtimes.terminal.open', { id, workspaceId: targetWorkspaceId, terminalId: created.terminalId });
+        if (!disposed && !mountedDriveIds.has(id) && !mountingDriveIds.has(id) && !pendingDriveConsent.has(id)) {
+          void triggerPostProvisionHooks(orca, id, authGeneration);
+        }
+        return { ok: true, reused: false, terminalId: created.terminalId, workspaceId: targetWorkspaceId };
+      } catch (err) {
+        terminalTickets.delete(ticket);
+        terminalSessions.delete(refreshSecret);
+        const error = err instanceof Error ? err.message : String(err);
+        emitLog(orca, 'warn', 'runtimes.terminal.failed', { id, error });
+        return { ok: false, error };
+      }
     });
 
     orca.panels.handle('colab.schedule.release.set', async input => {
@@ -2638,6 +3449,36 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       };
     });
 
+    orca.panels.handle('colab.runtimes.mountDrive', async input => {
+      const obj = asRecord(input);
+      const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+      const pending = pendingDriveConsent.get(id);
+      const settings = await loadSettings(orca);
+      const runStartupScript = typeof obj.runStartupScript === 'boolean'
+        ? obj.runStartupScript
+        : (pending ? Boolean(pending.runStartupScript) : settings.autoRunInitScript);
+      return await mountDriveForRuntime(orca, id, { runStartupScript });
+    });
+
+    orca.panels.handle('colab.runtimes.runStartupScript', async input => {
+      const obj = asRecord(input);
+      const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+      if (!id || !isValidEndpoint(id)) {
+        return { ok: false, status: 'error', error: 'Invalid runtime ID' };
+      }
+      return await runStartupScriptForRuntime(orca, id, { force: true });
+    });
+
+    orca.panels.handle('colab.settings.openInitScript', async () => {
+      try {
+        await ensureLocalInitScript();
+        revealFileFn(initScriptPath);
+        return { ok: true, path: initScriptPath };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+
     orca.panels.handle('colab.connectivity.check', async () => {
       lastConnectivity = await probeColabConnectivity({ fetchFn });
       return lastConnectivity;
@@ -2656,6 +3497,9 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
           : prev.allowSpecMismatch,
         hw: typeof obj.hw === 'string' ? obj.hw : prev.hw,
         lang: obj.lang === 'zh' || obj.lang === 'en' ? obj.lang : prev.lang,
+        autoRunInitScript: typeof obj.autoRunInitScript === 'boolean'
+          ? obj.autoRunInitScript
+          : prev.autoRunInitScript,
       };
       await saveSettings(orca, next);
 
@@ -2667,7 +3511,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       }
 
       const hasCustomSecret = Boolean((await readSecret(orca, SECRET_CUSTOM_SECRET_KEY)) || memoryCustomSecret);
-      return { ok: true, settings: { ...next, hasCustomSecret }, secretSaved };
+      return { ok: true, settings: { ...next, hasCustomSecret, initScriptPath }, secretSaved };
     });
 
     orca.panels.handle('colab.auth.start', async input => {
@@ -2718,6 +3562,10 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
           refreshPromise = null;
           lastAccountInfo = null;
           clearRuntimeCaches();
+    closeTerminalBridgeServer();
+    proxyRefreshRetryAt.clear();
+    refreshingProxyIds.clear();
+    updateStatusBar(orca, 0);
           await clearAllSchedules(orca);
           const persisted = await storeTokens(orca, tokens);
           await orca.storage.set(STORAGE_PROFILE_KEY, profile as unknown as JsonValue);
