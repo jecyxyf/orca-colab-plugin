@@ -14,7 +14,7 @@
   "homepage": "https://github.com/jecyxyf/orca-colab-plugin#readme",
   "icon": "assets/icon.png",
   "engines": {
-    "orca": ">=1.4.274"
+    "orca": ">=1.4.291"
   },
   "execution": "trusted-worker",
   "pluginApi": 1,
@@ -30,7 +30,8 @@
           "mode": "fill"
         },
         "entry": "src/panel.html",
-        "ui": "html"
+        "ui": "html",
+        "whenHidden": "keep"
       }
     ],
     "statusBarItems": [
