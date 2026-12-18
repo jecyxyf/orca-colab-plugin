@@ -1407,14 +1407,14 @@
               <div class="auto-apply-inputs">
                 <label class="auto-apply-field">
                   <span class="auto-apply-label" data-i18n="label-retry-interval">间隔(秒)</span>
-                  <input class="input auto-apply-input" id="input-retry-interval" type="number" min="10" max="3600" step="1" value="180" inputmode="numeric">
+                  <input class="input auto-apply-input" id="input-retry-interval" type="number" min="60" max="3600" step="1" value="180" inputmode="numeric">
                 </label>
                 <label class="auto-apply-field">
                   <span class="auto-apply-label" data-i18n="label-retry-max">最大次数</span>
                   <input class="input auto-apply-input" id="input-retry-max" type="number" min="1" max="100" step="1" value="10" inputmode="numeric">
                 </label>
               </div>
-              <button class="btn btn-secondary btn-full" id="btn-auto-apply" type="button" data-i18n="btn-auto-apply">循环启动colab</button>
+              <button class="btn btn-colab btn-full" id="btn-auto-apply" type="button" data-i18n="btn-auto-apply">循环启动colab</button>
             </div>
           </div>
         </article>
@@ -1882,7 +1882,7 @@
       const RUNTIME_ASSIGN_TIMEOUT_MS = 60_000;
       const RUNTIME_PROVISION_IPC_TIMEOUT_MS = 95_000;
       const AUTO_APPLY_DEFAULT_INTERVAL_SEC = 180;
-      const AUTO_APPLY_MIN_INTERVAL_SEC = 10;
+      const AUTO_APPLY_MIN_INTERVAL_SEC = 60;
       const AUTO_APPLY_MAX_INTERVAL_SEC = 3600;
       const AUTO_APPLY_DEFAULT_MAX_ATTEMPTS = 10;
       const AUTO_APPLY_MIN_ATTEMPTS = 1;
@@ -2732,7 +2732,7 @@
           btn.textContent = formatAutoApplyButtonText();
           btn.setAttribute('aria-busy', String(aa.phase === 'requesting'));
         } else {
-          btn.className = 'btn btn-secondary btn-full';
+          btn.className = 'btn btn-colab btn-full';
           btn.disabled = state.launching || !isSignedIn() || !hwAvailable;
           btn.textContent = t('btn-auto-apply');
           btn.setAttribute('aria-busy', 'false');
