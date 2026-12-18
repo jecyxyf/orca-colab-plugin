@@ -30,9 +30,25 @@ import {
   verifyOrReleaseAssignment,
   type ListedAssignment,
 } from './colab-runtime.ts';
-import { createWorkerRuntime, deactivate, type TimerHandle } from './worker.ts';
+import { createWorkerRuntime as makeRuntime, deactivate, type TimerHandle, type WorkerDeps } from './worker.ts';
 // @ts-expect-error -- pure JS ESM module loaded directly by Node 24
 import { runTerminalClient } from './terminal-client.mjs';
+
+import { createSessionStore } from '../skills/colab-skill/src/session.ts';
+// @ts-expect-error -- use the same ESM bundle that is installed on the host.
+import { main as runSkill } from '../skills/colab-skill/scripts/colab.mjs';
+
+// Tests never touch the user's keyring. A separate mock secret survives worker reload.
+function createWorkerRuntime(deps: WorkerDeps = {}) {
+  return makeRuntime({
+    sessionStore: orca => createSessionStore((action, value) => {
+      if (action === 'get') return orca.secrets.get('test.shared');
+      if (action === 'delete') return orca.secrets.delete('test.shared');
+      return orca.secrets.set('test.shared', value!);
+    }),
+    ...deps,
+  });
+}
 
 function xssiJson(value: unknown, status = 200): Response {
   return new Response(`)]}'\n${JSON.stringify(value)}`, {
@@ -1207,7 +1223,12 @@ describe('colab-runtime helpers', () => {
             reject(signal.reason);
             return;
           }
-          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+          // Unlike a real socket, the mock and AbortSignal.timeout alone cannot keep Node alive.
+          const deadline = setTimeout(() => reject(new Error('Missing request timeout')), 1_000);
+          signal.addEventListener('abort', () => {
+            clearTimeout(deadline);
+            reject(signal.reason);
+          }, { once: true });
         });
       },
     });
@@ -1227,6 +1248,115 @@ describe('colab-runtime helpers', () => {
 });
 
 describe('colab worker handlers', () => {
+  test('plugin login migrates once, works without a worker, and follows Skill logout', async () => {
+    const host = makeSignedInHost();
+    let raw = '';
+    const store = (action: string, value?: string) => {
+      if (action === 'get') return raw;
+      raw = action === 'delete' ? '' : value!;
+    };
+    const activate = () => mountWorker({
+      default: createWorkerRuntime({ sessionStore: () => createSessionStore(store) }),
+    }, { host });
+    const outputs: string[] = [];
+    const options = {
+      store,
+      stdout: { write: (s: string) => outputs.push(s) },
+      open: async () => { throw new Error('Unexpected browser prompt'); },
+      fetchFn: async (_: string, init: RequestInit) => {
+        assert.equal(new Headers(init.headers).get('authorization'), 'Bearer live-access-token');
+        return xssiJson({ assignments: [] });
+      },
+    };
+    const worker = await activate();
+    try {
+      await worker.request('colab.bootstrap', { fast: true });
+      assert.ok(JSON.parse(raw).sessionId);
+      assert.equal(host.data().secrets['colab.oauth.tokens'], undefined);
+      assert.equal(JSON.stringify(host.data().storage).includes('live-'), false);
+      assert.equal(await runSkill(['login'], options), 0);
+    } finally { await worker.deactivate(); }
+    assert.equal(await runSkill(['list'], options), 0);
+    assert.equal(outputs.at(-1)?.trim(), '[]');
+    const next = await activate();
+    try {
+      const boot = () => next.request('colab.bootstrap', { fast: true }) as Promise<{ signedIn: boolean }>;
+      assert.equal((await boot()).signedIn, true);
+      await runSkill(['logout'], options);
+      assert.equal((await boot()).signedIn, false);
+      assert.equal(host.data().storage['colab.auth.profile'], undefined);
+    } finally { await next.deactivate(); }
+  });
+
+  test('a failed keyring write keeps the original plugin login for retry', async () => {
+    const host = makeSignedInHost();
+    const worker = await mountWorker({
+      default: createWorkerRuntime({ sessionStore: () => createSessionStore(() => '') }),
+    }, { host });
+    try {
+      const failed = await worker.request('colab.bootstrap', { fast: true }).then(() => false, () => true);
+      assert.equal(failed, true);
+      assert.ok(host.data().secrets['colab.oauth.tokens']);
+      assert.equal(host.data().storage['colab.auth.sessionId.v1'], undefined);
+    } finally { await worker.deactivate(); }
+  });
+
+  test('Harness installs on demand, selects exact IDs, and never copies names or credentials', async () => {
+    const host = makeSignedInHost({
+      storage: { 'colab.runtimeAliases.v1': { 'm-a': 'alias injected text' } },
+    });
+    let installs = 0;
+    let fail = false;
+    const worker = await mountWorker({
+      default: createWorkerRuntime({
+        installSkill: async previous => {
+          if (fail) throw new Error('private filesystem info');
+          if (installs++) assert.equal(previous['SKILL.md'], 'abc');
+          return { 'SKILL.md': 'abc' };
+        },
+        fetchFn: async url => String(url).includes('/assignments')
+          ? xssiJson({ assignments: ['m-a', 'm-b'].map(endpoint => ({
+              endpoint, runtimeProxyInfo: { url: 'https://private.colab.dev', token: 'private-token' },
+            })) })
+          : xssiJson({ currentBalance: 2 }),
+      }),
+    }, { host });
+    const request = (id: string, lang = 'zh', cwd?: string) =>
+      worker.request('colab.harness.prompt', { id, lang, ...(cwd === undefined ? {} : { cwd }) }) as Promise<{ ok: boolean; prompt?: string; code?: string }>;
+    try {
+      await worker.request('colab.runtimes.list');
+      assert.equal((await request('m-a\nlogin')).code, 'invalid_id');
+      assert.equal((await request('m-gone')).code, 'unavailable');
+      for (const invalid of ['relative', '/a/../b', '/bad\nlogin', '/x\u2028new', 'C:\\project']) {
+        assert.equal((await request('m-a', 'zh', invalid)).code, 'invalid_cwd');
+      }
+      assert.equal(installs, 0);
+      const zh = (await request('m-a')).prompt ?? '';
+      const en = (await request('m-b', 'en', '  ')).prompt ?? '';
+      assert.ok(zh.includes('m-a') && !zh.includes('m-b') && zh.includes('容器'));
+      assert.ok(en.includes('m-b') && !en.includes('m-a') && en.includes('Colab runtime'));
+      for (const text of [zh, en]) {
+        assert.ok(text.includes('~/.orca/orca-colab-plugin/colab-skill/SKILL.md'));
+        assert.ok(text.includes('CWD = "/content"') && text.includes('--cwd'));
+        assert.equal(/private|alias|@|live-access|live-refresh|token|https:/i.test(text), false);
+      }
+      const path = '/work/我的 项目/"quotes" $(date) `name`';
+      for (const lang of ['zh', 'en']) {
+        const text = (await request('m-a', lang, path + '/')).prompt ?? '';
+        const literal = text.split('CWD = ')[1].split('\n')[0];
+        assert.equal(JSON.parse(literal), path);
+        assert.equal(/\$|`|\/content/.test(literal), false);
+        assert.equal(text.includes('/content'), false);
+      }
+      fail = true;
+      assert.deepEqual(await request('m-a'), { ok: false, code: 'install_failed' });
+      await worker.request('colab.auth.signout');
+      assert.equal((await request('m-a')).code, 'unavailable');
+    } finally {
+      await worker.deactivate();
+    }
+  });
+
   test('connectivity check and settings persistence; legacy guardrail keys are ignored and never written back', async () => {
     const host = mockHost({
       storage: {
@@ -1396,7 +1526,7 @@ describe('colab worker handlers', () => {
 
       // Sign out must clear tokens, profile, lastAccountInfo, proxyCache, and firstSeenAt.
       await worker.request('colab.auth.signout');
-      assert.equal(host.data().secrets['colab.oauth.tokens'], undefined);
+      assert.equal(host.data().secrets['test.shared'], undefined);
 
       const resWhileOut = (await worker.request('colab.runtimes.resources')) as {
         resources: Record<string, unknown>;
@@ -1453,7 +1583,7 @@ describe('colab worker handlers', () => {
       await new Promise(resolve => setTimeout(resolve, 60));
 
       assert.equal(worker.posts.length, 0);
-      assert.ok(host.data().secrets['colab.oauth.tokens']);
+      assert.ok(host.data().secrets['test.shared']);
     } finally {
       await worker.request('colab.auth.cancel').catch(() => {});
       await worker.deactivate();
@@ -1534,7 +1664,7 @@ describe('colab worker handlers', () => {
       assert.ok(boot1.profile.scopes.includes(DRIVE_FILE_SCOPE));
       assert.equal((listRes as { signedIn: boolean }).signedIn, true);
 
-      const stored = JSON.parse(String(host1.data().secrets['colab.oauth.tokens']));
+      const stored = JSON.parse(String(host1.data().secrets['test.shared']));
       assert.equal(stored.accessToken, 'fresh-access');
       assert.equal(stored.refreshToken, 'ref-rotated');
       const storedProfile = host1.data().storage['colab.auth.profile'] as { scopes: string[] };
@@ -1572,7 +1702,7 @@ describe('colab worker handlers', () => {
       assert.equal(boot.signedIn, false);
       assert.match(boot.authError ?? '', /503/);
       assert.equal(usedExpiredToken, false);
-      assert.ok(host2.data().secrets['colab.oauth.tokens']);
+      assert.ok(host2.data().secrets['test.shared']);
     } finally {
       await w2.deactivate();
     }
@@ -1603,7 +1733,7 @@ describe('colab worker handlers', () => {
       const boot2b = (await w2b.request('colab.bootstrap')) as { signedIn: boolean; account: { cuBalance: number } };
       assert.equal(boot2b.signedIn, true);
       assert.equal(boot2b.account.cuBalance, 9);
-      assert.ok(host2b.data().secrets['colab.oauth.tokens']);
+      assert.ok(host2b.data().secrets['test.shared']);
     } finally {
       await w2b.deactivate();
     }
@@ -1623,7 +1753,7 @@ describe('colab worker handlers', () => {
       const boot3 = (await w3.request('colab.bootstrap')) as { signedIn: boolean; authError: string | null };
       assert.equal(boot3.signedIn, false);
       assert.match(boot3.authError ?? '', /expired/i);
-      assert.equal(host3.data().secrets['colab.oauth.tokens'], undefined);
+      assert.equal(host3.data().secrets['test.shared'], undefined);
     } finally {
       await w3.deactivate();
     }
@@ -1648,7 +1778,7 @@ describe('colab worker handlers', () => {
       const boot4 = (await w4.request('colab.bootstrap')) as { signedIn: boolean; authError: string | null };
       assert.equal(boot4.signedIn, false);
       assert.match(boot4.authError ?? '', /502/);
-      assert.ok(host4.data().secrets['colab.oauth.tokens']);
+      assert.ok(host4.data().secrets['test.shared']);
     } finally {
       await w4.deactivate();
     }

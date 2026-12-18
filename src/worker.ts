@@ -2,6 +2,12 @@ import { randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import type { JsonValue, OrcaWorkerApi } from 'orca/worker';
+// @ts-expect-error -- the installer is also used directly by Node outside Orca.
+import { deploySkill } from '../skills/colab-skill/deploy.mjs';
+import { normalizeWorkdir } from '../skills/colab-skill/src/workdir.ts';
+import {
+  createSessionStore, parseSession, type Session, type SessionStore,
+} from '../skills/colab-skill/src/session.ts';
 import {
   BUILTIN_OAUTH_CONFIG,
   buildGoogleAuthUrl,
@@ -11,7 +17,6 @@ import {
   generatePkcePair,
   getRequestedScopes,
   probeColabConnectivity,
-  refreshOAuthToken,
   startLoopbackAuthServer,
   type AuthMode,
   type ColabAccountInfo,
@@ -61,6 +66,8 @@ import {
 } from './colab-runtime.ts';
 
 const STORAGE_SETTINGS_KEY = 'colab.settings';
+const STORAGE_SKILL_HASHES_KEY = 'colab.skillHashes.v1';
+const SKILL_PATH = '~/.orca/orca-colab-plugin/colab-skill/SKILL.md';
 const STORAGE_PROFILE_KEY = 'colab.auth.profile';
 const STORAGE_HARDWARE_PROFILES_KEY = 'colab.hardwareProfiles.v1';
 const STORAGE_RUNTIME_ALIASES_KEY = 'colab.runtimeAliases.v1';
@@ -74,7 +81,7 @@ const HARDWARE_PROFILE_KEY_RE = /^[A-Z0-9_-]{1,32}:(std|hm)$/;
 const SPEC_BYTES_DIFF_THRESHOLD = 1024 * 1024;
 const MAX_RUNTIME_ALIAS_LENGTH = 40;
 
-const TOKEN_REFRESH_WINDOW_MS = 5 * 60 * 1000;
+const STORAGE_SESSION_KEY = 'colab.auth.sessionId.v1';
 const ASSIGN_RUNTIME_TIMEOUT_MS = 60_000;
 const SCHEDULE_MAX_TIMEOUT_MS = 60_000;
 const AUTO_APPLY_LATE_GRACE_MS = 5 * 60 * 1000;
@@ -178,6 +185,8 @@ export type WorkerDeps = {
   setTimeoutFn?: (fn: () => void, ms: number) => TimerHandle;
   clearTimeoutFn?: (handle: TimerHandle) => void;
   terminalClientPath?: string;
+  sessionStore?: (orca: OrcaWorkerApi) => SessionStore;
+  installSkill?: (previous: Record<string, unknown>) => Promise<Record<string, string>>;
   WebSocketImpl?: KernelWebSocketCtor;
 };
 
@@ -510,7 +519,9 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   });
   const clearTimeoutFn = deps.clearTimeoutFn ?? ((handle: TimerHandle) => clearTimeout(handle));
 
-  let memoryTokens: TokenPayload | null = null;
+  let sessions: SessionStore;
+  let activeSessionId: string | undefined;
+  let readingSession: Promise<Session | null> | undefined;
   let memoryCustomSecret = '';
   let lastConnectivity: ConnectivityResult | null = null;
   let lastAccountInfo: ColabAccountInfo | null = null;
@@ -567,6 +578,20 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   const mountingDriveIds = new Set<string>();
   const pendingDriveConsent = new Map<string, { runtimeId: string; redirectUri: string }>();
   const activeFileReads = new Map<string, { controller: AbortController }>();
+  let skillInstall: Promise<void> | undefined;
+
+  async function ensureHarnessSkill(orca: OrcaWorkerApi) {
+    if (!skillInstall) {
+      skillInstall = (async () => {
+        const previous = asRecord(await orca.storage.get(STORAGE_SKILL_HASHES_KEY));
+        const hashes = await (deps.installSkill ?? deploySkill)(previous);
+        if (Object.keys(hashes).some(name => hashes[name] !== previous[name])) {
+          await orca.storage.set(STORAGE_SKILL_HASHES_KEY, hashes);
+        }
+      })().finally(() => { skillInstall = undefined; });
+    }
+    await skillInstall;
+  }
 
   function emitLog(
     _orca: OrcaWorkerApi | null | undefined,
@@ -929,7 +954,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
             const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
             const secret = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
             const session = secret ? terminalSessions.get(secret) : undefined;
-            if (!session) {
+            if (!session || !await loadTokens(orca) || !terminalSessions.has(secret)) {
               sendJson(res, 401, { ok: false, error: 'Unauthorized' });
               return;
             }
@@ -1391,7 +1416,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     if (disposed || activeOrca !== orca) return;
     if (Object.keys(scheduledReleasesCache).length === 0 && !autoApplyState.active) return;
     const [tokens, profile] = await Promise.all([
-      memoryTokens ? Promise.resolve(memoryTokens) : loadTokens(orca),
+      loadTokens(orca),
       loadProfile(orca),
     ]);
     if (disposed || activeOrca !== orca) return;
@@ -1663,38 +1688,49 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     }
   }
 
-  async function deleteSecret(orca: OrcaWorkerApi, key: string): Promise<void> {
-    try {
-      await orca.secrets.delete(key);
-    } catch {
-      // Ignore missing or unavailable keyring on delete.
-    }
+  async function rememberSession(orca: OrcaWorkerApi, session: Session | null) {
+    // This random version marker cannot authenticate. Never put tokens in Orca storage.
+    const marker = session?.sessionId ?? '';
+    await orca.storage.set(STORAGE_SESSION_KEY, marker);
+    activeSessionId = marker;
   }
 
-  async function loadTokens(orca: OrcaWorkerApi): Promise<TokenPayload | null> {
-    const raw = await readSecret(orca, SECRET_TOKENS_KEY);
-    if (raw) {
-      try {
-        const parsed = JSON.parse(raw) as TokenPayload;
-        if (parsed && typeof parsed.accessToken === 'string') {
-          memoryTokens = parsed;
-          return parsed;
+  async function syncSession(orca: OrcaWorkerApi): Promise<Session | null> {
+    if (activeSessionId === undefined) {
+      const marker = await orca.storage.get(STORAGE_SESSION_KEY);
+      if (typeof marker !== 'string') {
+        // One-time upgrade. Keep the old secret intact until the vault has verified
+        // the write. A marker also prevents resurrection after an external logout.
+        const legacy = parseSession(await orca.secrets.get(SECRET_TOKENS_KEY));
+        const secret = legacy?.authMode === 'custom'
+          ? await orca.secrets.get(SECRET_CUSTOM_SECRET_KEY) : undefined;
+        const session = await sessions.migrate(legacy, secret ?? undefined, nowFn());
+        if (!legacy || session?.accessToken !== legacy.accessToken) {
+          await clearLocalAuth(orca);
         }
-      } catch {
-        // Ignore malformed secret payload.
+        await rememberSession(orca, session);
+        if (legacy) await orca.secrets.delete(SECRET_TOKENS_KEY);
+        return session;
       }
+      activeSessionId = marker;
     }
-    return memoryTokens;
+    const session = await sessions.read();
+    if ((session?.sessionId ?? '') !== activeSessionId) {
+      // A different process signed out or switched accounts. Never reuse the old
+      // profile, runtime credentials or scheduled operations for the new account.
+      await clearLocalAuth(orca);
+      await rememberSession(orca, session);
+    }
+    return session;
   }
 
-  async function storeTokens(orca: OrcaWorkerApi, tokens: TokenPayload): Promise<boolean> {
-    memoryTokens = tokens;
-    return await writeSecret(orca, SECRET_TOKENS_KEY, JSON.stringify(tokens));
+  function loadTokens(orca: OrcaWorkerApi): Promise<Session | null> {
+    readingSession ??= syncSession(orca).finally(() => { readingSession = undefined; });
+    return readingSession;
   }
 
-  async function clearAuthData(orca: OrcaWorkerApi): Promise<void> {
+  async function clearLocalAuth(orca: OrcaWorkerApi): Promise<void> {
     authGeneration += 1;
-    memoryTokens = null;
     lastAccountInfo = null;
     refreshPromise = null;
     clearRuntimeCaches();
@@ -1704,7 +1740,6 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     updateStatusBar(orca, 0);
     runtimeAliasesCache = null;
     lastSavedTrackingJson = '';
-    await deleteSecret(orca, SECRET_TOKENS_KEY);
     await orca.storage.delete(STORAGE_PROFILE_KEY).catch(() => {});
     await orca.storage.delete(STORAGE_RUNTIME_TRACKING_KEY).catch(() => {});
     await orca.storage.delete(STORAGE_RUNTIME_ALIASES_KEY).catch(() => {});
@@ -1756,66 +1791,24 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
 
   async function ensureValidTokens(
     orca: OrcaWorkerApi,
-    settings: StoredSettings
+    _settings: StoredSettings
   ): Promise<{ tokens: TokenPayload | null; error?: string }> {
     const tokens = await loadTokens(orca);
-    if (!tokens) {
-      return { tokens: null };
+    if (!tokens) return { tokens: null };
+    if (!refreshPromise) {
+      const gen = authGeneration;
+      const pending = sessions.valid(tokens, fetchFn, nowFn).then(fresh => ({
+        tokens: gen === authGeneration ? fresh : null,
+      })).catch(async (error: Error & { invalidGrant?: boolean }) => {
+        if (gen !== authGeneration) return { tokens: null };
+        if (error.invalidGrant) await loadTokens(orca);
+        return { tokens: null, error: error.message };
+      }).finally(() => {
+        if (refreshPromise === pending) refreshPromise = null;
+      });
+      refreshPromise = pending;
     }
-
-    const needsRefresh = nowFn() >= tokens.expiresAt - TOKEN_REFRESH_WINDOW_MS;
-    if (needsRefresh && tokens.refreshToken) {
-      if (!refreshPromise) {
-        const gen = authGeneration;
-        let currentPromise: Promise<{ tokens: TokenPayload | null; error?: string }> | undefined;
-        currentPromise = (async (): Promise<{ tokens: TokenPayload | null; error?: string }> => {
-          let current = tokens;
-          try {
-            current = (await loadTokens(orca)) ?? tokens;
-            if (nowFn() < current.expiresAt - TOKEN_REFRESH_WINDOW_MS) {
-              return { tokens: current };
-            }
-            const { config } = await resolveOAuthConfig(orca, settings, {
-              authMode: current.authMode,
-              customClientId: current.clientId,
-            });
-            const refreshed = await refreshOAuthToken({ fetchFn, config, current, nowFn });
-            if (gen !== authGeneration) {
-              return { tokens: null };
-            }
-            await storeTokens(orca, refreshed);
-            return { tokens: refreshed };
-          } catch (err) {
-            if (gen !== authGeneration) {
-              return { tokens: null };
-            }
-            const invalidGrant = Boolean((err as Error & { invalidGrant?: boolean })?.invalidGrant);
-            if (invalidGrant) {
-              await clearAuthData(orca);
-              return { tokens: null, error: 'Google session expired; please sign in again' };
-            }
-            const message = err instanceof Error ? err.message : String(err);
-            if (nowFn() >= current.expiresAt) {
-              return { tokens: null, error: message };
-            }
-            return { tokens: current };
-          } finally {
-            if (refreshPromise === currentPromise) {
-              refreshPromise = null;
-            }
-          }
-        })();
-        refreshPromise = currentPromise;
-      }
-      return await refreshPromise;
-    }
-
-    if (needsRefresh && !tokens.refreshToken && nowFn() >= tokens.expiresAt) {
-      await clearAuthData(orca);
-      return { tokens: null, error: 'Google session expired; please sign in again' };
-    }
-
-    return { tokens };
+    return refreshPromise;
   }
 
   async function loadAccountInfoSafe(accessToken: string): Promise<ColabAccountInfo> {
@@ -2409,6 +2402,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   return function activate(orca: OrcaWorkerApi) {
     disposed = false;
     activeOrca = orca;
+    sessions = deps.sessionStore?.(orca) ?? createSessionStore();
     const cleanup = () => {
       disposed = true;
       for (const entry of activeFileReads.values()) entry.controller.abort();
@@ -2421,12 +2415,14 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     };
     activeScheduleCleanups.add(cleanup);
     updateStatusBar(orca, 0);
-    void restoreSchedulesIfSignedIn(orca);
+    void loadTokens(orca).then(() => restoreSchedulesIfSignedIn(orca))
+      .catch(() => orca.log('Colab: could not restore the shared login or schedules'));
 
     orca.panels.handle('colab.bootstrap', async input => {
       await ensureSchedulesLoaded(orca);
       const fast = asRecord(input).fast === true;
       if (fast) {
+        const tokens = await loadTokens(orca);
         const [settings, storedSecret, hardwareProfilesRaw, runtimeAliasesRaw, profile] = await Promise.all([
           loadSettings(orca),
           readSecret(orca, SECRET_CUSTOM_SECRET_KEY),
@@ -2434,7 +2430,6 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
           loadRuntimeAliases(orca),
           loadProfile(orca),
         ]);
-        const tokens = memoryTokens ?? await loadTokens(orca);
         const hasCustomSecret = Boolean(storedSecret || memoryCustomSecret);
         const hasToken = Boolean(tokens && (nowFn() < tokens.expiresAt || tokens.refreshToken));
         const hasSession = Boolean(hasToken && profile && profile.email);
@@ -3027,6 +3022,31 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       };
     });
 
+    orca.panels.handle('colab.harness.prompt', async input => {
+      const { id, lang, cwd } = asRecord(input);
+      if (typeof id !== 'string' || !isValidEndpoint(id)) return { ok: false, code: 'invalid_id' };
+      const dir = normalizeWorkdir(cwd);
+      if (dir === null) return { ok: false, code: 'invalid_cwd' };
+      if (!await loadTokens(orca)) return { ok: false, code: 'unavailable' };
+      const gen = authGeneration;
+      // Use the actual endpoint, never a user-editable alias or a proxy credential.
+      if (!lastRuntimes?.some(rt => rt.id === id)) return { ok: false, code: 'unavailable' };
+      try {
+        await ensureHarnessSkill(orca);
+      } catch {
+        return { ok: false, code: 'install_failed' };
+      }
+      if (disposed || gen !== authGeneration || !lastRuntimes?.some(rt => rt.id === id)) {
+        return { ok: false, code: 'unavailable' };
+      }
+      // CWD is a JSON string, never a shell command or a piece of Markdown.
+      const value = JSON.stringify(dir).replaceAll('`', '\\u0060').replaceAll('$', '\\u0024');
+      const prompt = lang === 'en'
+        ? `Read and use the local skill at ${SKILL_PATH}. Connect only to existing Colab runtime \`${id}\`.\nWorking directory (JSON string): CWD = ${value}\nPass CWD as --cwd for every remote command. Verify the directory first, then edit, run and test code there. If the connection or directory is unavailable, stop. Do not create or switch runtimes or run the project locally.`
+        : `请阅读并使用本机 ${SKILL_PATH}，仅连接已有的 Colab 容器 \`${id}\`。\n工作目录（JSON 字符串） CWD = ${value}\n每条远端命令都用 --cwd 指定该目录。先确认目录可访问，再在里面编写、运行和测试代码。连接失败或目录不存在时请停止，不要新建或切换容器，也不要在本地运行项目。`;
+      return { ok: true, prompt };
+    });
+
     orca.panels.handle('colab.runtimes.openTerminal', async input => {
       const obj = asRecord(input);
       const id = typeof obj.id === 'string' ? obj.id.trim() : '';
@@ -3128,7 +3148,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       if (!id || !isValidEndpoint(id)) {
         return { ok: false, error: 'Invalid runtime ID' };
       }
-      const tokens = memoryTokens ?? await loadTokens(orca);
+      const tokens = await loadTokens(orca);
       const hasToken = Boolean(tokens && (nowFn() < tokens.expiresAt || tokens.refreshToken));
       if (!hasToken) {
         return { ok: false, error: 'Not signed in' };
@@ -3170,7 +3190,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
 
     orca.panels.handle('colab.schedule.autoApply.start', async input => {
       const obj = asRecord(input);
-      const tokens = memoryTokens ?? await loadTokens(orca);
+      const tokens = await loadTokens(orca);
       const hasToken = Boolean(tokens && (nowFn() < tokens.expiresAt || tokens.refreshToken));
       if (!hasToken) {
         return { ok: false, error: 'Not signed in' };
@@ -3557,16 +3577,10 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
             scopes: tokens.scope ? parseScopes(tokens.scope) : scopes,
             updatedAt: nowFn(),
           };
-          authGeneration += 1;
-          refreshPromise = null;
-          lastAccountInfo = null;
-          clearRuntimeCaches();
-    closeTerminalBridgeServer();
-    proxyRefreshRetryAt.clear();
-    refreshingProxyIds.clear();
-    updateStatusBar(orca, 0);
-          await clearAllSchedules(orca);
-          const persisted = await storeTokens(orca, tokens);
+          if (pendingAuth !== currentSession || disposed) return;
+          const session = await sessions.signIn(tokens, authMode === 'custom' ? config.clientSecret : undefined);
+          await clearLocalAuth(orca);
+          await rememberSession(orca, session);
           await orca.storage.set(STORAGE_PROFILE_KEY, profile as unknown as JsonValue);
           const gen = authGeneration;
           const [account, runtimeRes] = await Promise.all([
@@ -3581,7 +3595,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
           orca.panels.post('colab.auth.changed', {
             signedIn: true,
             profile,
-            persisted,
+            persisted: true,
             account: account as unknown as JsonValue,
             runtimes: runtimeRes.runtimes as unknown as JsonValue,
             runtimesError: runtimeRes.error,
@@ -3596,7 +3610,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
           const message = err instanceof Error ? err.message : String(err);
           if (message === 'OAuth sign-in cancelled') return;
           orca.log(`OAuth flow error: ${message}`);
-          const existing = await loadTokens(orca);
+          const existing = await loadTokens(orca).catch(() => null);
           const hasValidSession = Boolean(existing && (nowFn() < existing.expiresAt || existing.refreshToken));
           if (hasValidSession) return;
           orca.panels.post('colab.auth.changed', {
@@ -3616,7 +3630,10 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
 
     orca.panels.handle('colab.auth.signout', async () => {
       await cancelPendingAuth();
-      await clearAuthData(orca);
+      await loadTokens(orca);
+      await sessions.signOut();
+      await clearLocalAuth(orca);
+      await rememberSession(orca, null);
       orca.panels.post('colab.auth.changed', { signedIn: false, profile: null });
       return { signedIn: false };
     });

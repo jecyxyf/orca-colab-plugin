@@ -1345,6 +1345,9 @@ export async function ensureKernel(params: {
   timeoutMs?: number;
 }): Promise<{ ok: true; kernelId: string; created: boolean } | { ok: false; status?: number; error: string }> {
   const listed = await listKernels(params);
+  if (!listed.ok) {
+    return { ok: false, status: listed.status, error: listed.error ?? 'Failed to list kernels' };
+  }
   if (listed.ok && listed.kernels.length > 0) {
     return { ok: true, kernelId: listed.kernels[0].id, created: false };
   }
@@ -1402,6 +1405,8 @@ export async function executeKernelCode(params: {
   kernelId: string;
   code: string;
   timeoutMs?: number;
+  /** Stream the full output and wait for both shell reply and IOPub idle. */
+  onStream?: (name: 'stdout' | 'stderr', text: string) => void;
   onAuthRequest?: (authType: ColabCredentialAuthType) => Promise<void>;
 }): Promise<{ ok: boolean; stdout: string; stderr: string; error?: string }> {
   const base = normalizeTrustedProxyBase(params.proxyUrl);
@@ -1421,6 +1426,8 @@ export async function executeKernelCode(params: {
   let stderr = '';
   let execError = '';
   let settled = false;
+  let idle = false;
+  let reply: boolean | undefined;
 
   return await new Promise(resolve => {
     let ws: KernelWebSocketLike | null = null;
@@ -1474,7 +1481,7 @@ export async function executeKernelCode(params: {
           silent: false,
           store_history: false,
           user_expressions: {},
-          allow_stdin: true,
+          allow_stdin: Boolean(params.onAuthRequest),
           stop_on_error: true,
         },
         channel: 'shell',
@@ -1543,6 +1550,7 @@ export async function executeKernelCode(params: {
       const msgType = msg.header?.msg_type;
       if (msgType === 'stream') {
         const chunk = typeof msg.content?.text === 'string' ? msg.content.text : '';
+        params.onStream?.(msg.content?.name === 'stderr' ? 'stderr' : 'stdout', chunk);
         if (msg.content?.name === 'stderr') {
           if (stderr.length < KERNEL_STREAM_MAX_CHARS) stderr += chunk.slice(0, KERNEL_STREAM_MAX_CHARS - stderr.length);
         } else if (stdout.length < KERNEL_STREAM_MAX_CHARS) {
@@ -1552,13 +1560,20 @@ export async function executeKernelCode(params: {
         const ename = typeof msg.content?.ename === 'string' ? msg.content.ename : 'Error';
         const evalue = typeof msg.content?.evalue === 'string' ? msg.content.evalue : '';
         execError = evalue ? `${ename}: ${evalue}` : ename;
+      } else if (msgType === 'status' && msg.content?.execution_state === 'idle') {
+        idle = true;
       } else if (msgType === 'execute_reply') {
-        const ok = msg.content?.status === 'ok';
+        reply = msg.content?.status === 'ok';
+        if (!reply && !execError && typeof msg.content?.evalue === 'string') {
+          execError = String(msg.content.ename ?? 'Error') + ': ' + msg.content.evalue;
+        }
+      }
+      if (reply !== undefined && (idle || !params.onStream)) {
         finish({
-          ok,
+          ok: reply,
           stdout,
           stderr,
-          ...(!ok ? { error: execError || 'Kernel execution failed' } : {}),
+          ...(!reply ? { error: execError || 'Kernel execution failed' } : {}),
         });
       }
     });

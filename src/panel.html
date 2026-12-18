@@ -1077,6 +1077,16 @@
       grid-column: 1 / -1;
     }
 
+    .container-actions .harness-prompt {
+      grid-column: 1 / -1;
+      width: 100%;
+      min-height: 112px;
+      padding: 8px;
+      line-height: 1.5;
+      resize: vertical;
+      user-select: text;
+    }
+
     .container-confirm {
       display: flex;
       flex-direction: column;
@@ -2239,6 +2249,13 @@
           'btn-confirm-release': '确认释放',
           'btn-releasing': '释放中...',
           'btn-files': '文件',
+          'btn-harness': '复制 Harness 提示词',
+          'harness-cwd': '工作目录',
+          'harness-invalid-cwd': '请输入远端绝对路径，例如 /content/my project，不能包含 . 或 .. 路径段',
+          'harness-copied': '已复制，可粘贴到本地 Harness',
+          'harness-manual': '请手动复制下方提示词',
+          'harness-unavailable': '请刷新容器列表后重试',
+          'harness-install-failed': '技能部署失败，请检查目录权限或本地改动',
           'files-title': '文件管理',
           'files-up': '上级',
           'files-refresh': '刷新',
@@ -2301,7 +2318,9 @@
           'toast-saved': '已保存插件设置',
           'toast-recheck-fail': 'Colab 连通性检测失败',
           'toast-signed-in': '已完成 Google 登录',
-          'toast-signed-out': '已退出 Google 账号',
+          'toast-signed-out': '插件和技能已退出 Google 账号',
+          'signout-hint': '同时退出插件和本机 Colab 技能',
+          'signout-failed': '无法退出，请检查系统密钥库',
           'toast-oauth-missing': '请先在设置中填写自定义 Client ID 与 Client Secret',
           'toast-browser-open': '请在浏览器中完成 Google 授权',
           'toast-browser-blocked': '未能自动打开浏览器，请再点一次“前往浏览器授权”',
@@ -2423,6 +2442,13 @@
           'btn-confirm-release': 'Confirm release',
           'btn-releasing': 'Releasing...',
           'btn-files': 'Files',
+          'btn-harness': 'Copy Harness prompt',
+          'harness-cwd': 'Working directory',
+          'harness-invalid-cwd': 'Enter an absolute remote path such as /content/my project, without . or .. segments.',
+          'harness-copied': 'Prompt copied. Paste it into your local harness.',
+          'harness-manual': 'Copy the prompt below manually',
+          'harness-unavailable': 'Refresh the runtime list and try again',
+          'harness-install-failed': 'Cannot install skill. Check permissions and local edits.',
           'files-title': 'Files',
           'files-up': 'Up',
           'files-refresh': 'Refresh',
@@ -2485,7 +2511,9 @@
           'toast-saved': 'Plugin settings saved',
           'toast-recheck-fail': 'Colab connectivity check failed',
           'toast-signed-in': 'Signed in to Google',
-          'toast-signed-out': 'Signed out of Google',
+          'toast-signed-out': 'Plugin and skill signed out of Google',
+          'signout-hint': 'Sign out of the plugin and the local Colab skill',
+          'signout-failed': 'Sign-out failed. Check the system keyring.',
           'toast-oauth-missing': 'Enter custom OAuth Client ID and Secret in Settings first',
           'toast-browser-open': 'Complete Google sign-in in your browser',
           'toast-browser-blocked': 'Click "Open browser sign-in" again to launch the browser',
@@ -2801,6 +2829,9 @@
       let lastLaunchCountdownSec = null;
       let isRenderingContainers = false;
       let pendingContainersRender = false;
+      let copyingHarnessId = null;
+      let manualHarnessPrompt = null;
+      const harnessDirs = new Map();
       let autoApplyTickTimer = null;
       let lastSeenScheduleNoticeKey = '';
 
@@ -3092,6 +3123,7 @@
         $('account-email').textContent = email;
         $('account-avatar').textContent = email.trim() ? email.trim()[0].toUpperCase() : '';
         $('btn-signin').textContent = state.authPending ? t('btn-signin-open') : t('btn-signin');
+        $('btn-signout').title = t('signout-hint');
         $('btn-auth-cancel').hidden = !state.authPending;
       }
 
@@ -4026,6 +4058,8 @@
           mapped.push(item);
         }
         state.containers = mapped;
+        if (manualHarnessPrompt && !seen.has(manualHarnessPrompt.id)) manualHarnessPrompt = null;
+        for (const id of harnessDirs.keys()) if (!seen.has(id)) harnessDirs.delete(id);
         for (const key of Object.keys(state.resourcesById)) {
           if (!seen.has(key)) delete state.resourcesById[key];
         }
@@ -4139,7 +4173,7 @@
 
         if (
           !options?.force &&
-          focusTarget?.action === 'schedule-release-input' &&
+          ['schedule-release-input', 'harness-text', 'harness-cwd'].includes(focusTarget?.action) &&
           state.containers.some(item => item.id === focusTarget.id)
         ) {
           pendingContainersRender = true;
@@ -4522,6 +4556,44 @@
             renderContainers();
           });
           actions.appendChild(releaseBtn);
+
+          const dirLabel = createEl('label', 'auto-apply-field btn-span-2');
+          dirLabel.appendChild(createEl('span', 'auto-apply-label', t('harness-cwd')));
+          const dirInput = createEl('input', 'input auto-apply-input');
+          dirInput.type = 'text';
+          dirInput.dataset.action = 'harness-cwd';
+          dirInput.autocomplete = 'off';
+          dirInput.spellcheck = false;
+          dirInput.placeholder = '/content';
+          dirInput.value = harnessDirs.get(c.id) ?? '';
+          dirInput.disabled = isBusy || copyingHarnessId === c.id || !c.isRemote || !hasWorkerBridge;
+          dirInput.addEventListener('input', () => {
+            harnessDirs.set(c.id, dirInput.value);
+            if (manualHarnessPrompt?.id === c.id) {
+              manualHarnessPrompt = null;
+              actions.querySelector('.harness-prompt')?.remove();
+            }
+          });
+          dirLabel.appendChild(dirInput);
+          actions.appendChild(dirLabel);
+
+          const harnessBtn = createEl('button', 'btn btn-secondary btn-span-2', t('btn-harness'));
+          harnessBtn.type = 'button';
+          harnessBtn.dataset.action = 'copy-harness';
+          harnessBtn.prepend(createSvgIcon(FILE_ICON_PATHS.copy));
+          harnessBtn.disabled = isBusy || copyingHarnessId !== null || !c.isRemote || !hasWorkerBridge;
+          harnessBtn.addEventListener('click', () => void copyHarnessPrompt(c.id));
+          actions.appendChild(harnessBtn);
+
+          if (manualHarnessPrompt?.id === c.id) {
+            const field = createEl('textarea', 'input harness-prompt');
+            field.dataset.action = 'harness-text';
+            field.setAttribute('aria-label', t('harness-manual'));
+            field.readOnly = true;
+            field.value = manualHarnessPrompt.text;
+            field.addEventListener('focus', () => field.select());
+            actions.appendChild(field);
+          }
 
           card.appendChild(actions);
 
@@ -5370,6 +5442,8 @@
       }
 
       function resetSignedOutState() {
+        manualHarnessPrompt = null;
+        harnessDirs.clear();
         authSessionEpoch += 1;
         runtimeMutationEpoch += 1;
         pendingRuntimesRefresh = null;
@@ -6514,8 +6588,7 @@
         if (siblings) tab.childrenByPath.set(parent, siblings.filter(it => it.path !== basePath));
       }
 
-      async function copyFilesPath(item) {
-        const text = `/${item.path}`;
+      async function copyText(text) {
         let copied = false;
         try {
           if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
@@ -6526,8 +6599,8 @@
           copied = false;
         }
         if (!copied) {
+          const ta = document.createElement('textarea');
           try {
-            const ta = document.createElement('textarea');
             ta.value = text;
             ta.setAttribute('readonly', '');
             ta.style.position = 'fixed';
@@ -6536,12 +6609,49 @@
             document.body.appendChild(ta);
             ta.select();
             copied = document.execCommand('copy');
-            ta.remove();
           } catch {
             copied = false;
+          } finally {
+            ta.remove();
           }
         }
+        return copied;
+      }
+
+      async function copyFilesPath(item) {
+        const text = `/${item.path}`;
+        const copied = await copyText(text);
         showToast(copied ? `${t('toast-files-copied')}: ${text}` : t('files-err-copy-fail'));
+      }
+
+      async function copyHarnessPrompt(id) {
+        if (copyingHarnessId !== null) return;
+        const epoch = authSessionEpoch;
+        const current = () => epoch === authSessionEpoch && state.containers.some(c => c.id === id);
+        copyingHarnessId = id;
+        manualHarnessPrompt = null;
+        renderContainers();
+        try {
+          const cwd = harnessDirs.get(id) ?? '';
+          const result = await orca.plugin.request('colab.harness.prompt', { id, lang: state.lang, cwd });
+          if (!current()) return;
+          if (!result?.ok || !result.prompt) {
+            const message = result?.code === 'invalid_cwd' ? 'harness-invalid-cwd'
+              : result?.code === 'install_failed' ? 'harness-install-failed' : 'harness-unavailable';
+            showToast(t(message));
+            return;
+          }
+          const copied = await copyText(result.prompt);
+          if (!current()) return;
+          if (!copied) manualHarnessPrompt = { id, text: result.prompt };
+          showToast(t(copied ? 'harness-copied' : 'harness-manual'));
+        } catch {
+          if (current()) showToast(t('harness-unavailable'));
+        } finally {
+          copyingHarnessId = null;
+          renderContainers({ force: true });
+          if (manualHarnessPrompt?.id === id) $('active-container-list').querySelector('.harness-prompt')?.focus();
+        }
       }
 
       function startFilesCreate(mode) {
@@ -7203,6 +7313,12 @@
           return;
         }
         try {
+          // A local Harness may have signed in while this panel was open.
+          const saved = await orca.plugin.request('colab.bootstrap', { fast: true });
+          if (saved?.signedIn || saved?.stale) {
+            await restorePanelSession(saved);
+            return;
+          }
           const res = await orca.plugin.request('colab.auth.start', {
             includeDrive: true,
             lang: state.lang
@@ -7241,7 +7357,12 @@
           renderAll();
           return;
         }
-        await orca.plugin.request('colab.auth.signout').catch(() => {});
+        try {
+          await orca.plugin.request('colab.auth.signout');
+        } catch {
+          showToast(t('signout-failed'));
+          return;
+        }
         resetSignedOutState();
         state.appError = null;
         state.preview = 'signed-out';
@@ -7462,6 +7583,8 @@
         if (typeof orca.plugin.on === 'function') {
           orca.plugin.on('colab.auth.changed', payload => {
             if (!payload || typeof payload !== 'object') return;
+            manualHarnessPrompt = null;
+            harnessDirs.clear();
             state.bootstrapLoaded = true;
             state.authPending = false;
             state.pendingAuthUrl = null;
@@ -7542,8 +7665,12 @@
           });
         }
 
+        await restorePanelSession();
+      }
+
+      async function restorePanelSession(saved) {
         try {
-          let boot = await orca.plugin.request('colab.bootstrap', { fast: true });
+          let boot = saved ?? await orca.plugin.request('colab.bootstrap', { fast: true });
           if (boot?.signedIn === false && boot?.stale === true) {
             boot = await orca.plugin.request('colab.bootstrap');
           }
