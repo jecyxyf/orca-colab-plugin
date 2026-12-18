@@ -20,17 +20,25 @@ import {
   type UserProfile,
 } from './colab-oauth.ts';
 import {
+  HIGH_MEM_MACHINES,
   PROXY_REFRESH_WINDOW_MS,
+  assignRuntime,
   buildColabUrl,
   fetchRuntimeResourceSnapshot,
   isValidEndpoint,
   listAssignments,
+  parseAccelerator,
+  parseVariant,
   restartRuntimeKernels,
   unassignRuntime,
+  verifyOrReleaseAssignment,
+  type AssignOutcome,
   type ListedAssignment,
   type ResourceSnapshot,
   type RuntimeProxyCredentials,
   type RuntimeSummary,
+  type RuntimeVariant,
+  type VerifiedAssignmentSpec,
 } from './colab-runtime.ts';
 
 const STORAGE_SETTINGS_KEY = 'colab.settings';
@@ -39,6 +47,7 @@ const SECRET_TOKENS_KEY = 'colab.oauth.tokens';
 const SECRET_CUSTOM_SECRET_KEY = 'colab.oauth.customSecret';
 
 const TOKEN_REFRESH_WINDOW_MS = 5 * 60 * 1000;
+const ASSIGN_RUNTIME_TIMEOUT_MS = 60_000;
 
 export type StoredSettings = {
   authMode: AuthMode;
@@ -82,10 +91,62 @@ function scopesEqual(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((item, index) => item === b[index]);
 }
 
+const TPU_ACCELERATORS = new Set(['V5E1', 'V6E1', 'V28']);
+const PAID_ACCELERATORS = new Set(['L4', 'A100', 'G4', 'H100', 'V5E1', 'V6E1']);
+
 function asRecord(input: unknown): Record<string, unknown> {
   return input && typeof input === 'object' && !Array.isArray(input)
     ? (input as Record<string, unknown>)
     : {};
+}
+
+function normalizeTargetAccelerator(raw: unknown): string {
+  const parsed = parseAccelerator(raw);
+  return parsed === 'CPU' ? 'NONE' : parsed;
+}
+
+function resolveVariantForAccelerator(accelerator: string, fallbackVariant?: unknown): RuntimeVariant {
+  if (accelerator === 'NONE') return 'DEFAULT';
+  if (TPU_ACCELERATORS.has(accelerator)) return 'TPU';
+  if (fallbackVariant !== undefined && parseVariant(fallbackVariant) === 'TPU') return 'TPU';
+  return 'GPU';
+}
+
+function isFreeZeroCuAccount(account: ColabAccountInfo | null): boolean {
+  if (!account) return false;
+  if (typeof account.cuBalance !== 'number' || !Number.isFinite(account.cuBalance) || account.cuBalance > 0) {
+    return false;
+  }
+  if (!Array.isArray(account.eligibleModels)) return true;
+  return !account.eligibleModels.some(model => PAID_ACCELERATORS.has(normalizeTargetAccelerator(model)));
+}
+
+function sanitizeLogMessage(raw: string): string {
+  const singleLine = raw.replace(/[\r\n]+/g, ' ').trim();
+  const redactedUrls = singleLine.replace(/https?:\/\/[^\s"'<>]+/gi, match => {
+    try {
+      const parsed = new URL(match);
+      const host = parsed.hostname.toLowerCase();
+      if (host === 'colab.dev' || host.endsWith('.colab.dev')) {
+        return '[redacted-proxy-url]';
+      }
+      const hasParams = Boolean(parsed.search || parsed.hash);
+      return `${parsed.origin}${parsed.pathname}${hasParams ? '?[redacted]' : ''}`;
+    } catch {
+      return match.replace(/[?#][^\s"'<>]*/g, '?[redacted]');
+    }
+  });
+  const redactedTokens = redactedUrls
+    .replace(/\b[A-Za-z0-9.-]+\.colab\.dev\b/gi, '[redacted-proxy-host]')
+    .replace(/\b(Bearer)\s+\S+/gi, '$1 [redacted]')
+    .replace(/\bya29\.[A-Za-z0-9._-]+/g, '[redacted-token]')
+    .replace(/\bGOCSPX-[A-Za-z0-9._-]+/g, '[redacted-secret]')
+    .replace(/\b1\/\/[A-Za-z0-9._-]+/g, '[redacted-token]')
+    .replace(
+      /\b(access_?token|refresh_?token|client_?secret|xsrf_?token|proxy_?token|x-goog-colab-token|x-colab-runtime-proxy-token|authorization|token|secret|nbh)(["']?\s*[:=]\s*["']?)([^\s,;'"&}]+)/gi,
+      '$1$2[redacted]'
+    );
+  return redactedTokens.length > 300 ? `${redactedTokens.slice(0, 297)}...` : redactedTokens;
 }
 
 export function createWorkerRuntime(deps: WorkerDeps = {}) {
@@ -105,6 +166,28 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   // Kept strictly in worker memory; never serialized into RPC responses.
   const proxyCache = new Map<string, RuntimeProxyCredentials>();
   const firstSeenAtMap = new Map<string, number>();
+
+  function emitLog(
+    _orca: OrcaWorkerApi | null | undefined,
+    level: 'info' | 'warn',
+    event: string,
+    fields: Record<string, unknown> = {}
+  ): void {
+    const safeFields: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(fields)) {
+      if (value === undefined) continue;
+      safeFields[key] = typeof value === 'string' ? sanitizeLogMessage(value) : value;
+    }
+    const nowVal = nowFn();
+    const ts = Number.isFinite(nowVal) ? new Date(nowVal).toISOString() : new Date().toISOString();
+    const payload = Object.keys(safeFields).length > 0 ? ` ${JSON.stringify(safeFields)}` : '';
+    const line = `[colab-plugin] ${ts} [${level.toUpperCase()}] ${event}${payload}`;
+    if (level === 'warn') {
+      console.warn(line);
+    } else {
+      console.info(line);
+    }
+  }
 
   const cancelPendingAuth = async () => {
     if (!pendingAuth) return;
@@ -381,16 +464,24 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     }
   }
 
-  async function loadRuntimesSafe(accessToken: string): Promise<{ runtimes: RuntimeSummary[]; error: string | null }> {
+  async function loadRuntimesSafe(
+    accessToken: string,
+    orca?: OrcaWorkerApi
+  ): Promise<{ ok: boolean; runtimes: RuntimeSummary[]; error: string | null }> {
     const gen = authGeneration;
     const res = await listAssignments({ fetchFn, accessToken, nowFn });
     if (!res.ok) {
-      return { runtimes: [], error: res.error ?? 'Failed to list runtimes' };
+      const error = res.error ?? 'Failed to list runtimes';
+      emitLog(orca, 'warn', 'runtimes.list.failed', {
+        ...(res.status !== undefined ? { status: res.status } : {}),
+        error,
+      });
+      return { ok: false, runtimes: [], error };
     }
     if (gen !== authGeneration) {
-      return { runtimes: [], error: null };
+      return { ok: false, runtimes: [], error: null };
     }
-    return { runtimes: syncAssignmentsIntoCaches(res.assignments, nowFn()), error: null };
+    return { ok: true, runtimes: syncAssignmentsIntoCaches(res.assignments, nowFn()), error: null };
   }
 
   async function refreshProxyCache(accessToken: string): Promise<{ ok: boolean; error?: string }> {
@@ -484,6 +575,203 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     return { signedIn: true, profile, accessToken: currentTokens.accessToken };
   }
 
+  type ProvisionParams = {
+    orca?: OrcaWorkerApi;
+    source: 'start' | 'restartContainer';
+    accessToken: string;
+    requestedHw: unknown;
+    fallbackVariant?: unknown;
+    requestedHighRam: boolean;
+    usedSettingsDefaultHighRam: boolean;
+    allowSpecMismatch: boolean;
+    accountInfo: ColabAccountInfo | null;
+  };
+
+  type ProvisionResult =
+    | {
+        ok: true;
+        runtime: RuntimeSummary;
+        runtimes: RuntimeSummary[];
+        account: ColabAccountInfo;
+        notice?: string;
+      }
+    | {
+        ok: false;
+        outcome: AssignOutcome | 'mismatch';
+        status?: number;
+        shouldPromptRecaptcha?: boolean;
+        released?: boolean;
+        mismatchReason?: string;
+        actualSpec?: VerifiedAssignmentSpec;
+        runtimes?: RuntimeSummary[];
+        account?: ColabAccountInfo;
+        error: string;
+      };
+
+  async function provisionRuntime(params: ProvisionParams): Promise<ProvisionResult> {
+    const gen = authGeneration;
+    const accelerator = normalizeTargetAccelerator(params.requestedHw);
+    const variant = resolveVariantForAccelerator(accelerator, params.fallbackVariant);
+    const supportsHighRam = HIGH_MEM_MACHINES.has(accelerator);
+    const effectiveHighRam = supportsHighRam
+      && Boolean(params.requestedHighRam)
+      && !(params.usedSettingsDefaultHighRam && isFreeZeroCuAccount(params.accountInfo));
+
+    emitLog(params.orca, 'info', 'runtimes.provision.start', {
+      source: params.source,
+      accelerator,
+      variant,
+      highRam: effectiveHighRam,
+      allowSpecMismatch: params.allowSpecMismatch,
+    });
+
+    const assignRes = await assignRuntime({
+      fetchFn,
+      accessToken: params.accessToken,
+      accelerator,
+      variant,
+      highRam: effectiveHighRam,
+      timeoutMs: ASSIGN_RUNTIME_TIMEOUT_MS,
+      nowFn,
+    });
+    if (!assignRes.ok) {
+      const [runtimeRes, account] = await Promise.all([
+        loadRuntimesSafe(params.accessToken, params.orca),
+        loadAccountInfoSafe(params.accessToken),
+      ]);
+      emitLog(params.orca, 'warn', 'runtimes.provision.failed', {
+        source: params.source,
+        accelerator,
+        variant,
+        highRam: effectiveHighRam,
+        outcome: assignRes.outcome,
+        ...(assignRes.status !== undefined ? { status: assignRes.status } : {}),
+        ...(assignRes.shouldPromptRecaptcha ? { shouldPromptRecaptcha: true } : {}),
+        syncedRuntimeCount: runtimeRes.ok ? runtimeRes.runtimes.length : null,
+        error: assignRes.error,
+      });
+      return {
+        ok: false,
+        outcome: assignRes.outcome,
+        ...(assignRes.status !== undefined ? { status: assignRes.status } : {}),
+        ...(assignRes.shouldPromptRecaptcha ? { shouldPromptRecaptcha: true } : {}),
+        ...(runtimeRes.ok ? { runtimes: runtimeRes.runtimes } : {}),
+        ...(account ? { account } : {}),
+        error: assignRes.error,
+      };
+    }
+
+    const verifyRes = await verifyOrReleaseAssignment({
+      requested: {
+        accelerator,
+        variant,
+        ...(supportsHighRam ? { highRam: effectiveHighRam } : {}),
+      },
+      assigned: assignRes.rawSpec,
+      allowSpecMismatch: params.allowSpecMismatch,
+      listAssignments: async () => (await listAssignments({ fetchFn, accessToken: params.accessToken, nowFn })).assignments,
+      releaseRuntime: endpoint => unassignRuntime({ fetchFn, accessToken: params.accessToken, endpoint }),
+    });
+
+    if (!verifyRes.matched && !params.allowSpecMismatch) {
+      const [runtimeRes, account] = await Promise.all([
+        loadRuntimesSafe(params.accessToken, params.orca),
+        loadAccountInfoSafe(params.accessToken),
+      ]);
+      emitLog(params.orca, 'warn', 'runtimes.provision.mismatch', {
+        source: params.source,
+        accelerator,
+        variant,
+        highRam: effectiveHighRam,
+        outcome: 'mismatch',
+        released: verifyRes.released,
+        actualAccelerator: verifyRes.actual.accelerator,
+        actualVariant: verifyRes.actual.variant,
+        actualHighRam: verifyRes.actual.highRam,
+        syncedRuntimeCount: runtimeRes.ok ? runtimeRes.runtimes.length : null,
+        error: verifyRes.reason,
+      });
+      return {
+        ok: false,
+        released: verifyRes.released,
+        outcome: 'mismatch',
+        mismatchReason: verifyRes.reason,
+        actualSpec: verifyRes.actual,
+        ...(runtimeRes.ok ? { runtimes: runtimeRes.runtimes } : {}),
+        ...(account ? { account } : {}),
+        error: verifyRes.reason,
+      };
+    }
+
+    const endpoint = assignRes.assignment.endpoint;
+    const assignedAt = nowFn();
+    const fallbackFirstSeenAt = (gen === authGeneration ? firstSeenAtMap.get(endpoint) : undefined) ?? assignedAt;
+
+    const [runtimeRes, account] = await Promise.all([
+      loadRuntimesSafe(params.accessToken, params.orca),
+      loadAccountInfoSafe(params.accessToken),
+    ]);
+
+    let runtimes = runtimeRes.runtimes;
+    let runtime = runtimes.find(item => item.id === endpoint) ?? null;
+
+    if (gen === authGeneration) {
+      const listedProxy = runtime ? proxyCache.get(endpoint) : undefined;
+      if (assignRes.assignment.proxy && (!listedProxy || assignRes.assignment.proxy.expiresAt > listedProxy.expiresAt)) {
+        proxyCache.set(endpoint, assignRes.assignment.proxy);
+      }
+      if (!firstSeenAtMap.has(endpoint)) {
+        firstSeenAtMap.set(endpoint, fallbackFirstSeenAt);
+      }
+    }
+
+    if (!runtime) {
+      const firstSeenAt = (gen === authGeneration ? firstSeenAtMap.get(endpoint) : undefined) ?? fallbackFirstSeenAt;
+      runtime = {
+        id: endpoint,
+        accelerator: verifyRes.actual.accelerator ?? assignRes.assignment.accelerator,
+        variant: verifyRes.actual.variant ?? assignRes.assignment.variant,
+        highRam: verifyRes.actual.highRam ?? assignRes.assignment.highRam,
+        firstSeenAt,
+        colabUrl: buildColabUrl(endpoint),
+      };
+      runtimes = [runtime, ...runtimes];
+    }
+
+    let notice: string | undefined;
+    if (params.allowSpecMismatch && !verifyRes.matched) {
+      if (verifyRes.reason.startsWith('Allowed mismatch:')) {
+        notice = verifyRes.reason;
+      } else if (runtime.accelerator !== accelerator) {
+        notice = `Allowed mismatch: Accelerator mismatch: expected ${accelerator}, got ${runtime.accelerator}`;
+      } else if (runtime.variant !== variant) {
+        notice = `Allowed mismatch: Variant mismatch: expected ${variant}, got ${runtime.variant}`;
+      } else if (supportsHighRam && runtime.highRam !== effectiveHighRam) {
+        notice = `Allowed mismatch: High-RAM mismatch: expected ${effectiveHighRam}, got ${runtime.highRam}`;
+      }
+    }
+
+    emitLog(params.orca, 'info', 'runtimes.provision.ok', {
+      source: params.source,
+      id: runtime.id,
+      accelerator: runtime.accelerator,
+      variant: runtime.variant,
+      highRam: runtime.highRam,
+      outcome: 'ok',
+      ...(assignRes.reused ? { reused: true } : {}),
+      ...(notice ? { notice } : {}),
+      syncedRuntimeCount: runtimes.length,
+    });
+
+    return {
+      ok: true,
+      runtime,
+      runtimes,
+      account,
+      ...(notice ? { notice } : {}),
+    };
+  }
+
   return function activate(orca: OrcaWorkerApi) {
     orca.panels.handle('colab.bootstrap', async () => {
       const settings = await loadSettings(orca);
@@ -497,7 +785,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       if (auth.signedIn && auth.accessToken) {
         const [accountRes, runtimeRes] = await Promise.all([
           loadAccountInfoSafe(auth.accessToken),
-          loadRuntimesSafe(auth.accessToken),
+          loadRuntimesSafe(auth.accessToken, orca),
         ]);
         account = accountRes;
         runtimes = runtimeRes.runtimes;
@@ -535,7 +823,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       }
 
       const [runtimeRes, account] = await Promise.all([
-        loadRuntimesSafe(auth.tokens.accessToken),
+        loadRuntimesSafe(auth.tokens.accessToken, orca),
         loadAccountInfoSafe(auth.tokens.accessToken),
       ]);
       return {
@@ -610,6 +898,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       const obj = asRecord(input);
       const id = typeof obj.id === 'string' ? obj.id.trim() : '';
       if (!id) {
+        emitLog(orca, 'warn', 'runtimes.restart.rejected', { reason: 'missing_id' });
         return {
           ok: false,
           restartedCount: 0,
@@ -623,6 +912,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       const auth = await ensureValidTokens(orca, settings);
       if (!auth.tokens) {
         const error = auth.error ?? 'Not signed in';
+        emitLog(orca, 'warn', 'runtimes.restart.rejected', { id, reason: 'not_signed_in', error });
         return {
           ok: false,
           restartedCount: 0,
@@ -635,6 +925,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
 
       const creds = await ensureProxyCredentials(id, accessToken);
       if ('error' in creds) {
+        emitLog(orca, 'warn', 'runtimes.restart.failed', { id, outcome: 'error', error: creds.error });
         return {
           ok: false,
           restartedCount: 0,
@@ -655,6 +946,12 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         const nextProxy = proxyCache.get(id);
         if (!nextProxy) {
           const error = refreshed.ok ? 'Runtime not found' : (refreshed.error ?? res.error ?? 'Runtime not found');
+          emitLog(orca, 'warn', 'runtimes.restart.failed', {
+            id,
+            outcome: 'error',
+            ...(res.status !== undefined ? { status: res.status } : {}),
+            error,
+          });
           return {
             ok: false,
             restartedCount: 0,
@@ -670,6 +967,15 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         });
       }
 
+      emitLog(orca, res.ok ? 'info' : 'warn', res.ok ? 'runtimes.restart.ok' : 'runtimes.restart.failed', {
+        id,
+        outcome: res.ok ? 'ok' : 'error',
+        restartedCount: res.restartedCount,
+        failedCount: res.failedCount,
+        ...(res.status !== undefined ? { status: res.status } : {}),
+        ...(res.error ? { error: res.error } : {}),
+      });
+
       return {
         ok: res.ok,
         restartedCount: res.restartedCount,
@@ -679,44 +985,254 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       };
     });
 
-    orca.panels.handle('colab.runtimes.release', async input => {
+    orca.panels.handle('colab.runtimes.start', async input => {
+      const obj = asRecord(input);
+      const settings = await loadSettings(orca);
+      const auth = await ensureValidTokens(orca, settings);
+      if (!auth.tokens) {
+        const error = auth.error ?? 'Not signed in';
+        emitLog(orca, 'warn', 'runtimes.start.rejected', { reason: 'not_signed_in', error });
+        return {
+          ok: false,
+          outcome: 'error',
+          error,
+        };
+      }
+      const accessToken = auth.tokens.accessToken;
+      const accountInfo = lastAccountInfo ?? await loadAccountInfoSafe(accessToken);
+
+      const requestedHw = typeof obj.hw === 'string' && obj.hw.trim() ? obj.hw.trim() : settings.hw;
+      const hasExplicitHighRam = typeof obj.highRam === 'boolean';
+      const requestedHighRam = hasExplicitHighRam ? (obj.highRam as boolean) : settings.highRam;
+      const allowSpecMismatch = typeof obj.allowSpecMismatch === 'boolean'
+        ? obj.allowSpecMismatch
+        : settings.allowSpecMismatch;
+
+      return await provisionRuntime({
+        orca,
+        source: 'start',
+        accessToken,
+        requestedHw,
+        requestedHighRam,
+        usedSettingsDefaultHighRam: !hasExplicitHighRam,
+        allowSpecMismatch,
+        accountInfo,
+      });
+    });
+
+    orca.panels.handle('colab.runtimes.restartContainer', async input => {
       const obj = asRecord(input);
       const id = typeof obj.id === 'string' ? obj.id.trim() : '';
       if (!id || !isValidEndpoint(id)) {
+        emitLog(orca, 'warn', 'runtimes.restartContainer.rejected', { reason: 'invalid_id' });
         return { ok: false, error: 'Invalid runtime ID' };
       }
 
       const settings = await loadSettings(orca);
       const auth = await ensureValidTokens(orca, settings);
       if (!auth.tokens) {
-        return { ok: false, error: auth.error ?? 'Not signed in' };
+        const error = auth.error ?? 'Not signed in';
+        emitLog(orca, 'warn', 'runtimes.restartContainer.rejected', { oldId: id, reason: 'not_signed_in', error });
+        return {
+          ok: false,
+          outcome: 'error',
+          error,
+        };
+      }
+      const accessToken = auth.tokens.accessToken;
+
+      const hasInputHw = typeof obj.hw === 'string' && obj.hw.trim().length > 0;
+      const hasInputHighRam = typeof obj.highRam === 'boolean';
+      let existingAssignment: ListedAssignment | null = null;
+      if (!hasInputHw || !hasInputHighRam) {
+        const listed = await listAssignments({ fetchFn, accessToken, nowFn });
+        if (listed.ok) {
+          existingAssignment = listed.assignments.find(item => item.endpoint === id) ?? null;
+        }
+      }
+
+      const requestedHw = hasInputHw
+        ? (obj.hw as string).trim()
+        : (existingAssignment ? existingAssignment.accelerator : settings.hw);
+      const fallbackVariant = !hasInputHw ? existingAssignment?.variant : undefined;
+      const requestedHighRam = hasInputHighRam
+        ? (obj.highRam as boolean)
+        : (existingAssignment ? existingAssignment.highRam : settings.highRam);
+      const usedSettingsDefaultHighRam = !hasInputHighRam && !existingAssignment;
+      const allowSpecMismatch = typeof obj.allowSpecMismatch === 'boolean'
+        ? obj.allowSpecMismatch
+        : settings.allowSpecMismatch;
+
+      emitLog(orca, 'info', 'runtimes.restartContainer.start', {
+        oldId: id,
+        step: 'release',
+        accelerator: normalizeTargetAccelerator(requestedHw),
+        highRam: requestedHighRam,
+      });
+
+      const releaseRes = await unassignRuntime({ fetchFn, accessToken, endpoint: id });
+      if (!releaseRes.ok && releaseRes.status !== 404 && releaseRes.notFound !== true) {
+        const error = releaseRes.error ?? 'Failed to release runtime';
+        emitLog(orca, 'warn', 'runtimes.restartContainer.failed', {
+          oldId: id,
+          step: 'release',
+          releasedOld: false,
+          outcome: 'error',
+          ...(releaseRes.status !== undefined ? { status: releaseRes.status } : {}),
+          error,
+        });
+        return {
+          ok: false,
+          step: 'release',
+          error,
+        };
+      }
+
+      proxyCache.delete(id);
+      firstSeenAtMap.delete(id);
+
+      emitLog(orca, 'info', 'runtimes.restartContainer.released', {
+        oldId: id,
+        step: 'assign',
+        releasedOld: true,
+        ...(releaseRes.status !== undefined ? { status: releaseRes.status } : {}),
+        ...(releaseRes.notFound || releaseRes.status === 404 ? { oldNotFound: true } : {}),
+      });
+
+      const accountInfo = usedSettingsDefaultHighRam
+        ? (lastAccountInfo ?? await loadAccountInfoSafe(accessToken))
+        : lastAccountInfo;
+
+      const prov = await provisionRuntime({
+        orca,
+        source: 'restartContainer',
+        accessToken,
+        requestedHw,
+        fallbackVariant,
+        requestedHighRam,
+        usedSettingsDefaultHighRam,
+        allowSpecMismatch,
+        accountInfo,
+      });
+
+      if (!prov.ok) {
+        let runtimes = prov.runtimes;
+        let account = prov.account;
+        if (!account) {
+          const [runtimeRes, refreshedAccount] = await Promise.all([
+            loadRuntimesSafe(accessToken, orca),
+            loadAccountInfoSafe(accessToken),
+          ]);
+          if (runtimeRes.ok) {
+            runtimes = runtimeRes.runtimes;
+          }
+          account = refreshedAccount;
+        }
+        emitLog(orca, 'warn', 'runtimes.restartContainer.failed', {
+          oldId: id,
+          step: 'assign',
+          releasedOld: true,
+          outcome: prov.outcome,
+          ...(prov.status !== undefined ? { status: prov.status } : {}),
+          ...(prov.released !== undefined ? { released: prov.released } : {}),
+          syncedRuntimeCount: runtimes !== undefined ? runtimes.length : null,
+          error: prov.error,
+        });
+        return {
+          ok: false,
+          releasedOld: true,
+          oldId: id,
+          outcome: prov.outcome,
+          ...(prov.status !== undefined ? { status: prov.status } : {}),
+          ...(prov.shouldPromptRecaptcha ? { shouldPromptRecaptcha: true } : {}),
+          ...(prov.released !== undefined ? { released: prov.released } : {}),
+          ...(prov.mismatchReason ? { mismatchReason: prov.mismatchReason } : {}),
+          ...(prov.actualSpec ? { actualSpec: prov.actualSpec } : {}),
+          ...(runtimes !== undefined ? { runtimes } : {}),
+          ...(account ? { account } : {}),
+          error: prov.error,
+        };
+      }
+
+      emitLog(orca, 'info', 'runtimes.restartContainer.ok', {
+        oldId: id,
+        newId: prov.runtime.id,
+        step: 'assign',
+        releasedOld: true,
+        outcome: 'ok',
+        syncedRuntimeCount: prov.runtimes.length,
+      });
+
+      return {
+        ok: true,
+        oldId: id,
+        runtime: prov.runtime,
+        runtimes: prov.runtimes,
+        account: prov.account,
+        ...(prov.notice ? { notice: prov.notice } : {}),
+      };
+    });
+
+    orca.panels.handle('colab.runtimes.release', async input => {
+      const obj = asRecord(input);
+      const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+      if (!id || !isValidEndpoint(id)) {
+        emitLog(orca, 'warn', 'runtimes.release.rejected', { reason: 'invalid_id' });
+        return { ok: false, error: 'Invalid runtime ID' };
+      }
+
+      const settings = await loadSettings(orca);
+      const auth = await ensureValidTokens(orca, settings);
+      if (!auth.tokens) {
+        const error = auth.error ?? 'Not signed in';
+        emitLog(orca, 'warn', 'runtimes.release.rejected', { id, reason: 'not_signed_in', error });
+        return { ok: false, error };
       }
       const accessToken = auth.tokens.accessToken;
 
       const res = await unassignRuntime({ fetchFn, accessToken, endpoint: id });
-      if (res.ok || res.status === 404) {
+      if (res.ok || res.status === 404 || res.notFound === true) {
         proxyCache.delete(id);
         firstSeenAtMap.delete(id);
         const [runtimeRes, account] = await Promise.all([
-          loadRuntimesSafe(accessToken),
+          loadRuntimesSafe(accessToken, orca),
           loadAccountInfoSafe(accessToken),
         ]);
         if (res.ok) {
+          emitLog(orca, 'info', 'runtimes.release.ok', {
+            id,
+            outcome: 'ok',
+            ...(res.status !== undefined ? { status: res.status } : {}),
+            syncedRuntimeCount: runtimeRes.ok ? runtimeRes.runtimes.length : null,
+          });
           return {
             ok: true,
-            ...(runtimeRes.error ? {} : { runtimes: runtimeRes.runtimes }),
-            account,
+            ...(runtimeRes.ok ? { runtimes: runtimeRes.runtimes } : {}),
+            ...(account ? { account } : {}),
           };
         }
+        emitLog(orca, 'warn', 'runtimes.release.not_found', {
+          id,
+          outcome: 'not_found',
+          status: res.status ?? 404,
+          syncedRuntimeCount: runtimeRes.ok ? runtimeRes.runtimes.length : null,
+        });
         return {
           ok: false,
-          ...(runtimeRes.error ? {} : { runtimes: runtimeRes.runtimes }),
-          account,
+          ...(runtimeRes.ok ? { runtimes: runtimeRes.runtimes } : {}),
+          ...(account ? { account } : {}),
           error: 'Runtime not found (HTTP 404)',
         };
       }
 
-      return { ok: false, error: res.error ?? 'Failed to release runtime' };
+      const error = res.error ?? 'Failed to release runtime';
+      emitLog(orca, 'warn', 'runtimes.release.failed', {
+        id,
+        outcome: 'error',
+        ...(res.status !== undefined ? { status: res.status } : {}),
+        error,
+      });
+      return { ok: false, error };
     });
 
     orca.panels.handle('colab.connectivity.check', async () => {
@@ -803,7 +1319,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
           await orca.storage.set(STORAGE_PROFILE_KEY, profile as unknown as JsonValue);
           const [account, runtimeRes] = await Promise.all([
             loadAccountInfoSafe(tokens.accessToken),
-            loadRuntimesSafe(tokens.accessToken),
+            loadRuntimesSafe(tokens.accessToken, orca),
           ]);
           if (pendingAuth === currentSession) pendingAuth = null;
           orca.panels.post('colab.auth.changed', {

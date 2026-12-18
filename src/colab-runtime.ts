@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   COLAB_CLIENT_AGENT,
   normalizeAcceleratorModel,
@@ -7,6 +8,7 @@ import {
   type FetchLike,
 } from './colab-oauth.ts';
 
+const COLAB_ASSIGN_URL = 'https://colab.research.google.com/tun/m/assign';
 const COLAB_ASSIGNMENTS_URL = 'https://colab.research.google.com/tun/m/assignments?authuser=0';
 const COLAB_UNASSIGN_BASE_URL = 'https://colab.research.google.com/tun/m/unassign';
 const COLAB_NOTEBOOK_URL = 'https://colab.research.google.com/notebooks/empty.ipynb';
@@ -84,6 +86,12 @@ export type UnassignResult = {
   notFound?: boolean;
   error?: string;
 };
+
+export type AssignOutcome = 'ok' | 'quota' | 'denylisted' | 'tos' | 'captcha' | 'too_many' | 'error';
+
+export type AssignRuntimeResult =
+  | { ok: true; assignment: ListedAssignment; rawSpec: AssignedRuntimeCandidate; reused?: boolean }
+  | { ok: false; outcome: AssignOutcome; status?: number; shouldPromptRecaptcha?: boolean; error: string };
 
 export type RestartKernelsResult = {
   ok: boolean;
@@ -166,6 +174,11 @@ export function buildColabUrl(endpoint: string): string {
   return `${COLAB_NOTEBOOK_URL}?dbu=${dbu}#datalabBackendUrl=https://colab.research.google.com/tun/m/${endpoint}`;
 }
 
+/** Generate a 44-char notebook hash matching Colab's `^[a-zA-Z0-9\-_.]{44}$` format. */
+export function generateNotebookHash(): string {
+  return randomUUID().replace(/-/g, '_').padEnd(44, '.');
+}
+
 export function parseVariant(raw: unknown): RuntimeVariant {
   if (raw === undefined || raw === null || raw === 0) return 'DEFAULT';
   if (raw === 1) return 'GPU';
@@ -207,8 +220,39 @@ export async function parseColabJsonValueSafe(res: Response): Promise<unknown | 
   }
 }
 
-function errorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
+function redactSensitiveText(text: string, secrets?: readonly string[]): string {
+  let safe = text
+    .replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]')
+    .replace(/\b(X-Goog-Colab-Token|X-Colab-Runtime-Proxy-Token|Authorization)\s*[:=]\s*\S+/gi, '$1: [redacted]')
+    .replace(/([?&](?:nbh|token|access_token|refresh_token|client_secret|code|key)=)[^&\s#]+/gi, '$1[redacted]')
+    .replace(/(https?:\/\/)([^:@\s/]+):([^@\s/]+)@/gi, '$1[redacted]@');
+  if (secrets) {
+    for (const secret of secrets) {
+      if (secret && secret.length >= 6) {
+        safe = safe.split(secret).join('[redacted]');
+      }
+    }
+  }
+  return safe;
+}
+
+function errorMessage(err: unknown, secrets?: readonly string[]): string {
+  let raw: string;
+  if (err instanceof Error) {
+    const trimmed = err.message.trim();
+    if (trimmed) {
+      raw = trimmed;
+    } else if (err.name === 'TimeoutError') {
+      raw = 'Request timed out';
+    } else if (err.name === 'AbortError') {
+      raw = 'Request was aborted';
+    } else {
+      raw = err.name || 'Unknown error';
+    }
+  } else {
+    raw = String(err);
+  }
+  return redactSensitiveText(raw, secrets);
 }
 
 function buildTunnelHeaders(accessToken: string): Record<string, string> {
@@ -216,6 +260,14 @@ function buildTunnelHeaders(accessToken: string): Record<string, string> {
     Authorization: `Bearer ${accessToken}`,
     Accept: 'application/json',
     'X-Colab-Client-Agent': COLAB_CLIENT_AGENT,
+  };
+}
+
+function buildTunnelPostHeaders(accessToken: string, xsrfToken: string): Record<string, string> {
+  return {
+    ...buildTunnelHeaders(accessToken),
+    'X-Goog-Colab-Token': xsrfToken,
+    'Content-Type': 'application/json',
   };
 }
 
@@ -244,6 +296,144 @@ function parseProxyCredentials(raw: unknown, nowMs: number): RuntimeProxyCredent
     token,
     expiresAt: nowMs + expiresInSec * 1000,
   };
+}
+
+function parseListedAssignment(
+  item: Record<string, unknown>,
+  endpoint: string,
+  nowMs: number
+): ListedAssignment {
+  const machineShape = parseMachineShape(item.machineShape);
+  return {
+    endpoint,
+    accelerator: parseAccelerator(item.accelerator),
+    variant: parseVariant(item.variant),
+    machineShape,
+    highRam: machineShape === 1,
+    proxy: parseProxyCredentials(item.runtimeProxyInfo, nowMs),
+  };
+}
+
+function buildAssignedRuntime(
+  json: Record<string, unknown>,
+  endpoint: string,
+  nowMs: number
+): { assignment: ListedAssignment; rawSpec: AssignedRuntimeCandidate } {
+  return {
+    assignment: parseListedAssignment(json, endpoint, nowMs),
+    rawSpec: {
+      endpoint,
+      accelerator: typeof json.accelerator === 'string' ? json.accelerator : null,
+      variant: typeof json.variant === 'string' || typeof json.variant === 'number' ? json.variant : null,
+      machineShape:
+        typeof json.machineShape === 'string' || typeof json.machineShape === 'number'
+          ? json.machineShape
+          : null,
+    },
+  };
+}
+
+function readEndpointField(json: Record<string, unknown> | null): string {
+  return typeof json?.endpoint === 'string' ? json.endpoint.trim() : '';
+}
+
+function buildAssignUrl(params: {
+  nbh: string;
+  variant: RuntimeVariant;
+  accelerator: string;
+  highRam: boolean;
+}): string {
+  const url = new URL(COLAB_ASSIGN_URL);
+  url.searchParams.set('authuser', '0');
+  url.searchParams.set('nbh', params.nbh);
+  url.searchParams.set('variant', params.variant);
+  url.searchParams.set('accelerator', params.accelerator);
+  if (params.highRam && HIGH_MEM_MACHINES.has(params.accelerator)) {
+    url.searchParams.set('shape', 'hm');
+  }
+  return url.toString();
+}
+
+function mapAssignOutcomeError(rawOutcome: unknown, status: number): AssignRuntimeResult | null {
+  if (rawOutcome === 1 || rawOutcome === 2) {
+    return {
+      ok: false,
+      outcome: 'quota',
+      status,
+      error: rawOutcome === 2
+        ? 'Colab compute usage quota exceeded'
+        : 'Insufficient Colab quota for requested accelerator',
+    };
+  }
+  if (rawOutcome === 5) {
+    return {
+      ok: false,
+      outcome: 'denylisted',
+      status,
+      error: 'Account is temporarily restricted from Colab runtime assignment',
+    };
+  }
+  return null;
+}
+
+function isTosStatus(status: number): boolean {
+  return status === 502 || status === 503 || status === 504;
+}
+
+function tosErrorResult(status: number): AssignRuntimeResult {
+  return {
+    ok: false,
+    outcome: 'tos',
+    status,
+    error: `Colab runtime unavailable or Terms of Service acceptance required in browser (HTTP ${status})`,
+  };
+}
+
+type RecoveryProbeResult =
+  | { recovered: AssignRuntimeResult; retryable: false }
+  | { recovered: null; retryable: boolean };
+
+async function probeAssignedRuntime(params: {
+  fetchFn: FetchLike;
+  url: string;
+  headers: Record<string, string>;
+  timeoutMs: number;
+  nowFn: () => number;
+}): Promise<RecoveryProbeResult> {
+  try {
+    const res = await params.fetchFn(params.url, {
+      method: 'GET',
+      headers: params.headers,
+      signal: AbortSignal.timeout(params.timeoutMs),
+    });
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      return {
+        recovered: null,
+        retryable: res.status === 404 || isTosStatus(res.status),
+      };
+    }
+    const json = await parseColabJsonSafe(res);
+    const endpoint = readEndpointField(json);
+    if (!json || !isValidEndpoint(endpoint)) {
+      return { recovered: null, retryable: false };
+    }
+    const { assignment, rawSpec } = buildAssignedRuntime(json, endpoint, params.nowFn());
+    return { recovered: { ok: true, assignment, rawSpec, reused: true }, retryable: false };
+  } catch {
+    return { recovered: null, retryable: true };
+  }
+}
+
+async function tryRecoverAssignedRuntime(params: {
+  fetchFn: FetchLike;
+  url: string;
+  headers: Record<string, string>;
+  timeoutMs: number;
+  nowFn: () => number;
+}): Promise<AssignRuntimeResult | null> {
+  const probe = await probeAssignedRuntime(params);
+  return probe.recovered;
 }
 
 /** List currently assigned Colab tunnel runtimes. */
@@ -280,19 +470,169 @@ export async function listAssignments(params: {
       const item = entry as Record<string, unknown>;
       const endpoint = typeof item.endpoint === 'string' ? item.endpoint.trim() : '';
       if (!isValidEndpoint(endpoint)) continue;
-      const machineShape = parseMachineShape(item.machineShape);
-      assignments.push({
-        endpoint,
-        accelerator: parseAccelerator(item.accelerator),
-        variant: parseVariant(item.variant),
-        machineShape,
-        highRam: machineShape === 1,
-        proxy: parseProxyCredentials(item.runtimeProxyInfo, nowMs),
-      });
+      assignments.push(parseListedAssignment(item, endpoint, nowMs));
     }
     return { ok: true, assignments };
   } catch (err) {
     return { ok: false, assignments: [], error: errorMessage(err) };
+  }
+}
+
+/** Assign (or reuse) a Colab runtime via the two-step XSRF GET + POST tunnel assign flow. */
+export async function assignRuntime(params: {
+  fetchFn?: FetchLike;
+  accessToken: string;
+  nbh?: string;
+  accelerator: string;
+  variant?: RuntimeVariant | number | string;
+  highRam?: boolean;
+  timeoutMs?: number;
+  recoveryDelayMs?: number;
+  nowFn?: () => number;
+}): Promise<AssignRuntimeResult> {
+  const fetchFn = params.fetchFn ?? fetch;
+  const timeoutMs = params.timeoutMs ?? 60_000;
+  const getTimeoutMs = Math.min(timeoutMs, 20_000);
+  const recoveryTimeoutMs = Math.min(timeoutMs, 15_000);
+  const recoveryDelayMs = params.recoveryDelayMs ?? 1_500;
+  const nowFn = params.nowFn ?? Date.now;
+
+  const accelerator = parseAccelerator(params.accelerator);
+  const variant = parseVariant(params.variant);
+  const nbh = typeof params.nbh === 'string' && params.nbh.trim() ? params.nbh.trim() : generateNotebookHash();
+  const assignUrl = buildAssignUrl({
+    nbh,
+    variant,
+    accelerator,
+    highRam: Boolean(params.highRam),
+  });
+  const headers = buildTunnelHeaders(params.accessToken);
+  let xsrfToken = '';
+  let postAttempted = false;
+
+  try {
+    const getRes = await fetchFn(assignUrl, {
+      method: 'GET',
+      headers,
+      signal: AbortSignal.timeout(getTimeoutMs),
+    });
+    if (!getRes.ok) {
+      await getRes.body?.cancel().catch(() => {});
+      return isTosStatus(getRes.status)
+        ? tosErrorResult(getRes.status)
+        : { ok: false, outcome: 'error', status: getRes.status, error: `HTTP ${getRes.status}` };
+    }
+
+    const getJson = await parseColabJsonSafe(getRes);
+    if (!getJson) {
+      return { ok: false, outcome: 'error', status: getRes.status, error: 'Invalid assign response JSON' };
+    }
+
+    const existingEndpoint = readEndpointField(getJson);
+    if (existingEndpoint) {
+      if (!isValidEndpoint(existingEndpoint)) {
+        return { ok: false, outcome: 'error', status: getRes.status, error: 'Invalid runtime endpoint' };
+      }
+      const { assignment, rawSpec } = buildAssignedRuntime(getJson, existingEndpoint, nowFn());
+      return { ok: true, assignment, rawSpec, reused: true };
+    }
+
+    if (getJson.p === true) {
+      return {
+        ok: false,
+        outcome: 'captcha',
+        shouldPromptRecaptcha: true,
+        error: 'Browser verification required: please launch once in Colab web',
+      };
+    }
+
+    xsrfToken = typeof getJson.token === 'string' ? getJson.token.trim() : '';
+    if (!xsrfToken) {
+      return { ok: false, outcome: 'error', status: getRes.status, error: 'Missing XSRF token' };
+    }
+
+    postAttempted = true;
+    const postRes = await fetchFn(assignUrl, {
+      method: 'POST',
+      headers: buildTunnelPostHeaders(params.accessToken, xsrfToken),
+      // Google frontends reject body-less POSTs with HTTP 411 on some edges.
+      body: '{}',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+    if (isTosStatus(postRes.status)) {
+      await postRes.body?.cancel().catch(() => {});
+      const recovered = await tryRecoverAssignedRuntime({
+        fetchFn,
+        url: assignUrl,
+        headers,
+        timeoutMs: recoveryTimeoutMs,
+        nowFn,
+      });
+      return recovered ?? tosErrorResult(postRes.status);
+    }
+
+    if (postRes.status === 412) {
+      await postRes.body?.cancel().catch(() => {});
+      return {
+        ok: false,
+        outcome: 'too_many',
+        status: 412,
+        error: 'Maximum concurrent Colab runtimes reached (HTTP 412)',
+      };
+    }
+
+    const postJson = await parseColabJsonSafe(postRes);
+    const outcomeErr = postJson ? mapAssignOutcomeError(postJson.outcome, postRes.status) : null;
+    if (outcomeErr) {
+      return outcomeErr;
+    }
+
+    if (!postRes.ok) {
+      return { ok: false, outcome: 'error', status: postRes.status, error: `HTTP ${postRes.status}` };
+    }
+    if (!postJson) {
+      return { ok: false, outcome: 'error', status: postRes.status, error: 'Invalid assign response JSON' };
+    }
+
+    const endpoint = readEndpointField(postJson);
+    if (!isValidEndpoint(endpoint)) {
+      return { ok: false, outcome: 'error', status: postRes.status, error: 'Invalid or missing runtime endpoint' };
+    }
+
+    const { assignment, rawSpec } = buildAssignedRuntime(postJson, endpoint, nowFn());
+    return { ok: true, assignment, rawSpec };
+  } catch (err) {
+    if (postAttempted) {
+      const firstProbe = await probeAssignedRuntime({
+        fetchFn,
+        url: assignUrl,
+        headers,
+        timeoutMs: recoveryTimeoutMs,
+        nowFn,
+      });
+      if (firstProbe.recovered) {
+        return firstProbe.recovered;
+      }
+      if (firstProbe.retryable) {
+        await sleep(recoveryDelayMs);
+        const secondRecovered = await tryRecoverAssignedRuntime({
+          fetchFn,
+          url: assignUrl,
+          headers,
+          timeoutMs: recoveryTimeoutMs,
+          nowFn,
+        });
+        if (secondRecovered) {
+          return secondRecovered;
+        }
+      }
+    }
+    return {
+      ok: false,
+      outcome: 'error',
+      error: errorMessage(err, [params.accessToken, xsrfToken, nbh]),
+    };
   }
 }
 
@@ -336,11 +676,7 @@ export async function unassignRuntime(params: {
 
     const postRes = await fetchFn(url, {
       method: 'POST',
-      headers: {
-        ...headers,
-        'X-Goog-Colab-Token': xsrfToken,
-        'Content-Type': 'application/json',
-      },
+      headers: buildTunnelPostHeaders(params.accessToken, xsrfToken),
       // Google frontends reject body-less POSTs with HTTP 411 on some edges.
       body: '{}',
       signal: AbortSignal.timeout(timeoutMs),

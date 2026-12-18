@@ -364,6 +364,7 @@
     }
 
     .btn-colab:hover:not(:disabled) { filter: brightness(1.06); }
+    #btn-start-runtime { font-variant-numeric: tabular-nums; }
 
     .btn-primary {
       background: var(--primary);
@@ -387,6 +388,14 @@
     }
 
     .btn-danger:hover:not(:disabled) { filter: brightness(1.05); }
+
+    .btn-warn {
+      background: var(--warn-soft);
+      color: var(--warn);
+      border-color: color-mix(in srgb, var(--warn) 32%, transparent);
+    }
+
+    .btn-warn:hover:not(:disabled) { filter: brightness(1.05); }
 
     .btn-sm {
       min-height: 28px;
@@ -432,6 +441,7 @@
       display: flex;
       flex-direction: column;
       gap: 6px;
+      overflow-wrap: anywhere;
     }
 
     .alert-title {
@@ -457,6 +467,11 @@
       align-items: center;
       justify-content: space-between;
       gap: 8px;
+    }
+
+    #toast-text {
+      min-width: 0;
+      overflow-wrap: anywhere;
     }
 
     .auth-out-row {
@@ -866,22 +881,47 @@
     .container-name {
       font-size: 13px;
       font-weight: 700;
+      max-width: 100%;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
 
+    .container-action-warn {
+      padding: 6px 8px;
+      border-radius: 7px;
+      border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
+      background: var(--warn-soft);
+      color: var(--warn);
+      font-size: 12px;
+      line-height: 1.35;
+      overflow-wrap: anywhere;
+    }
+
     .container-actions {
-      display: flex;
-      flex-wrap: wrap;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
       gap: 6px;
     }
 
     .container-actions .btn {
-      flex: 1 1 auto;
+      width: 100%;
       min-width: 0;
-      padding-inline: 7px;
+      padding-inline: 6px;
       font-size: 12px;
+      white-space: nowrap;
+      text-align: center;
+      line-height: 1.25;
+    }
+
+    .container-actions .btn[aria-pressed="true"] {
+      box-shadow: inset 0 0 0 1px currentColor;
+    }
+
+    .container-confirm {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
     }
 
     .container-session-stats {
@@ -1366,12 +1406,17 @@
           'drive-authorized': '已授权',
           'drive-unauthorized': '未授权（需勾选重登）',
           'btn-start-rt': '启动 Colab 运行时',
-          'btn-start-rt-disabled': '暂未开放启动',
-          'btn-start-rt-disabled-note': '暂不支持在插件内启动，请先在 Colab 网页端开启运行时',
+          'btn-starting-rt': '启动中...',
+          'btn-starting-label': '启动中',
+          'btn-confirming-rt': '确认结果中...',
           'btn-refresh-runtimes': '刷新容器列表',
-          'btn-open-colab': '在 Colab 打开',
+          'btn-open-colab': '终端',
           'btn-restart': '重启内核',
           'btn-restarting': '重启中...',
+          'btn-restart-container': '重置',
+          'btn-confirm-restart-container': '确认重置',
+          'btn-restarting-container': '重置中...',
+          'warn-restart-container': '重置容器将销毁当前实例并重建，/content 文件及已安装包将被清空。',
           'btn-release': '释放',
           'btn-confirm-release': '确认释放',
           'btn-releasing': '释放中...',
@@ -1390,10 +1435,22 @@
           'toast-open-colab-ok': '已在浏览器中打开 Colab',
           'toast-open-colab-blocked': '未能自动打开浏览器，请重试',
           'toast-open-colab-cancelled': '已取消打开外部链接',
+          'toast-start-fail': '启动容器失败',
           'toast-restarted': '内核重启完成',
           'toast-restart-fail': '重启内核失败',
+          'toast-restarted-container': '容器重置完成',
+          'toast-restart-container-fail': '重置容器失败',
           'toast-release-fail': '释放容器失败',
-          'toast-keyring-warn': '系统密钥链不可用，本次登录仅在当前会话有效'
+          'toast-keyring-warn': '系统密钥链不可用，本次登录仅在当前会话有效',
+          'err-outcome-quota': '当前账号算力额度不足或暂不支持所选配置，请更换机型或检查 CU 余额。',
+          'err-outcome-too-many': '已达当前账号同时运行容器数量上限，请先释放现有容器后再试。',
+          'err-outcome-tos': 'Colab 分配失败（容量不足或首次需接受服务条款）：请先在浏览器打开一次 Colab 网页后重试。',
+          'err-outcome-captcha': '需要浏览器人机验证：请先在浏览器打开 Colab 网页并手动启动一次运行时，然后再回来重试。',
+          'err-outcome-denylisted': '当前账号暂受 Colab 限制，无法分配运行时，请前往 Colab 网页端查看状态。',
+          'err-outcome-mismatch': '规格不匹配，已自动释放容器',
+          'err-outcome-mismatch-release-failed': '规格不匹配，自动释放容器失败',
+          'err-request-timeout': '请求超时，请稍后重试。',
+          'err-provision-timeout': '容器创建或重建响应超时，正在刷新容器列表以确认服务端状态。'
         },
         en: {
           'err-title': 'Cannot reach Colab API',
@@ -1439,12 +1496,17 @@
           'drive-authorized': 'Granted',
           'drive-unauthorized': 'Not granted · Re-sign in',
           'btn-start-rt': 'Launch Colab Runtime',
-          'btn-start-rt-disabled': 'Launch disabled',
-          'btn-start-rt-disabled-note': 'Launching is disabled here; start a runtime in Colab web first',
+          'btn-starting-rt': 'Launching...',
+          'btn-starting-label': 'Launching',
+          'btn-confirming-rt': 'Confirming...',
           'btn-refresh-runtimes': 'Refresh runtimes',
-          'btn-open-colab': 'Open in Colab',
+          'btn-open-colab': 'Terminal',
           'btn-restart': 'Restart kernel',
           'btn-restarting': 'Restarting...',
+          'btn-restart-container': 'Reset',
+          'btn-confirm-restart-container': 'Confirm reset',
+          'btn-restarting-container': 'Resetting...',
+          'warn-restart-container': 'Resetting the container deletes /content files and clears installed packages.',
           'btn-release': 'Release',
           'btn-confirm-release': 'Confirm release',
           'btn-releasing': 'Releasing...',
@@ -1463,10 +1525,22 @@
           'toast-open-colab-ok': 'Opened runtime in Colab',
           'toast-open-colab-blocked': 'Could not open browser; please try again',
           'toast-open-colab-cancelled': 'Cancelled opening external link',
+          'toast-start-fail': 'Failed to launch runtime',
           'toast-restarted': 'Kernel restart completed',
           'toast-restart-fail': 'Failed to restart kernel',
+          'toast-restarted-container': 'Container reset completed',
+          'toast-restart-container-fail': 'Failed to reset container',
           'toast-release-fail': 'Failed to release runtime',
-          'toast-keyring-warn': 'OS keyring unavailable; sign-in stays active for this session only'
+          'toast-keyring-warn': 'OS keyring unavailable; sign-in stays active for this session only',
+          'err-outcome-quota': 'Insufficient compute units or quota for this configuration. Try another accelerator or check your CU balance.',
+          'err-outcome-too-many': 'Maximum concurrent Colab runtimes reached. Release an existing runtime first.',
+          'err-outcome-tos': 'Colab unavailable (capacity full or Terms of Service required): open Colab web once in your browser, then retry.',
+          'err-outcome-captcha': 'Browser verification required: open Colab web in your browser and start a runtime once, then retry.',
+          'err-outcome-denylisted': 'This account is currently restricted from Colab allocation. Check your status in Colab web.',
+          'err-outcome-mismatch': 'Runtime spec mismatch; auto-released container',
+          'err-outcome-mismatch-release-failed': 'Runtime spec mismatch; auto-release failed',
+          'err-request-timeout': 'Request timed out. Please try again.',
+          'err-provision-timeout': 'Container provisioning timed out; refreshing the container list to check server state.'
         }
       };
 
@@ -1635,6 +1709,8 @@
       const BYTES_PER_GB = 1024 ** 3;
       const RESOURCE_POLL_MS = 12000;
       const RUNTIME_LIST_POLL_MS = 45000;
+      const RUNTIME_ASSIGN_TIMEOUT_MS = 60_000;
+      const RUNTIME_PROVISION_IPC_TIMEOUT_MS = 95_000;
       const COLAB_URL_PREFIX = 'https://colab.research.google.com/';
       const KNOWN_ACCEL_MAP = {
         '': 'NONE',
@@ -1674,6 +1750,8 @@
         accountError: null,
         runtimesError: null,
         runtimesLoading: false,
+        launching: false,
+        launchDeadlineAt: null,
         hw: 'T4',
         highRam: true,
         allowSpecMismatch: false,
@@ -1686,7 +1764,9 @@
         containers: [],
         resourcesById: Object.create(null),
         pendingReleaseIds: new Set(),
+        pendingRestartContainerIds: new Set(),
         restartingIds: new Set(),
+        restartingContainerIds: new Set(),
         releasingIds: new Set(),
         authMode: 'builtin',
         customClientId: '',
@@ -1695,10 +1775,14 @@
 
       let settingsDraftAuthMode = state.authMode;
       let authSessionEpoch = 0;
+      let runtimeMutationEpoch = 0;
       let resourcePollTimer = null;
       let runtimeListPollTimer = null;
       let resourcesInFlight = false;
       let runtimesListInFlight = false;
+      let pendingRuntimesRefresh = null;
+      let launchCountdownTimer = null;
+      let lastLaunchCountdownSec = null;
 
       function createEl(tag, className, text) {
         const el = document.createElement(tag);
@@ -1929,21 +2013,78 @@
         $('sw-allow-mismatch').setAttribute('aria-checked', String(Boolean(state.allowSpecMismatch)));
       }
 
+      function getLaunchRemainingSeconds() {
+        if (!state.launching || typeof state.launchDeadlineAt !== 'number') return null;
+        return Math.max(0, Math.ceil((state.launchDeadlineAt - Date.now()) / 1000));
+      }
+
+      function formatLaunchButtonText() {
+        if (!state.launching) return t('btn-start-rt');
+        const remainingSec = getLaunchRemainingSeconds();
+        if (remainingSec === null) return t('btn-starting-rt');
+        if (remainingSec <= 0) return t('btn-confirming-rt');
+        return `${t('btn-starting-label')} (${remainingSec}s)`;
+      }
+
+      function stopLaunchCountdown() {
+        if (launchCountdownTimer !== null) {
+          clearInterval(launchCountdownTimer);
+          launchCountdownTimer = null;
+        }
+        state.launchDeadlineAt = null;
+        lastLaunchCountdownSec = null;
+      }
+
+      function syncLaunchCountdownTimer() {
+        if (!state.launching || typeof state.launchDeadlineAt !== 'number') {
+          stopLaunchCountdown();
+          return;
+        }
+        if (launchCountdownTimer !== null) return;
+        launchCountdownTimer = setInterval(() => {
+          if (!state.launching || typeof state.launchDeadlineAt !== 'number') {
+            stopLaunchCountdown();
+            return;
+          }
+          const remainingSec = getLaunchRemainingSeconds();
+          if (remainingSec !== lastLaunchCountdownSec) {
+            lastLaunchCountdownSec = remainingSec;
+            const btn = $('btn-start-runtime');
+            if (btn) btn.textContent = formatLaunchButtonText();
+          }
+          if (remainingSec === 0) {
+            clearInterval(launchCountdownTimer);
+            launchCountdownTimer = null;
+          }
+        }, 250);
+      }
+
+      function startLaunchCountdown() {
+        stopLaunchCountdown();
+        state.launchDeadlineAt = Date.now() + RUNTIME_ASSIGN_TIMEOUT_MS;
+        lastLaunchCountdownSec = getLaunchRemainingSeconds();
+        syncLaunchCountdownTimer();
+      }
+
       function renderLaunchButton(displayHw) {
         const btn = $('btn-start-runtime');
         const note = $('launch-disabled-note');
-        if (hasWorkerBridge) {
-          btn.disabled = true;
-          btn.textContent = t('btn-start-rt-disabled');
-          btn.title = t('btn-start-rt-disabled-note');
-          note.hidden = false;
-          note.textContent = t('btn-start-rt-disabled-note');
-          return;
-        }
-        const canLaunch = getHardwareStatus(displayHw) === 'available';
+        const hwStatus = getHardwareStatus(displayHw);
+        const hwAvailable = hwStatus === 'available';
+        const canLaunch = !state.launching && isSignedIn() && hwAvailable;
         btn.disabled = !canLaunch;
-        btn.textContent = t('btn-start-rt');
-        btn.title = canLaunch ? '' : (state.lang === 'zh' ? '当前所选硬件不可用' : 'Selected hardware is unavailable');
+        btn.textContent = formatLaunchButtonText();
+        lastLaunchCountdownSec = getLaunchRemainingSeconds();
+        btn.setAttribute('aria-busy', String(Boolean(state.launching)));
+        if (state.launching || !isSignedIn() || hwAvailable) {
+          btn.title = '';
+        } else if (hwStatus === 'loading') {
+          btn.title = state.lang === 'zh' ? '正在获取账号可用硬件列表' : 'Loading eligible hardware';
+        } else if (hwStatus === 'unverified') {
+          btn.title = state.accountError || (state.lang === 'zh' ? '暂未获取到可用硬件列表' : 'Could not fetch eligible hardware');
+        } else {
+          btn.title = state.lang === 'zh' ? '当前所选硬件不可用' : 'Selected hardware is unavailable';
+        }
         note.hidden = true;
         note.textContent = '';
       }
@@ -2099,8 +2240,14 @@
         for (const id of Array.from(state.pendingReleaseIds)) {
           if (!seen.has(id)) state.pendingReleaseIds.delete(id);
         }
+        for (const id of Array.from(state.pendingRestartContainerIds)) {
+          if (!seen.has(id)) state.pendingRestartContainerIds.delete(id);
+        }
         for (const id of Array.from(state.restartingIds)) {
           if (!seen.has(id)) state.restartingIds.delete(id);
+        }
+        for (const id of Array.from(state.restartingContainerIds)) {
+          if (!seen.has(id)) state.restartingContainerIds.delete(id);
         }
         for (const id of Array.from(state.releasingIds)) {
           if (!seen.has(id)) state.releasingIds.delete(id);
@@ -2215,38 +2362,9 @@
           }
           card.appendChild(head);
 
-          // Session stats
-          const statsRow = createEl('div', 'container-session-stats');
-          if (c.isRemote) {
-            const obsBox = createEl('div', 'session-stat');
-            obsBox.appendChild(createEl('span', 'session-stat-label', t('stat-observed')));
-            const obsVal = createEl(
-              'span',
-              'session-stat-val',
-              c.firstSeenAt != null ? formatDuration(nowMs - c.firstSeenAt) : '—'
-            );
-            obsVal.dataset.role = 'runtime';
-            obsBox.appendChild(obsVal);
-            statsRow.appendChild(obsBox);
-
-            const resEntry = state.resourcesById[c.id];
-            const snap = resEntry && typeof resEntry === 'object' && typeof resEntry.error !== 'string' ? resEntry : null;
-            const kBox = createEl('div', 'session-stat');
-            kBox.appendChild(createEl('span', 'session-stat-label', t('stat-kernels')));
-            let kText = '—';
-            if (snap && typeof snap.kernelCount === 'number' && Number.isFinite(snap.kernelCount)) {
-              const activeK = typeof snap.activeKernelCount === 'number' && Number.isFinite(snap.activeKernelCount)
-                ? snap.activeKernelCount
-                : 0;
-              kText = snap.kernelCount === 0
-                ? '0'
-                : (state.lang === 'zh' ? `${activeK} 活跃 / ${snap.kernelCount}` : `${activeK} / ${snap.kernelCount}`);
-            }
-            const kVal = createEl('span', 'session-stat-val', kText);
-            kVal.dataset.role = 'kernels';
-            kBox.appendChild(kVal);
-            statsRow.appendChild(kBox);
-          } else {
+          // Session stats (preview mode only; Colab does not expose real start time)
+          if (!c.isRemote) {
+            const statsRow = createEl('div', 'container-session-stats');
             const rtBox = createEl('div', 'session-stat');
             rtBox.appendChild(createEl('span', 'session-stat-label', t('stat-runtime')));
             const rtVal = createEl('span', 'session-stat-val', formatDuration(nowMs - (c.startedAt ?? nowMs)));
@@ -2260,8 +2378,8 @@
             costVal.dataset.role = 'cost';
             costBox.appendChild(costVal);
             statsRow.appendChild(costBox);
+            card.appendChild(statsRow);
           }
-          card.appendChild(statsRow);
 
           // Metrics
           const metricsEl = createEl('div', 'container-metrics');
@@ -2274,16 +2392,7 @@
               metricsEl.appendChild(createEl('div', 'metric-error', resErr));
             }
 
-            // CPU (not exposed by Colab /api/colab/resources)
-            metricsEl.appendChild(buildMetricBox({
-              label: t('stat-cpu'),
-              valText: '—',
-              detailText: t('stat-not-reported'),
-              pct: 0,
-              fillCls: 'info'
-            }));
-
-            // RAM
+            // RAM (CPU is not exposed by Colab /api/colab/resources, so omit it)
             if (snap && isFinitePos(snap.memoryTotalBytes) && isFiniteNonNeg(snap.memoryUsedBytes)) {
               const pct = clampPct((snap.memoryUsedBytes / snap.memoryTotalBytes) * 100);
               metricsEl.appendChild(buildMetricBox({
@@ -2376,20 +2485,25 @@
           card.appendChild(metricsEl);
 
           // Actions
+          const isRestarting = state.restartingIds.has(c.id);
+          const isRestartingContainer = state.restartingContainerIds.has(c.id);
+          const isReleasing = state.releasingIds.has(c.id);
+          const isBusy = isRestarting || isRestartingContainer || isReleasing;
+          const isPendingRelease = state.pendingReleaseIds.has(c.id);
+          const isPendingRestartContainer = state.pendingRestartContainerIds.has(c.id);
+
           const actions = createEl('div', 'container-actions');
           actions.setAttribute('role', 'group');
           actions.setAttribute('aria-label', c.id);
 
-          const isRestarting = state.restartingIds.has(c.id);
-          const isReleasing = state.releasingIds.has(c.id);
-          const isPendingRelease = state.pendingReleaseIds.has(c.id);
-
           const openBtn = createEl('button', 'btn btn-secondary btn-sm', t('btn-open-colab'));
           openBtn.type = 'button';
           openBtn.dataset.action = 'open-colab';
-          if (c.isRemote && !isSafeColabUrl(c.colabUrl)) {
+          if ((c.isRemote && !isSafeColabUrl(c.colabUrl)) || isRestartingContainer || isReleasing) {
             openBtn.disabled = true;
-            openBtn.title = state.lang === 'zh' ? '缺少有效的 Colab 链接' : 'Missing valid Colab URL';
+            if (c.isRemote && !isSafeColabUrl(c.colabUrl)) {
+              openBtn.title = state.lang === 'zh' ? '缺少有效的 Colab 链接' : 'Missing valid Colab URL';
+            }
           }
           openBtn.addEventListener('click', () => {
             if (!c.isRemote) {
@@ -2405,47 +2519,81 @@
           });
           actions.appendChild(openBtn);
 
-          const restartBtn = createEl('button', 'btn btn-secondary btn-sm', isRestarting ? t('btn-restarting') : t('btn-restart'));
-          restartBtn.type = 'button';
-          restartBtn.dataset.action = 'restart';
-          restartBtn.disabled = isRestarting || isReleasing;
-          restartBtn.addEventListener('click', () => {
-            void handleRestartRuntime(c);
-          });
-          actions.appendChild(restartBtn);
-
-          if (isPendingRelease) {
-            const confirmBtn = createEl('button', 'btn btn-danger btn-sm', isReleasing ? t('btn-releasing') : t('btn-confirm-release'));
-            confirmBtn.type = 'button';
-            confirmBtn.dataset.action = 'confirm-release';
-            confirmBtn.disabled = isReleasing;
-            confirmBtn.addEventListener('click', () => {
-              void handleConfirmRelease(c);
-            });
-            actions.appendChild(confirmBtn);
-
-            const cancelBtn = createEl('button', 'btn btn-secondary btn-sm', t('btn-cancel'));
-            cancelBtn.type = 'button';
-            cancelBtn.dataset.action = 'cancel-release';
-            cancelBtn.disabled = isReleasing;
-            cancelBtn.addEventListener('click', () => {
+          const restartContainerBtn = createEl(
+            'button',
+            'btn btn-secondary btn-sm btn-restart-container',
+            isRestartingContainer ? t('btn-restarting-container') : t('btn-restart-container')
+          );
+          restartContainerBtn.type = 'button';
+          restartContainerBtn.dataset.action = 'restart-container';
+          restartContainerBtn.title = t('warn-restart-container');
+          restartContainerBtn.setAttribute('aria-pressed', String(isPendingRestartContainer));
+          restartContainerBtn.disabled = isBusy;
+          restartContainerBtn.addEventListener('click', () => {
+            if (state.pendingRestartContainerIds.has(c.id)) {
+              state.pendingRestartContainerIds.delete(c.id);
+            } else {
               state.pendingReleaseIds.delete(c.id);
-              renderContainers();
-            });
-            actions.appendChild(cancelBtn);
-          } else {
-            const releaseBtn = createEl('button', 'btn btn-danger btn-sm', t('btn-release'));
-            releaseBtn.type = 'button';
-            releaseBtn.dataset.action = 'release';
-            releaseBtn.disabled = isRestarting || isReleasing;
-            releaseBtn.addEventListener('click', () => {
+              state.pendingRestartContainerIds.add(c.id);
+            }
+            renderContainers();
+          });
+          actions.appendChild(restartContainerBtn);
+
+          const releaseBtn = createEl(
+            'button',
+            'btn btn-danger btn-sm',
+            isReleasing ? t('btn-releasing') : t('btn-release')
+          );
+          releaseBtn.type = 'button';
+          releaseBtn.dataset.action = 'release';
+          releaseBtn.setAttribute('aria-pressed', String(isPendingRelease));
+          releaseBtn.disabled = isBusy;
+          releaseBtn.addEventListener('click', () => {
+            if (state.pendingReleaseIds.has(c.id)) {
+              state.pendingReleaseIds.delete(c.id);
+            } else {
+              state.pendingRestartContainerIds.delete(c.id);
               state.pendingReleaseIds.add(c.id);
-              renderContainers();
-            });
-            actions.appendChild(releaseBtn);
-          }
+            }
+            renderContainers();
+          });
+          actions.appendChild(releaseBtn);
 
           card.appendChild(actions);
+
+          if (isPendingRestartContainer || isPendingRelease) {
+            const confirmWrap = createEl('div', 'container-confirm');
+            if (isPendingRestartContainer) {
+              const confirmRestartBtn = createEl(
+                'button',
+                'btn btn-warn btn-sm btn-full',
+                isRestartingContainer ? t('btn-restarting-container') : t('btn-confirm-restart-container')
+              );
+              confirmRestartBtn.type = 'button';
+              confirmRestartBtn.dataset.action = 'confirm-restart-container';
+              confirmRestartBtn.title = t('warn-restart-container');
+              confirmRestartBtn.disabled = isBusy;
+              confirmRestartBtn.addEventListener('click', () => {
+                void handleRestartContainer(c);
+              });
+              confirmWrap.appendChild(confirmRestartBtn);
+            } else {
+              const confirmBtn = createEl(
+                'button',
+                'btn btn-danger btn-sm btn-full',
+                isReleasing ? t('btn-releasing') : t('btn-confirm-release')
+              );
+              confirmBtn.type = 'button';
+              confirmBtn.dataset.action = 'confirm-release';
+              confirmBtn.disabled = isBusy;
+              confirmBtn.addEventListener('click', () => {
+                void handleConfirmRelease(c);
+              });
+              confirmWrap.appendChild(confirmBtn);
+            }
+            card.appendChild(confirmWrap);
+          }
           activeList.appendChild(card);
         }
 
@@ -2460,19 +2608,226 @@
         }
       }
 
+      function applyRuntimeActionSync(res, options = {}) {
+        const removeId = options.removeId || '';
+        const oldId = options.oldId || '';
+        let synced = false;
+        if (res?.account && typeof res.account === 'object') {
+          applyAccountInfo(res.account);
+          synced = true;
+        }
+        if (Array.isArray(res?.runtimes)) {
+          syncRuntimes(res.runtimes);
+          synced = true;
+        } else if (res?.runtime && typeof res.runtime === 'object') {
+          const mappedNew = mapRuntimeSummary(res.runtime);
+          if (mappedNew.id) {
+            const base = state.containers.filter(item =>
+              item.id !== mappedNew.id && item.id !== removeId && item.id !== oldId
+            );
+            syncRuntimes([res.runtime, ...base]);
+            synced = true;
+          }
+        } else if (options.removeMissing) {
+          state.containers = state.containers.filter(item =>
+            item.id !== removeId && item.id !== oldId
+          );
+          if (isSignedIn()) {
+            state.preview = state.containers.length ? 'running' : 'idle';
+          }
+          synced = true;
+        }
+        if (synced) {
+          syncPollingTimers();
+          renderHardware();
+          renderStatusAndCards();
+        }
+        return synced;
+      }
+
+      function isTimeoutError(err) {
+        if (!err) return false;
+        if (err === 'timeout') return true;
+        if (typeof err === 'object') {
+          if (err.code === 'timeout' || err.name === 'TimeoutError') return true;
+        }
+        return false;
+      }
+
+      function formatRequestError(err, timeoutKey = 'err-request-timeout') {
+        if (isTimeoutError(err)) {
+          return t(timeoutKey);
+        }
+        if (err instanceof Error && err.message) return err.message;
+        if (err && typeof err === 'object' && typeof err.message === 'string' && err.message.trim()) {
+          return err.message.trim();
+        }
+        return String(err);
+      }
+
+      function hasActiveRuntimeMutation() {
+        return Boolean(
+          state.launching ||
+          state.restartingIds.size > 0 ||
+          state.restartingContainerIds.size > 0 ||
+          state.releasingIds.size > 0
+        );
+      }
+
+      function formatRuntimeOutcomeError(res, fallbackKey) {
+        const outcome = typeof res?.outcome === 'string' ? res.outcome : '';
+        if (outcome === 'mismatch' || res?.released === true) {
+          const detail = typeof res?.mismatchReason === 'string' && res.mismatchReason.trim()
+            ? res.mismatchReason.trim()
+            : (typeof res?.error === 'string' ? res.error.trim() : '');
+          const base = res?.released === false
+            ? t('err-outcome-mismatch-release-failed')
+            : t('err-outcome-mismatch');
+          return detail ? `${base} (${detail})` : base;
+        }
+        if (outcome === 'captcha' || res?.shouldPromptRecaptcha === true) {
+          return t('err-outcome-captcha');
+        }
+        if (outcome === 'tos') {
+          return t('err-outcome-tos');
+        }
+        if (outcome === 'too_many') {
+          return t('err-outcome-too-many');
+        }
+        if (outcome === 'quota') {
+          return t('err-outcome-quota');
+        }
+        if (outcome === 'denylisted') {
+          return t('err-outcome-denylisted');
+        }
+        if (typeof res?.error === 'string' && res.error.trim()) return res.error.trim();
+        if (typeof res?.message === 'string' && res.message.trim()) return res.message.trim();
+        return t(fallbackKey);
+      }
+
+      function showRuntimeActionError(msg) {
+        state.appError = { kind: 'general', message: msg };
+        renderStatusAndCards();
+        showToast(msg);
+      }
+
+      async function handleStartRuntime() {
+        const hwObj = getDisplayHardware();
+        if (state.launching || !isSignedIn() || getHardwareStatus(hwObj) !== 'available') return;
+
+        if (!hasWorkerBridge) {
+          const hi = effectiveHighRam(hwObj);
+          const isFree = !hasPaidQuotaAccess();
+          const rateHourly = isFree ? 0 : (hi ? hwObj.rateHiNum : hwObj.rateStdNum);
+          const seq = String(state.nextContainerSeq++).padStart(2, '0');
+          const newId = `colab-${hwObj.id.toLowerCase()}-${seq}`;
+          state.containers.unshift({
+            id: newId,
+            hwId: hwObj.id,
+            hwName: hwObj.name,
+            highRam: hi,
+            rateHourly,
+            freeTier: isFree,
+            startedAt: Date.now(),
+            memKind: hwObj.memKind,
+            cpu: hwObj.id === 'NONE' ? 38 : 26,
+            mem: hwObj.id === 'NONE' ? 42 : 39,
+            disk: 22,
+            accel: hwObj.memKind ? 48 : null,
+            isRemote: false
+          });
+          renderContainers();
+          setPreview('running');
+          showToast(state.lang === 'zh' ? `界面预览：已开启 ${hwObj.name} 容器` : `UI preview: launched ${hwObj.name} container`);
+          return;
+        }
+
+        const epoch = authSessionEpoch;
+        const payload = {
+          hw: hwObj.id,
+          highRam: effectiveHighRam(hwObj),
+          allowSpecMismatch: Boolean(state.allowSpecMismatch)
+        };
+        runtimeMutationEpoch += 1;
+        state.launching = true;
+        startLaunchCountdown();
+        renderLaunchButton(hwObj);
+
+        let succeeded = false;
+        let shouldRefreshAfterError = false;
+        try {
+          const res = await orca.plugin.request('colab.runtimes.start', payload, {
+            timeoutMs: RUNTIME_PROVISION_IPC_TIMEOUT_MS
+          });
+          if (epoch !== authSessionEpoch) return;
+
+          runtimeMutationEpoch += 1;
+          stopLaunchCountdown();
+          state.launching = false;
+          if (res?.ok) {
+            succeeded = true;
+            if (state.appError?.kind === 'general') state.appError = null;
+            if (Array.isArray(res.runtimes) || res.runtime) {
+              state.runtimesError = null;
+            }
+            applyRuntimeActionSync(res);
+            renderContainers();
+
+            const launched = res.runtime && typeof res.runtime === 'object' ? mapRuntimeSummary(res.runtime) : null;
+            const launchedLabel = launched?.hwName || hwObj.name;
+            const notice = typeof res.notice === 'string' && res.notice.trim() ? res.notice.trim() : '';
+            showToast(
+              notice || (state.lang === 'zh' ? `已启动 ${launchedLabel} 容器` : `Launched ${launchedLabel} runtime`)
+            );
+          } else {
+            if (Array.isArray(res?.runtimes)) {
+              state.runtimesError = null;
+            }
+            applyRuntimeActionSync(res);
+            renderContainers();
+            showRuntimeActionError(formatRuntimeOutcomeError(res, 'toast-start-fail'));
+          }
+        } catch (err) {
+          if (epoch !== authSessionEpoch) return;
+          runtimeMutationEpoch += 1;
+          shouldRefreshAfterError = true;
+          showRuntimeActionError(formatRequestError(err, 'err-provision-timeout'));
+        } finally {
+          if (epoch === authSessionEpoch) {
+            stopLaunchCountdown();
+            state.launching = false;
+            renderLaunchButton(getDisplayHardware());
+          }
+        }
+
+        if (shouldRefreshAfterError && epoch === authSessionEpoch && isSignedIn()) {
+          void refreshRuntimes({ includeResources: true, queueIfInFlight: true });
+        } else if (succeeded && epoch === authSessionEpoch && isSignedIn() && state.containers.length > 0 && isVisible()) {
+          void refreshResources();
+        }
+      }
+
       async function handleRestartRuntime(c) {
         if (!c.isRemote || !hasWorkerBridge) {
           showToast(state.lang === 'zh' ? `界面预览：已模拟重启内核 ${c.id}` : `UI preview: simulated kernel restart for ${c.id}`);
           return;
         }
-        if (state.restartingIds.has(c.id) || state.releasingIds.has(c.id)) return;
+        if (
+          state.restartingIds.has(c.id) ||
+          state.restartingContainerIds.has(c.id) ||
+          state.releasingIds.has(c.id)
+        ) {
+          return;
+        }
         const epoch = authSessionEpoch;
+        runtimeMutationEpoch += 1;
         state.restartingIds.add(c.id);
         renderContainers();
         let succeeded = false;
         try {
           const res = await orca.plugin.request('colab.runtimes.restart', { id: c.id });
           if (epoch !== authSessionEpoch) return;
+          runtimeMutationEpoch += 1;
           if (res?.ok) {
             succeeded = true;
             const msg = typeof res.message === 'string' && res.message.trim()
@@ -2487,12 +2842,137 @@
           }
         } catch (err) {
           if (epoch !== authSessionEpoch) return;
-          showToast(err instanceof Error ? err.message : String(err));
+          runtimeMutationEpoch += 1;
+          showToast(formatRequestError(err));
         } finally {
-          state.restartingIds.delete(c.id);
-          if (epoch === authSessionEpoch) renderContainers();
+          if (epoch === authSessionEpoch) {
+            state.restartingIds.delete(c.id);
+            renderContainers();
+          }
         }
         if (succeeded && epoch === authSessionEpoch && isSignedIn()) {
+          void refreshResources();
+        }
+      }
+
+      async function handleRestartContainer(c) {
+        if (!c.isRemote || !hasWorkerBridge) {
+          state.pendingRestartContainerIds.delete(c.id);
+          delete state.resourcesById[c.id];
+          const hwObj = HARDWARE.find(h => h.id === c.hwId) || null;
+          const seq = String(state.nextContainerSeq++).padStart(2, '0');
+          const prefix = (hwObj?.id || c.hwId || 'none').toLowerCase();
+          const newId = `colab-${prefix}-${seq}`;
+          const nextItem = {
+            ...c,
+            id: newId,
+            startedAt: Date.now(),
+            cpu: c.hwId === 'NONE' ? 35 : 22,
+            mem: c.hwId === 'NONE' ? 36 : 31,
+            disk: 20,
+            accel: c.memKind ? 18 : null,
+            isRemote: false
+          };
+          const idx = state.containers.findIndex(item => item.id === c.id);
+          if (idx >= 0) {
+            state.containers[idx] = nextItem;
+          } else {
+            state.containers.unshift(nextItem);
+          }
+          renderContainers();
+          setPreview(state.containers.length ? 'running' : 'idle');
+          showToast(
+            state.lang === 'zh'
+              ? `界面预览：已模拟重启容器 ${c.id} → ${newId}`
+              : `UI preview: simulated container restart ${c.id} -> ${newId}`
+          );
+          return;
+        }
+        if (
+          state.restartingIds.has(c.id) ||
+          state.restartingContainerIds.has(c.id) ||
+          state.releasingIds.has(c.id)
+        ) {
+          return;
+        }
+        const epoch = authSessionEpoch;
+        runtimeMutationEpoch += 1;
+        state.restartingContainerIds.add(c.id);
+        renderContainers();
+        let succeeded = false;
+        let shouldRefreshAfterError = false;
+        try {
+          const targetHw = c.hwId || c.accelerator || getDisplayHardware().id;
+          const res = await orca.plugin.request('colab.runtimes.restartContainer', {
+            id: c.id,
+            hw: targetHw,
+            highRam: Boolean(c.highRam),
+            allowSpecMismatch: Boolean(state.allowSpecMismatch)
+          }, {
+            timeoutMs: RUNTIME_PROVISION_IPC_TIMEOUT_MS
+          });
+          if (epoch !== authSessionEpoch) return;
+
+          runtimeMutationEpoch += 1;
+          state.pendingRestartContainerIds.delete(c.id);
+          state.restartingContainerIds.delete(c.id);
+          const oldId = typeof res?.oldId === 'string' && res.oldId ? res.oldId : c.id;
+
+          if (res?.ok) {
+            succeeded = true;
+            delete state.resourcesById[c.id];
+            if (oldId !== c.id) delete state.resourcesById[oldId];
+            if (state.appError?.kind === 'general') state.appError = null;
+            if (Array.isArray(res.runtimes) || res.runtime) {
+              state.runtimesError = null;
+            }
+            applyRuntimeActionSync(res, { removeId: c.id, oldId });
+            renderContainers();
+
+            const nextId = typeof res?.runtime?.id === 'string' && res.runtime.id ? res.runtime.id : '';
+            const notice = typeof res?.notice === 'string' && res.notice.trim() ? res.notice.trim() : '';
+            showToast(
+              notice || (nextId
+                ? (state.lang === 'zh' ? `容器重启完成（新容器 ${nextId}）` : `Container restarted (${nextId})`)
+                : t('toast-restarted-container'))
+            );
+          } else {
+            if (res?.releasedOld || res?.released) {
+              delete state.resourcesById[c.id];
+              if (oldId !== c.id) delete state.resourcesById[oldId];
+            }
+            if (Array.isArray(res?.runtimes)) {
+              state.runtimesError = null;
+            }
+            applyRuntimeActionSync(res, {
+              removeId: c.id,
+              oldId,
+              removeMissing: Boolean(res?.releasedOld)
+            });
+            renderContainers();
+            const baseErr = formatRuntimeOutcomeError(res, 'toast-restart-container-fail');
+            const errMsg = res?.releasedOld
+              ? (state.lang === 'zh'
+                  ? `原容器 ${oldId} 已释放，但重建失败：${baseErr}`
+                  : `Old container ${oldId} was released, but relaunch failed: ${baseErr}`)
+              : baseErr;
+            showRuntimeActionError(errMsg);
+          }
+        } catch (err) {
+          if (epoch !== authSessionEpoch) return;
+          runtimeMutationEpoch += 1;
+          shouldRefreshAfterError = true;
+          state.pendingRestartContainerIds.delete(c.id);
+          showRuntimeActionError(formatRequestError(err, 'err-provision-timeout'));
+        } finally {
+          if (epoch === authSessionEpoch) {
+            state.restartingContainerIds.delete(c.id);
+            renderContainers();
+          }
+        }
+        if (shouldRefreshAfterError && epoch === authSessionEpoch && isSignedIn()) {
+          void refreshRuntimes({ includeResources: true, queueIfInFlight: true });
+        } else if (succeeded && epoch === authSessionEpoch && isSignedIn() && state.containers.length > 0 && isVisible()) {
           void refreshResources();
         }
       }
@@ -2500,57 +2980,51 @@
       async function handleConfirmRelease(c) {
         if (!c.isRemote || !hasWorkerBridge) {
           state.pendingReleaseIds.delete(c.id);
+          state.pendingRestartContainerIds.delete(c.id);
+          delete state.resourcesById[c.id];
           state.containers = state.containers.filter(item => item.id !== c.id);
           renderContainers();
           setPreview(state.containers.length ? 'running' : 'idle');
           showToast(state.lang === 'zh' ? `界面预览：已释放 ${c.id}` : `UI preview: released ${c.id}`);
           return;
         }
-        if (state.releasingIds.has(c.id)) return;
+        if (
+          state.restartingIds.has(c.id) ||
+          state.restartingContainerIds.has(c.id) ||
+          state.releasingIds.has(c.id)
+        ) {
+          return;
+        }
         const epoch = authSessionEpoch;
+        runtimeMutationEpoch += 1;
         state.releasingIds.add(c.id);
         renderContainers();
         try {
           const res = await orca.plugin.request('colab.runtimes.release', { id: c.id });
           if (epoch !== authSessionEpoch) return;
+          runtimeMutationEpoch += 1;
           state.pendingReleaseIds.delete(c.id);
+          state.pendingRestartContainerIds.delete(c.id);
+          state.releasingIds.delete(c.id);
           if (res?.ok) {
             delete state.resourcesById[c.id];
-            if (res.account && typeof res.account === 'object') applyAccountInfo(res.account);
-            if (Array.isArray(res.runtimes)) {
-              syncRuntimes(res.runtimes);
-            } else {
-              state.containers = state.containers.filter(item => item.id !== c.id);
-              state.preview = state.containers.length ? 'running' : 'idle';
-            }
-            syncPollingTimers();
-            renderHardware();
-            renderStatusAndCards();
+            applyRuntimeActionSync(res, { removeId: c.id, removeMissing: true });
+            renderContainers();
             showToast(state.lang === 'zh' ? `已释放 ${c.id}` : `Released ${c.id}`);
           } else {
-            let synced = false;
-            if (res?.account && typeof res.account === 'object') {
-              applyAccountInfo(res.account);
-              synced = true;
-            }
-            if (Array.isArray(res?.runtimes)) {
-              syncRuntimes(res.runtimes);
-              synced = true;
-            }
-            if (synced) {
-              syncPollingTimers();
-              renderHardware();
-              renderStatusAndCards();
-            }
+            applyRuntimeActionSync(res);
             showToast(res?.error || t('toast-release-fail'));
           }
         } catch (err) {
           if (epoch !== authSessionEpoch) return;
+          runtimeMutationEpoch += 1;
           state.pendingReleaseIds.delete(c.id);
-          showToast(err instanceof Error ? err.message : String(err));
+          showToast(formatRequestError(err));
         } finally {
-          state.releasingIds.delete(c.id);
-          if (epoch === authSessionEpoch) renderContainers();
+          if (epoch === authSessionEpoch) {
+            state.releasingIds.delete(c.id);
+            renderContainers();
+          }
         }
       }
 
@@ -2625,7 +3099,7 @@
         }
         if (runtimeListPollTimer === null) {
           runtimeListPollTimer = setInterval(() => {
-            void refreshRuntimes({ includeResources: false });
+            void refreshRuntimes({ includeResources: false, periodic: true });
           }, RUNTIME_LIST_POLL_MS);
         }
         if (state.containers.length > 0) {
@@ -2671,15 +3145,28 @@
 
       async function refreshRuntimes(options = {}) {
         const includeResources = Boolean(options?.includeResources);
-        if (!hasWorkerBridge || !isSignedIn() || runtimesListInFlight) return;
+        const periodic = Boolean(options?.periodic);
+        if (!hasWorkerBridge || !isSignedIn()) return;
+        if (periodic && hasActiveRuntimeMutation()) return;
+        if (runtimesListInFlight) {
+          if (options?.queueIfInFlight) {
+            pendingRuntimesRefresh = {
+              includeResources: Boolean(pendingRuntimesRefresh?.includeResources || includeResources)
+            };
+          }
+          return;
+        }
         const epoch = authSessionEpoch;
+        const mutEpoch = runtimeMutationEpoch;
+        let stale = false;
         runtimesListInFlight = true;
         state.runtimesLoading = true;
         renderRefreshButton();
         try {
           const res = await orca.plugin.request('colab.runtimes.list');
-          if (epoch !== authSessionEpoch) return;
-          if (res && res.signedIn === false) {
+          if (epoch !== authSessionEpoch || mutEpoch !== runtimeMutationEpoch) {
+            stale = true;
+          } else if (res && res.signedIn === false) {
             resetSignedOutState();
             state.preview = 'signed-out';
             if (typeof res.error === 'string' && res.error) {
@@ -2687,41 +3174,56 @@
             }
             renderAll();
             return;
-          }
-          if (res?.account && typeof res.account === 'object') {
-            applyAccountInfo(res.account);
-          }
-          if (typeof res?.error === 'string' && res.error) {
-            state.runtimesError = res.error;
-            if (Array.isArray(res.runtimes) && (res.runtimes.length > 0 || state.containers.length === 0)) {
-              syncRuntimes(res.runtimes);
-            }
           } else {
-            state.runtimesError = null;
-            syncRuntimes(Array.isArray(res?.runtimes) ? res.runtimes : []);
+            if (res?.account && typeof res.account === 'object') {
+              applyAccountInfo(res.account);
+            }
+            if (typeof res?.error === 'string' && res.error) {
+              state.runtimesError = res.error;
+              if (Array.isArray(res.runtimes) && (res.runtimes.length > 0 || state.containers.length === 0)) {
+                syncRuntimes(res.runtimes);
+              }
+            } else {
+              state.runtimesError = null;
+              syncRuntimes(Array.isArray(res?.runtimes) ? res.runtimes : []);
+            }
           }
         } catch (err) {
-          if (epoch !== authSessionEpoch) return;
-          state.runtimesError = err instanceof Error ? err.message : String(err);
+          if (epoch !== authSessionEpoch || mutEpoch !== runtimeMutationEpoch) {
+            stale = true;
+          } else {
+            state.runtimesError = formatRequestError(err);
+          }
         } finally {
           runtimesListInFlight = false;
           state.runtimesLoading = false;
           if (epoch === authSessionEpoch) {
             renderRefreshButton();
-            renderHardware();
-            renderStatusAndCards();
-            renderContainers();
-            syncPollingTimers();
+            if (!stale) {
+              renderHardware();
+              renderStatusAndCards();
+              renderContainers();
+              syncPollingTimers();
+            }
           }
         }
-        if (includeResources && epoch === authSessionEpoch && isSignedIn() && state.containers.length > 0 && isVisible()) {
+        if (pendingRuntimesRefresh && epoch === authSessionEpoch && isSignedIn()) {
+          const nextRefresh = pendingRuntimesRefresh;
+          pendingRuntimesRefresh = null;
+          void refreshRuntimes(nextRefresh);
+          return;
+        }
+        if (!stale && includeResources && epoch === authSessionEpoch && mutEpoch === runtimeMutationEpoch && isSignedIn() && state.containers.length > 0 && isVisible()) {
           await refreshResources();
         }
       }
 
       function resetSignedOutState() {
         authSessionEpoch += 1;
+        runtimeMutationEpoch += 1;
+        pendingRuntimesRefresh = null;
         stopPolling();
+        stopLaunchCountdown();
         state.userEmail = hasWorkerBridge ? '' : 'jecy.demo@gmail.com';
         state.authPending = false;
         state.pendingAuthUrl = null;
@@ -2729,9 +3231,12 @@
         state.containers = [];
         state.runtimesError = null;
         state.runtimesLoading = false;
+        state.launching = false;
         state.resourcesById = Object.create(null);
         state.pendingReleaseIds.clear();
+        state.pendingRestartContainerIds.clear();
         state.restartingIds.clear();
+        state.restartingContainerIds.clear();
         state.releasingIds.clear();
         applyAccountInfo(null);
       }
@@ -2739,6 +3244,7 @@
       function setPreview(mode) {
         state.preview = mode;
         renderStatusAndCards();
+        renderHardware();
         renderConnectivity();
       }
 
@@ -2941,32 +3447,7 @@
       });
 
       $('btn-start-runtime').addEventListener('click', () => {
-        if (hasWorkerBridge) return;
-        const hwObj = getDisplayHardware();
-        if (getHardwareStatus(hwObj) !== 'available') return;
-        const hi = effectiveHighRam(hwObj);
-        const isFree = !hasPaidQuotaAccess();
-        const rateHourly = isFree ? 0 : (hi ? hwObj.rateHiNum : hwObj.rateStdNum);
-        const seq = String(state.nextContainerSeq++).padStart(2, '0');
-        const newId = `colab-${hwObj.id.toLowerCase()}-${seq}`;
-        state.containers.unshift({
-          id: newId,
-          hwId: hwObj.id,
-          hwName: hwObj.name,
-          highRam: hi,
-          rateHourly,
-          freeTier: isFree,
-          startedAt: Date.now(),
-          memKind: hwObj.memKind,
-          cpu: hwObj.id === 'NONE' ? 38 : 26,
-          mem: hwObj.id === 'NONE' ? 42 : 39,
-          disk: 22,
-          accel: hwObj.memKind ? 48 : null,
-          isRemote: false
-        });
-        renderContainers();
-        setPreview('running');
-        showToast(state.lang === 'zh' ? `界面预览：已开启 ${hwObj.name} 容器` : `UI preview: launched ${hwObj.name} container`);
+        void handleStartRuntime();
       });
 
       // Switches
@@ -3049,11 +3530,20 @@
       document.addEventListener('visibilitychange', () => {
         if (!hasWorkerBridge) return;
         if (isVisible() && isSignedIn()) {
+          if (state.launching) {
+            renderLaunchButton(getDisplayHardware());
+            syncLaunchCountdownTimer();
+          }
           syncPollingTimers();
           void refreshRuntimes({ includeResources: true });
         } else {
           stopPolling();
         }
+      });
+
+      window.addEventListener('pagehide', () => {
+        stopPolling();
+        stopLaunchCountdown();
       });
 
       async function initWorkerBridge() {
@@ -3066,10 +3556,16 @@
             state.pendingAuthUrl = null;
             if (payload.signedIn && payload.profile?.email) {
               authSessionEpoch += 1;
+              runtimeMutationEpoch += 1;
+              pendingRuntimesRefresh = null;
               stopPolling();
+              stopLaunchCountdown();
+              state.launching = false;
               state.resourcesById = Object.create(null);
               state.pendingReleaseIds.clear();
+              state.pendingRestartContainerIds.clear();
               state.restartingIds.clear();
+              state.restartingContainerIds.clear();
               state.releasingIds.clear();
               state.userEmail = payload.profile.email;
               applyAuthScopes(payload.profile.scopes);
@@ -3108,6 +3604,8 @@
           }
           if (boot?.signedIn && boot?.profile?.email) {
             authSessionEpoch += 1;
+            runtimeMutationEpoch += 1;
+            pendingRuntimesRefresh = null;
             state.userEmail = boot.profile.email;
             applyAuthScopes(boot.profile.scopes);
             applyAccountInfo(boot.account);

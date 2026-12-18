@@ -13,8 +13,10 @@ import {
 } from './colab-oauth.ts';
 import {
   HIGH_MEM_MACHINES,
+  assignRuntime,
   buildColabUrl,
   computeKernelCounts,
+  generateNotebookHash,
   isTrustedProxyUrl,
   isValidEndpoint,
   listAssignments,
@@ -647,6 +649,574 @@ describe('colab-runtime helpers', () => {
     assert.equal(allowedRel, 0);
     assert.equal(allowedRes.released, false);
     assert.equal(allowedRes.matched, false);
+  });
+
+  test('generateNotebookHash generates unique 44-char Colab notebook hashes', () => {
+    const hashes = new Set<string>();
+    for (let i = 0; i < 12; i += 1) {
+      const nbh = generateNotebookHash();
+      assert.equal(nbh.length, 44);
+      assert.match(nbh, /^[a-zA-Z0-9\-_.]{44}$/);
+      hashes.add(nbh);
+    }
+    assert.equal(hashes.size, 12);
+  });
+
+  test('assignRuntime covers XSRF GET+POST, shape=hm gating, reused GET, and rawSpec null preservation', async () => {
+    const calls: Array<{ url: string; method: string; xsrf: string | null; contentType: string | null; body: string | null }> = [];
+    const fixedNbh = '12345678_1234_4123_8123_1234567890ab........';
+
+    // 1. GET XSRF + POST '{}' success on HIGH_MEM_MACHINES (T4 + highRam -> shape=hm), rawSpec preserves omitted machineShape.
+    const okRes = await assignRuntime({
+      accessToken: 'tok-assign',
+      nbh: fixedNbh,
+      accelerator: 'NVIDIA_TESLA_T4',
+      variant: 'GPU',
+      highRam: true,
+      nowFn: () => 2_000_000,
+      fetchFn: async (input, init) => {
+        const headers = new Headers(init?.headers);
+        calls.push({
+          url: String(input),
+          method: init?.method ?? 'GET',
+          xsrf: headers.get('X-Goog-Colab-Token'),
+          contentType: headers.get('Content-Type'),
+          body: typeof init?.body === 'string' ? init.body : null,
+        });
+        assert.equal(headers.get('Authorization'), 'Bearer tok-assign');
+        assert.equal(headers.get('X-Colab-Client-Agent'), 'colab-cli');
+        if ((init?.method ?? 'GET') === 'GET') {
+          return xssiJson({ token: 'xsrf-assign-1', p: false });
+        }
+        return xssiJson({
+          endpoint: 'm-s-new',
+          accelerator: 'T4',
+          variant: 1,
+          // machineShape intentionally omitted (Proto3 zero / omitted field)
+          runtimeProxyInfo: {
+            url: 'https://8080-m-s-new.prod.colab.dev',
+            token: 'proxy-tok-1',
+            tokenExpiresInSeconds: 1800,
+          },
+        });
+      },
+    });
+    assert.equal(okRes.ok, true);
+    if (okRes.ok) {
+      assert.equal(okRes.reused, undefined);
+      assert.deepEqual(okRes.assignment, {
+        endpoint: 'm-s-new',
+        accelerator: 'T4',
+        variant: 'GPU',
+        machineShape: 0,
+        highRam: false,
+        proxy: {
+          url: 'https://8080-m-s-new.prod.colab.dev',
+          token: 'proxy-tok-1',
+          expiresAt: 3_800_000,
+        },
+      });
+      assert.deepEqual(okRes.rawSpec, {
+        endpoint: 'm-s-new',
+        accelerator: 'T4',
+        variant: 1,
+        machineShape: null,
+      });
+    }
+    assert.equal(calls.length, 2);
+    const parsedGetUrl = new URL(calls[0].url);
+    assert.equal(parsedGetUrl.origin + parsedGetUrl.pathname, 'https://colab.research.google.com/tun/m/assign');
+    assert.equal(parsedGetUrl.searchParams.get('authuser'), '0');
+    assert.equal(parsedGetUrl.searchParams.get('nbh'), fixedNbh);
+    assert.equal(parsedGetUrl.searchParams.get('variant'), 'GPU');
+    assert.equal(parsedGetUrl.searchParams.get('accelerator'), 'T4');
+    assert.equal(parsedGetUrl.searchParams.get('shape'), 'hm');
+    assert.equal(calls[0].method, 'GET');
+    assert.equal(calls[0].xsrf, null);
+    assert.equal(calls[1].url, calls[0].url);
+    assert.equal(calls[1].method, 'POST');
+    assert.equal(calls[1].xsrf, 'xsrf-assign-1');
+    assert.equal(calls[1].contentType, 'application/json');
+    assert.equal(calls[1].body, '{}');
+
+    // 2. shape=hm emitted ONLY for HIGH_MEM_MACHINES with highRam=true; never for single-shape or highRam=false.
+    for (const [accel, highRam, expectShape] of [
+      ['NONE', true, 'hm'],
+      ['T4', true, 'hm'],
+      ['A100', true, 'hm'],
+      ['NONE', false, null],
+      ['T4', false, null],
+      ['A100', false, null],
+      ['L4', true, null],
+      ['G4', true, null],
+      ['H100', true, null],
+      ['V5E1', true, null],
+      ['V6E1', true, null],
+    ] as const) {
+      let seenShape: string | null = 'unset';
+      const shapeRes = await assignRuntime({
+        accessToken: 'tok-shape',
+        accelerator: accel,
+        variant: accel === 'NONE' ? 'DEFAULT' : (accel.startsWith('V') ? 'TPU' : 'GPU'),
+        highRam,
+        fetchFn: async (input, init) => {
+          seenShape = new URL(String(input)).searchParams.get('shape');
+          if ((init?.method ?? 'GET') === 'GET') return xssiJson({ token: 'xsrf-s' });
+          return xssiJson({ endpoint: 'm-s-shape', accelerator: accel });
+        },
+      });
+      assert.equal(shapeRes.ok, true);
+      assert.equal(seenShape, expectShape, `Expected shape=${String(expectShape)} for ${accel} highRam=${String(highRam)}`);
+    }
+
+    // 3. Reused assignment on GET skips POST and preserves omitted rawSpec fields as null.
+    let reusedPostCalls = 0;
+    const reusedRes = await assignRuntime({
+      accessToken: 'tok-reuse',
+      accelerator: 'A100',
+      variant: 'GPU',
+      fetchFn: async (_input, init) => {
+        if ((init?.method ?? 'GET') === 'POST') reusedPostCalls += 1;
+        return xssiJson({
+          endpoint: 'm-s-reused',
+          accelerator: 'A100',
+          // variant & machineShape omitted
+        });
+      },
+    });
+    assert.equal(reusedPostCalls, 0);
+    assert.equal(reusedRes.ok, true);
+    if (reusedRes.ok) {
+      assert.equal(reusedRes.reused, true);
+      assert.equal(reusedRes.assignment.endpoint, 'm-s-reused');
+      assert.equal(reusedRes.assignment.variant, 'DEFAULT');
+      assert.equal(reusedRes.assignment.highRam, false);
+      assert.deepEqual(reusedRes.rawSpec, {
+        endpoint: 'm-s-reused',
+        accelerator: 'A100',
+        variant: null,
+        machineShape: null,
+      });
+    }
+  });
+
+  test('assignRuntime handles 502/503/504 recovery GET, tos fallback, captcha p:true, 412 too_many, and outcome 1|2|5', async () => {
+    // 1. 502 / 503 / 504 on POST triggers single recovery GET with same nbh and succeeds when assigned.
+    for (const status of [502, 503, 504] as const) {
+      const seen: Array<{ url: string; method: string; xsrf: string | null }> = [];
+      let getCount = 0;
+      const recRes = await assignRuntime({
+        accessToken: 'tok-rec',
+        accelerator: 'T4',
+        variant: 'GPU',
+        nowFn: () => 5_000_000,
+        fetchFn: async (input, init) => {
+          const method = init?.method ?? 'GET';
+          const headers = new Headers(init?.headers);
+          seen.push({ url: String(input), method, xsrf: headers.get('X-Goog-Colab-Token') });
+          if (method === 'GET') {
+            getCount += 1;
+            if (getCount === 1) return xssiJson({ token: 'xsrf-r' });
+            return xssiJson({
+              endpoint: `m-s-rec-${status}`,
+              accelerator: 'T4',
+              variant: 1,
+              machineShape: 1,
+            });
+          }
+          return new Response('gateway timeout', { status });
+        },
+      });
+      assert.equal(recRes.ok, true, `Expected HTTP ${status} recovery GET to succeed`);
+      if (recRes.ok) {
+        assert.equal(recRes.reused, true);
+        assert.equal(recRes.assignment.endpoint, `m-s-rec-${status}`);
+        assert.equal(recRes.assignment.highRam, true);
+      }
+      assert.equal(seen.length, 3);
+      assert.equal(seen[0].method, 'GET');
+      assert.equal(seen[1].method, 'POST');
+      assert.equal(seen[2].method, 'GET');
+      assert.equal(seen[2].xsrf, null);
+      assert.equal(seen[2].url, seen[0].url);
+      assert.equal(new URL(seen[2].url).searchParams.get('nbh'), new URL(seen[0].url).searchParams.get('nbh'));
+    }
+
+    // 2. 502/503/504 recovery failure (and GET 502/503/504) falls back to outcome: 'tos'.
+    const tosPostFail = await assignRuntime({
+      accessToken: 'tok-tos',
+      accelerator: 'T4',
+      variant: 'GPU',
+      fetchFn: async (_input, init) => {
+        if ((init?.method ?? 'GET') === 'GET') return xssiJson({ token: 'xsrf-tos' });
+        return new Response('tos', { status: 503 });
+      },
+    });
+    assert.equal(tosPostFail.ok, false);
+    if (!tosPostFail.ok) {
+      assert.equal(tosPostFail.outcome, 'tos');
+      assert.equal(tosPostFail.status, 503);
+    }
+
+    const tosGetFail = await assignRuntime({
+      accessToken: 'tok-tos',
+      accelerator: 'T4',
+      variant: 'GPU',
+      fetchFn: async () => new Response('tos', { status: 504 }),
+    });
+    assert.equal(tosGetFail.ok, false);
+    if (!tosGetFail.ok) {
+      assert.equal(tosGetFail.outcome, 'tos');
+      assert.equal(tosGetFail.status, 504);
+    }
+
+    // 3. p: true returns outcome: 'captcha' with shouldPromptRecaptcha: true without sending POST or bypass.
+    let captchaPosts = 0;
+    const captchaRes = await assignRuntime({
+      accessToken: 'tok-cap',
+      accelerator: 'T4',
+      variant: 'GPU',
+      fetchFn: async (_input, init) => {
+        if ((init?.method ?? 'GET') === 'POST') captchaPosts += 1;
+        return xssiJson({ token: 'xsrf-cap', p: true });
+      },
+    });
+    assert.equal(captchaPosts, 0);
+    assert.equal(captchaRes.ok, false);
+    if (!captchaRes.ok) {
+      assert.equal(captchaRes.outcome, 'captcha');
+      assert.equal(captchaRes.shouldPromptRecaptcha, true);
+    }
+
+    // 4. HTTP 412 -> outcome: 'too_many'.
+    const tooManyRes = await assignRuntime({
+      accessToken: 'tok-412',
+      accelerator: 'T4',
+      variant: 'GPU',
+      fetchFn: async (_input, init) =>
+        (init?.method ?? 'GET') === 'GET' ? xssiJson({ token: 'xsrf-412' }) : new Response('', { status: 412 }),
+    });
+    assert.equal(tooManyRes.ok, false);
+    if (!tooManyRes.ok) {
+      assert.equal(tooManyRes.outcome, 'too_many');
+      assert.equal(tooManyRes.status, 412);
+    }
+
+    // 5. HTTP 200 outcome 1|2 -> 'quota', outcome 5 -> 'denylisted', outcome 4 -> ok.
+    for (const [code, expectedOutcome] of [
+      [1, 'quota'],
+      [2, 'quota'],
+      [5, 'denylisted'],
+    ] as const) {
+      const outcomeRes = await assignRuntime({
+        accessToken: 'tok-out',
+        accelerator: 'A100',
+        variant: 'GPU',
+        fetchFn: async (_input, init) =>
+          (init?.method ?? 'GET') === 'GET'
+            ? xssiJson({ token: 'xsrf-o' })
+            : xssiJson({ outcome: code }, 200),
+      });
+      assert.equal(outcomeRes.ok, false);
+      if (!outcomeRes.ok) {
+        assert.equal(outcomeRes.outcome, expectedOutcome);
+        assert.equal(outcomeRes.status, 200);
+      }
+    }
+
+    const okOutcome4 = await assignRuntime({
+      accessToken: 'tok-o4',
+      accelerator: 'T4',
+      variant: 'GPU',
+      fetchFn: async (_input, init) =>
+        (init?.method ?? 'GET') === 'GET'
+          ? xssiJson({ token: 'xsrf-o4' })
+          : xssiJson({ outcome: 4, endpoint: 'm-s-o4', accelerator: 'T4', variant: 1, machineShape: 0 }),
+    });
+    assert.equal(okOutcome4.ok, true);
+  });
+
+  test('assignRuntime default timeout is 60_000 (GET 20_000, POST 60_000, recovery 15_000) and scales down with smaller timeoutMs', async () => {
+    const origTimeout = AbortSignal.timeout;
+    const recordedMs: number[] = [];
+    AbortSignal.timeout = ((ms: number) => {
+      recordedMs.push(ms);
+      return new AbortController().signal;
+    }) as typeof AbortSignal.timeout;
+
+    try {
+      let getCount = 0;
+      const defaultRes = await assignRuntime({
+        accessToken: 'tok-default-to',
+        accelerator: 'T4',
+        variant: 'GPU',
+        recoveryDelayMs: 0,
+        fetchFn: async (_input, init) => {
+          const method = init?.method ?? 'GET';
+          assert.ok(init?.signal instanceof AbortSignal);
+          if (method === 'GET') {
+            getCount += 1;
+            return getCount === 1
+              ? xssiJson({ token: 'xsrf-default-to' })
+              : xssiJson({ endpoint: 'm-s-default-to', accelerator: 'T4', variant: 1, machineShape: 0 });
+          }
+          throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+        },
+      });
+      assert.equal(defaultRes.ok, true);
+      assert.deepEqual(recordedMs, [20_000, 60_000, 15_000]);
+
+      recordedMs.length = 0;
+      let smallGetCount = 0;
+      const smallRes = await assignRuntime({
+        accessToken: 'tok-small-to',
+        accelerator: 'T4',
+        variant: 'GPU',
+        timeoutMs: 5_000,
+        recoveryDelayMs: 0,
+        fetchFn: async (_input, init) => {
+          const method = init?.method ?? 'GET';
+          if (method === 'GET') {
+            smallGetCount += 1;
+            return smallGetCount === 1
+              ? xssiJson({ token: 'xsrf-small-to' })
+              : xssiJson({ endpoint: 'm-s-small-to', accelerator: 'T4', variant: 1, machineShape: 0 });
+          }
+          throw new DOMException('timed out', 'TimeoutError');
+        },
+      });
+      assert.equal(smallRes.ok, true);
+      assert.deepEqual(recordedMs, [5_000, 5_000, 5_000]);
+    } finally {
+      AbortSignal.timeout = origTimeout;
+    }
+  });
+
+  test('assignRuntime POST throw (TimeoutError/AbortError) recovers immediately or on 2nd GET after 404 with same nbh, while GET throw skips recovery and redacts secrets', async () => {
+    const fixedNbh = '12345678_1234_4123_8123_1234567890ab........';
+
+    // 1. POST throws TimeoutError / AbortError -> immediate recovery GET with the same nbh succeeds.
+    for (const errName of ['TimeoutError', 'AbortError'] as const) {
+      const seen: Array<{ url: string; method: string; xsrf: string | null }> = [];
+      let getCount = 0;
+      const res = await assignRuntime({
+        accessToken: 'tok-post-throw',
+        nbh: fixedNbh,
+        accelerator: 'T4',
+        variant: 'GPU',
+        recoveryDelayMs: 0,
+        fetchFn: async (input, init) => {
+          const method = init?.method ?? 'GET';
+          const headers = new Headers(init?.headers);
+          seen.push({ url: String(input), method, xsrf: headers.get('X-Goog-Colab-Token') });
+          if (method === 'GET') {
+            getCount += 1;
+            if (getCount === 1) return xssiJson({ token: 'xsrf-pt' });
+            return xssiJson({ endpoint: `m-s-rec-${errName}`, accelerator: 'T4', variant: 1, machineShape: 0 });
+          }
+          throw new DOMException('', errName);
+        },
+      });
+      assert.equal(res.ok, true, `Expected recovery for ${errName}`);
+      if (res.ok) {
+        assert.equal(res.reused, true);
+        assert.equal(res.assignment.endpoint, `m-s-rec-${errName}`);
+      }
+      assert.deepEqual(seen.map(c => c.method), ['GET', 'POST', 'GET']);
+      assert.equal(seen[2].url, seen[0].url);
+      assert.equal(new URL(seen[2].url).searchParams.get('nbh'), fixedNbh);
+      assert.equal(seen[2].xsrf, null);
+    }
+
+    // 2. POST throws -> first recovery GET returns 404 -> second follow-up GET succeeds (with recoveryDelayMs: 0).
+    const retryCalls: Array<{ url: string; method: string; xsrf: string | null }> = [];
+    let retryGetCount = 0;
+    const retryRes = await assignRuntime({
+      accessToken: 'tok-post-retry',
+      nbh: fixedNbh,
+      accelerator: 'A100',
+      variant: 'GPU',
+      highRam: true,
+      recoveryDelayMs: 0,
+      fetchFn: async (input, init) => {
+        const method = init?.method ?? 'GET';
+        const headers = new Headers(init?.headers);
+        retryCalls.push({ url: String(input), method, xsrf: headers.get('X-Goog-Colab-Token') });
+        if (method === 'GET') {
+          retryGetCount += 1;
+          if (retryGetCount === 1) return xssiJson({ token: 'xsrf-retry' });
+          if (retryGetCount === 2) return new Response('not found', { status: 404 });
+          return xssiJson({ endpoint: 'm-s-rec-second', accelerator: 'A100', variant: 1, machineShape: 1 });
+        }
+        throw new DOMException('timed out', 'TimeoutError');
+      },
+    });
+    assert.equal(retryRes.ok, true);
+    if (retryRes.ok) {
+      assert.equal(retryRes.reused, true);
+      assert.equal(retryRes.assignment.endpoint, 'm-s-rec-second');
+      assert.equal(retryRes.assignment.highRam, true);
+    }
+    assert.deepEqual(retryCalls.map(c => c.method), ['GET', 'POST', 'GET', 'GET']);
+    assert.equal(retryCalls[2].url, retryCalls[0].url);
+    assert.equal(retryCalls[3].url, retryCalls[0].url);
+    assert.equal(new URL(retryCalls[3].url).searchParams.get('nbh'), fixedNbh);
+    assert.equal(retryCalls[2].xsrf, null);
+    assert.equal(retryCalls[3].xsrf, null);
+
+    // 3. POST throws with empty TimeoutError message + non-retryable recovery GET (200 without endpoint) -> stops after 1 probe with clean message.
+    let nonRetryCalls = 0;
+    const nonRetryRes = await assignRuntime({
+      accessToken: 'tok-non-retry',
+      accelerator: 'T4',
+      variant: 'GPU',
+      recoveryDelayMs: 0,
+      fetchFn: async (_input, init) => {
+        nonRetryCalls += 1;
+        if ((init?.method ?? 'GET') === 'GET') return xssiJson({ token: 'xsrf-again' });
+        throw new DOMException('', 'TimeoutError');
+      },
+    });
+    assert.equal(nonRetryCalls, 3);
+    assert.equal(nonRetryRes.ok, false);
+    if (!nonRetryRes.ok) {
+      assert.equal(nonRetryRes.outcome, 'error');
+      assert.equal(nonRetryRes.error, 'Request timed out');
+    }
+
+    // 4. GET XSRF preflight throws (postAttempted === false) -> NO recovery GET, redacted error (no accessToken/Bearer/nbh/query secret).
+    const secretAccessToken = 'ya29.assign-preflight-secret-access-token';
+    const secretNbh = '12345678_1234_4123_8123_preflightnbh........';
+    let preflightCalls = 0;
+    const preflightRes = await assignRuntime({
+      accessToken: secretAccessToken,
+      nbh: secretNbh,
+      accelerator: 'T4',
+      variant: 'GPU',
+      recoveryDelayMs: 0,
+      fetchFn: async () => {
+        preflightCalls += 1;
+        throw new Error(
+          `GET failed Authorization: Bearer ${secretAccessToken} raw=${secretAccessToken} ` +
+          `https://user:pass@colab.research.google.com/tun/m/assign?nbh=${secretNbh}&token=query-secret-val&access_token=q-at-val ` +
+          `X-Goog-Colab-Token: xsrf-preflight-leak`
+        );
+      },
+    });
+    assert.equal(preflightCalls, 1);
+    assert.equal(preflightRes.ok, false);
+    if (!preflightRes.ok) {
+      assert.equal(preflightRes.outcome, 'error');
+      assert.equal(preflightRes.error.includes(secretAccessToken), false);
+      assert.equal(preflightRes.error.includes(secretNbh), false);
+      assert.equal(preflightRes.error.includes('query-secret-val'), false);
+      assert.equal(preflightRes.error.includes('q-at-val'), false);
+      assert.equal(preflightRes.error.includes('xsrf-preflight-leak'), false);
+      assert.equal(preflightRes.error.includes('user:pass'), false);
+      assert.equal(/Bearer\s+(?!\[redacted\])/i.test(preflightRes.error), false);
+      assert.match(preflightRes.error, /\[redacted\]/);
+    }
+
+    // 5. POST throws + both recovery GETs 404 -> redacts accessToken, xsrfToken, and nbh.
+    const secretXsrf = 'xsrf-post-fail-secret-987654';
+    let postFailCalls = 0;
+    const postFailRes = await assignRuntime({
+      accessToken: secretAccessToken,
+      nbh: secretNbh,
+      accelerator: 'T4',
+      variant: 'GPU',
+      recoveryDelayMs: 0,
+      fetchFn: async (_input, init) => {
+        postFailCalls += 1;
+        if ((init?.method ?? 'GET') === 'GET') {
+          return postFailCalls === 1 ? xssiJson({ token: secretXsrf }) : new Response('not found', { status: 404 });
+        }
+        throw new Error(`POST error tok=${secretAccessToken} xsrf=${secretXsrf} nbh=${secretNbh}`);
+      },
+    });
+    assert.equal(postFailCalls, 4);
+    assert.equal(postFailRes.ok, false);
+    if (!postFailRes.ok) {
+      assert.equal(postFailRes.outcome, 'error');
+      assert.equal(postFailRes.error.includes(secretAccessToken), false);
+      assert.equal(postFailRes.error.includes(secretXsrf), false);
+      assert.equal(postFailRes.error.includes(secretNbh), false);
+    }
+  });
+
+  test('assignRuntime POST 503 with recovery GET 404 issues only 1 recovery GET and returns tos', async () => {
+    const methods: string[] = [];
+    let getCount = 0;
+    const res = await assignRuntime({
+      accessToken: 'tok-503-404',
+      accelerator: 'T4',
+      variant: 'GPU',
+      recoveryDelayMs: 0,
+      fetchFn: async (_input, init) => {
+        const method = init?.method ?? 'GET';
+        methods.push(method);
+        if (method === 'GET') {
+          getCount += 1;
+          return getCount === 1 ? xssiJson({ token: 'xsrf-503' }) : new Response('not found', { status: 404 });
+        }
+        return new Response('unavailable', { status: 503 });
+      },
+    });
+    assert.deepEqual(methods, ['GET', 'POST', 'GET']);
+    assert.equal(res.ok, false);
+    if (!res.ok) {
+      assert.equal(res.outcome, 'tos');
+      assert.equal(res.status, 503);
+    }
+  });
+
+  test('assignRuntime real AbortSignal.timeout triggers recovery GET using a fresh non-aborted signal', async () => {
+    let getCount = 0;
+    let postSignal: AbortSignal | undefined;
+    let recoverySignal: AbortSignal | undefined;
+
+    const res = await assignRuntime({
+      accessToken: 'tok-real-timeout',
+      accelerator: 'T4',
+      variant: 'GPU',
+      timeoutMs: 25,
+      recoveryDelayMs: 0,
+      fetchFn: async (_input, init) => {
+        const method = init?.method ?? 'GET';
+        const signal = init?.signal ?? undefined;
+        assert.ok(signal instanceof AbortSignal, `Expected AbortSignal on ${method}`);
+        if (method === 'GET') {
+          getCount += 1;
+          if (getCount === 1) {
+            assert.equal(signal.aborted, false);
+            return xssiJson({ token: 'xsrf-real-to' });
+          }
+          recoverySignal = signal;
+          assert.equal(signal.aborted, false);
+          return xssiJson({ endpoint: 'm-s-real-to', accelerator: 'T4', variant: 1, machineShape: 0 });
+        }
+        postSignal = signal;
+        return await new Promise<Response>((_resolve, reject) => {
+          if (signal.aborted) {
+            reject(signal.reason);
+            return;
+          }
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        });
+      },
+    });
+
+    assert.equal(getCount, 2);
+    assert.ok(postSignal);
+    assert.equal(postSignal.aborted, true);
+    assert.ok(recoverySignal);
+    assert.notEqual(recoverySignal, postSignal);
+    assert.equal(recoverySignal.aborted, false);
+    assert.equal(res.ok, true);
+    if (res.ok) {
+      assert.equal(res.reused, true);
+      assert.equal(res.assignment.endpoint, 'm-s-real-to');
+    }
   });
 });
 
@@ -1518,6 +2088,1193 @@ describe('colab worker handlers', () => {
       assertNoUndefinedValues(boot);
     } finally {
       await signedWorker.deactivate();
+    }
+  });
+
+  test('runtimes.start normalizes accelerator/variant, clamps highRam (single-shape and 0-CU free), caches proxy in memory, and falls back when /assignments lags', async () => {
+    const now = 1_700_000_000_000;
+
+    // 1. Paid account: CPU -> NONE/DEFAULT + shape=hm + /assignments lag fallback + proxy secret stripping & memory cache.
+    const assignRequests: URL[] = [];
+    let assignmentsCalls = 0;
+    let lagAssignments = true;
+    const active: Array<{ endpoint: string; accelerator: string; variant: number; machineShape: number }> = [];
+    const host1 = makeSignedInHost({
+      expiresAt: now + 86_400_000,
+      storage: { 'colab.settings': { hw: 'T4', highRam: true, allowSpecMismatch: false } },
+    });
+    const w1 = await mountWorker(
+      {
+        default: createWorkerRuntime({
+          nowFn: () => now,
+          fetchFn: async (input, init) => {
+            const url = String(input);
+            const method = init?.method ?? 'GET';
+            const headers = new Headers(init?.headers);
+            if (url.includes('/tun/m/ccu-info')) {
+              return xssiJson({ currentBalance: 50, eligibleGpus: ['T4', 'L4', 'A100'], eligibleTpus: ['v5e-1'], assignmentsCount: active.length });
+            }
+            if (url.includes('/tun/m/assignments')) {
+              assignmentsCalls += 1;
+              if (lagAssignments) return xssiJson({ assignments: [] });
+              return xssiJson({
+                assignments: active.map(item => ({
+                  ...item,
+                  runtimeProxyInfo: {
+                    url: `https://8080-${item.endpoint}.prod.colab.dev`,
+                    token: `listed-secret-${item.endpoint}`,
+                    tokenExpiresInSeconds: 3600,
+                  },
+                })),
+              });
+            }
+            if (url.includes('/tun/m/assign')) {
+              const parsed = new URL(url);
+              if (method === 'GET') {
+                assignRequests.push(parsed);
+                return xssiJson({ token: 'xsrf-start' });
+              }
+              const accel = parsed.searchParams.get('accelerator') ?? 'NONE';
+              const variantStr = parsed.searchParams.get('variant') ?? 'DEFAULT';
+              const shape = parsed.searchParams.get('shape');
+              const ep = `m-s-${accel.toLowerCase()}`;
+              const variantNum = variantStr === 'GPU' ? 1 : variantStr === 'TPU' ? 2 : 0;
+              const machineShape = shape === 'hm' ? 1 : 0;
+              active.push({ endpoint: ep, accelerator: accel, variant: variantNum, machineShape });
+              return xssiJson({
+                endpoint: ep,
+                accelerator: accel,
+                variant: variantNum,
+                machineShape,
+                runtimeProxyInfo: {
+                  url: `https://8080-${ep}.prod.colab.dev`,
+                  token: `assign-secret-${ep}`,
+                  tokenExpiresInSeconds: 1800,
+                },
+              });
+            }
+            if (url === 'https://8080-m-s-none.prod.colab.dev/api/colab/resources') {
+              assert.equal(headers.get('X-Colab-Runtime-Proxy-Token'), 'assign-secret-m-s-none');
+              return xssiJson({
+                memory: { totalBytes: 51_000_000_000, freeBytes: 40_000_000_000 },
+                disks: [{ filesystem: { label: 'kernel', totalBytes: 100_000_000_000, usedBytes: 10_000_000_000 } }],
+                gpus: [],
+              });
+            }
+            if (url === 'https://8080-m-s-none.prod.colab.dev/api/kernels') {
+              assert.equal(headers.get('X-Colab-Runtime-Proxy-Token'), 'assign-secret-m-s-none');
+              return xssiJson([]);
+            }
+            return new Response('', { status: 404 });
+          },
+        }),
+      },
+      { host: host1 }
+    );
+
+    try {
+      const cpuStart = (await w1.request('colab.runtimes.start', { hw: 'cpu', highRam: true })) as {
+        ok: boolean;
+        runtime: { id: string; accelerator: string; variant: string; highRam: boolean; firstSeenAt: number; colabUrl: string };
+        runtimes: Array<{ id: string }>;
+        account: { cuBalance: number };
+      };
+      assert.equal(cpuStart.ok, true);
+      assert.equal(cpuStart.runtime.id, 'm-s-none');
+      assert.equal(cpuStart.runtime.accelerator, 'NONE');
+      assert.equal(cpuStart.runtime.variant, 'DEFAULT');
+      assert.equal(cpuStart.runtime.highRam, true);
+      assert.equal(cpuStart.runtime.firstSeenAt, now);
+      assert.equal(cpuStart.runtime.colabUrl, buildColabUrl('m-s-none'));
+      assert.deepEqual(cpuStart.runtimes.map(r => r.id), ['m-s-none']);
+      assert.equal(cpuStart.account.cuBalance, 50);
+      assert.equal(assignRequests[0].searchParams.get('accelerator'), 'NONE');
+      assert.equal(assignRequests[0].searchParams.get('variant'), 'DEFAULT');
+      assert.equal(assignRequests[0].searchParams.get('shape'), 'hm');
+      // Proxy secrets must never leak in start RPC response.
+      const serialized = JSON.stringify(cpuStart);
+      assert.equal(serialized.includes('assign-secret-m-s-none'), false);
+      assert.equal(serialized.includes('prod.colab.dev'), false);
+      assertNoUndefinedValues(cpuStart);
+
+      // Proxy from /assign must be cached in memory even though /assignments lagged:
+      // calling resources right away must NOT trigger an extra /assignments call.
+      const beforeResListCalls = assignmentsCalls;
+      const resCached = (await w1.request('colab.runtimes.resources', { ids: ['m-s-none'] })) as {
+        resources: Record<string, { memoryUsedBytes: number; kernelCount: number }>;
+      };
+      assert.equal(assignmentsCalls, beforeResListCalls);
+      assert.equal(resCached.resources['m-s-none'].memoryUsedBytes, 11_000_000_000);
+      assert.equal(resCached.resources['m-s-none'].kernelCount, 0);
+
+      // Single-shape TPU/GPU (v5e-1 and L4) with highRam: true clamps shape=hm off.
+      lagAssignments = false;
+      const tpuStart = (await w1.request('colab.runtimes.start', { hw: 'v5e-1', highRam: true })) as {
+        ok: boolean;
+        runtime: { id: string; accelerator: string; variant: string; highRam: boolean };
+      };
+      assert.equal(tpuStart.ok, true);
+      assert.equal(tpuStart.runtime.accelerator, 'V5E1');
+      assert.equal(tpuStart.runtime.variant, 'TPU');
+      assert.equal(tpuStart.runtime.highRam, false);
+      assert.equal(assignRequests[1].searchParams.get('accelerator'), 'V5E1');
+      assert.equal(assignRequests[1].searchParams.get('variant'), 'TPU');
+      assert.equal(assignRequests[1].searchParams.has('shape'), false);
+
+      const l4Start = (await w1.request('colab.runtimes.start', { hw: 'nvidia_l4', highRam: true })) as {
+        ok: boolean;
+        runtime: { accelerator: string; variant: string; highRam: boolean };
+      };
+      assert.equal(l4Start.ok, true);
+      assert.equal(l4Start.runtime.accelerator, 'L4');
+      assert.equal(l4Start.runtime.variant, 'GPU');
+      assert.equal(l4Start.runtime.highRam, false);
+      assert.equal(assignRequests[2].searchParams.has('shape'), false);
+    } finally {
+      await w1.deactivate();
+    }
+
+    // 2. 0-CU free account with settings default highRam: true clamps effective highRam to false unless explicitly overridden.
+    const freeAssignUrls: URL[] = [];
+    const hostFree = makeSignedInHost({
+      expiresAt: now + 86_400_000,
+      storage: { 'colab.settings': { hw: 'T4', highRam: true, allowSpecMismatch: false } },
+    });
+    const wFree = await mountWorker(
+      {
+        default: createWorkerRuntime({
+          nowFn: () => now,
+          fetchFn: async (input, init) => {
+            const url = String(input);
+            const method = init?.method ?? 'GET';
+            if (url.includes('/tun/m/ccu-info')) {
+              return xssiJson({ currentBalance: 0, eligibleGpus: ['T4'], consumptionRateHourly: 0, assignmentsCount: 0 });
+            }
+            if (url.includes('/tun/m/assignments')) {
+              return xssiJson({ assignments: [] });
+            }
+            if (url.includes('/tun/m/assign')) {
+              const parsed = new URL(url);
+              if (method === 'GET') {
+                freeAssignUrls.push(parsed);
+                return xssiJson({ token: 'xsrf-free' });
+              }
+              return xssiJson({
+                endpoint: 'm-s-free-t4',
+                accelerator: 'T4',
+                variant: 1,
+                machineShape: parsed.searchParams.get('shape') === 'hm' ? 1 : 0,
+              });
+            }
+            return new Response('', { status: 404 });
+          },
+        }),
+      },
+      { host: hostFree }
+    );
+    try {
+      // Uses settings default highRam: true -> clamped to false for 0-CU free account!
+      const clampedStart = (await wFree.request('colab.runtimes.start', { hw: 'T4' })) as {
+        ok: boolean;
+        runtime: { accelerator: string; highRam: boolean };
+      };
+      assert.equal(clampedStart.ok, true);
+      assert.equal(clampedStart.runtime.accelerator, 'T4');
+      assert.equal(clampedStart.runtime.highRam, false);
+      assert.equal(freeAssignUrls[0].searchParams.has('shape'), false);
+
+      // Explicit highRam: true overrides settings-default clamping.
+      const explicitStart = (await wFree.request('colab.runtimes.start', { hw: 'T4', highRam: true })) as {
+        ok: boolean;
+        runtime: { highRam: boolean };
+      };
+      assert.equal(explicitStart.ok, true);
+      assert.equal(explicitStart.runtime.highRam, true);
+      assert.equal(freeAssignUrls[1].searchParams.get('shape'), 'hm');
+    } finally {
+      await wFree.deactivate();
+    }
+  });
+
+  test('runtimes.start handles mismatch auto-release vs allowSpecMismatch:true and assign failure outcomes', async () => {
+    const now = 1_700_000_000_000;
+    let mode: 'mismatch_post' | 'mismatch_omitted_shape' | 'captcha' | 'too_many' | 'tos' | 'quota' | 'denylisted' = 'mismatch_post';
+    let unassignCount = 0;
+    let active: Array<{ endpoint: string; accelerator: string; variant: number; machineShape: number }> = [];
+
+    const host = makeSignedInHost({ expiresAt: now + 86_400_000 });
+    const worker = await mountWorker(
+      {
+        default: createWorkerRuntime({
+          nowFn: () => now,
+          fetchFn: async (input, init) => {
+            const url = String(input);
+            const method = init?.method ?? 'GET';
+            if (url.includes('/tun/m/ccu-info')) {
+              return xssiJson({ currentBalance: 80, eligibleGpus: ['T4', 'A100'], assignmentsCount: active.length });
+            }
+            if (url.includes('/tun/m/assignments')) {
+              return xssiJson({ assignments: active });
+            }
+            if (url.includes('/tun/m/unassign/')) {
+              if (method === 'GET') return xssiJson({ token: 'xsrf-unassign' });
+              unassignCount += 1;
+              active = active.filter(item => !url.includes(`/unassign/${item.endpoint}`));
+              return new Response(null, { status: 204 });
+            }
+            if (url.includes('/tun/m/assign')) {
+              if (mode === 'captcha') {
+                return xssiJson({ token: 'xsrf-cap', p: true });
+              }
+              if (method === 'GET') {
+                return xssiJson({ token: 'xsrf-assign' });
+              }
+              if (mode === 'too_many') return new Response('', { status: 412 });
+              if (mode === 'tos') return new Response('unavailable', { status: 503 });
+              if (mode === 'quota') return xssiJson({ outcome: 1 }, 200);
+              if (mode === 'denylisted') return xssiJson({ outcome: 5 }, 200);
+              if (mode === 'mismatch_omitted_shape') {
+                active = [{ endpoint: 'm-s-omit', accelerator: 'T4', variant: 1, machineShape: 0 }];
+                return xssiJson({
+                  endpoint: 'm-s-omit',
+                  accelerator: 'T4',
+                  variant: 1,
+                  // machineShape omitted -> verifyOrReleaseAssignment consults /assignments
+                });
+              }
+              active = [{ endpoint: 'm-s-wrong', accelerator: 'T4', variant: 1, machineShape: 0 }];
+              return xssiJson({
+                endpoint: 'm-s-wrong',
+                accelerator: 'T4',
+                variant: 1,
+                machineShape: 0,
+                runtimeProxyInfo: {
+                  url: 'https://8080-m-s-wrong.prod.colab.dev',
+                  token: 'wrong-proxy-tok',
+                  tokenExpiresInSeconds: 3600,
+                },
+              });
+            }
+            return new Response('', { status: 404 });
+          },
+        }),
+      },
+      { host }
+    );
+
+    try {
+      // 1. Mismatch auto-release when allowSpecMismatch is false.
+      mode = 'mismatch_post';
+      const mismatchRes = (await worker.request('colab.runtimes.start', {
+        hw: 'A100',
+        highRam: true,
+        allowSpecMismatch: false,
+      })) as {
+        ok: boolean;
+        released: boolean;
+        outcome: string;
+        mismatchReason: string;
+        actualSpec: { endpoint: string; accelerator: string; variant: string; highRam: boolean };
+        runtimes: unknown[];
+        account: { cuBalance: number };
+        error: string;
+      };
+      assert.equal(unassignCount, 1);
+      assert.equal(mismatchRes.ok, false);
+      assert.equal(mismatchRes.released, true);
+      assert.equal(mismatchRes.outcome, 'mismatch');
+      assert.match(mismatchRes.mismatchReason, /Accelerator mismatch/i);
+      assert.deepEqual(mismatchRes.actualSpec, {
+        endpoint: 'm-s-wrong',
+        accelerator: 'T4',
+        variant: 'GPU',
+        highRam: false,
+      });
+      assert.deepEqual(mismatchRes.runtimes, []);
+      assert.equal(mismatchRes.account.cuBalance, 80);
+      assertNoUndefinedValues(mismatchRes);
+
+      // Released runtime must not remain in proxyCache.
+      const resAfterRelease = (await worker.request('colab.runtimes.resources')) as {
+        resources: Record<string, unknown>;
+      };
+      assert.deepEqual(resAfterRelease.resources, {});
+
+      // 2. Omitted machineShape on POST /assign falls back to /assignments and auto-releases on highRam mismatch.
+      mode = 'mismatch_omitted_shape';
+      const omittedMismatch = (await worker.request('colab.runtimes.start', {
+        hw: 'T4',
+        highRam: true,
+        allowSpecMismatch: false,
+      })) as {
+        ok: boolean;
+        released: boolean;
+        outcome: string;
+        mismatchReason: string;
+        actualSpec: { highRam: boolean };
+      };
+      assert.equal(unassignCount, 2);
+      assert.equal(omittedMismatch.ok, false);
+      assert.equal(omittedMismatch.released, true);
+      assert.equal(omittedMismatch.outcome, 'mismatch');
+      assert.match(omittedMismatch.mismatchReason, /High-RAM mismatch/i);
+      assert.equal(omittedMismatch.actualSpec.highRam, false);
+
+      // 3. allowSpecMismatch: true keeps runtime without calling unassign and returns notice.
+      mode = 'mismatch_post';
+      const allowedRes = (await worker.request('colab.runtimes.start', {
+        hw: 'A100',
+        highRam: true,
+        allowSpecMismatch: true,
+      })) as {
+        ok: boolean;
+        runtime: { id: string; accelerator: string; highRam: boolean };
+        notice?: string;
+      };
+      assert.equal(unassignCount, 2);
+      assert.equal(allowedRes.ok, true);
+      assert.equal(allowedRes.runtime.id, 'm-s-wrong');
+      assert.equal(allowedRes.runtime.accelerator, 'T4');
+      assert.match(allowedRes.notice ?? '', /Allowed mismatch:/);
+      assertNoUndefinedValues(allowedRes);
+
+      // 4. Error outcomes propagated cleanly.
+      mode = 'captcha';
+      const cap = (await worker.request('colab.runtimes.start', { hw: 'T4' })) as {
+        ok: boolean;
+        outcome: string;
+        shouldPromptRecaptcha?: boolean;
+      };
+      assert.equal(cap.ok, false);
+      assert.equal(cap.outcome, 'captcha');
+      assert.equal(cap.shouldPromptRecaptcha, true);
+
+      mode = 'too_many';
+      const tm = (await worker.request('colab.runtimes.start', { hw: 'T4' })) as { ok: boolean; outcome: string; status: number };
+      assert.equal(tm.ok, false);
+      assert.equal(tm.outcome, 'too_many');
+      assert.equal(tm.status, 412);
+
+      mode = 'tos';
+      const tos = (await worker.request('colab.runtimes.start', { hw: 'T4' })) as { ok: boolean; outcome: string; status: number };
+      assert.equal(tos.ok, false);
+      assert.equal(tos.outcome, 'tos');
+      assert.equal(tos.status, 503);
+
+      mode = 'quota';
+      const quota = (await worker.request('colab.runtimes.start', { hw: 'T4' })) as { ok: boolean; outcome: string; status: number };
+      assert.equal(quota.ok, false);
+      assert.equal(quota.outcome, 'quota');
+      assert.equal(quota.status, 200);
+
+      mode = 'denylisted';
+      const deny = (await worker.request('colab.runtimes.start', { hw: 'T4' })) as { ok: boolean; outcome: string; status: number };
+      assert.equal(deny.ok, false);
+      assert.equal(deny.outcome, 'denylisted');
+      assert.equal(deny.status, 200);
+    } finally {
+      await worker.deactivate();
+    }
+  });
+
+  test('runtimes.release handles 2xx/404/500, prunes proxyCache & firstSeenAtMap, and syncs runtimes & account', async () => {
+    let now = 1_700_000_000_000;
+    let active = ['m-1', 'm-2'];
+    let cuBalance = 75;
+    let unassignMode: '200_json' | '204' | '404' | '500' = '200_json';
+
+    const host = makeSignedInHost({ expiresAt: now + 86_400_000 });
+    const worker = await mountWorker(
+      {
+        default: createWorkerRuntime({
+          nowFn: () => now,
+          fetchFn: async (input, init) => {
+            const url = String(input);
+            const method = init?.method ?? 'GET';
+            if (url.includes('/tun/m/ccu-info')) {
+              return xssiJson({ currentBalance: cuBalance, eligibleGpus: ['T4'], assignmentsCount: active.length });
+            }
+            if (url.includes('/tun/m/assignments')) {
+              return xssiJson({
+                assignments: active.map(ep => ({
+                  endpoint: ep,
+                  accelerator: 'T4',
+                  variant: 1,
+                  machineShape: 0,
+                  runtimeProxyInfo: {
+                    url: `https://8080-${ep}.prod.colab.dev`,
+                    token: `ptok-${ep}`,
+                    tokenExpiresInSeconds: 3600,
+                  },
+                })),
+              });
+            }
+            if (url.includes('/tun/m/unassign/')) {
+              if (unassignMode === '404') return new Response('not found', { status: 404 });
+              if (method === 'GET') return xssiJson({ token: 'xsrf-rel' });
+              if (unassignMode === '500') return new Response('server error', { status: 500 });
+              const target = active.find(ep => url.includes(`/unassign/${ep}`));
+              if (target) active = active.filter(ep => ep !== target);
+              return unassignMode === '200_json' ? xssiJson({ status: 'ok' }) : new Response(null, { status: 204 });
+            }
+            if (url.endsWith('/api/colab/resources')) {
+              return xssiJson({ memory: { totalBytes: 1000, freeBytes: 400 }, disks: [], gpus: [] });
+            }
+            if (url.endsWith('/api/kernels')) {
+              return xssiJson([]);
+            }
+            return new Response('', { status: 404 });
+          },
+        }),
+      },
+      { host }
+    );
+
+    try {
+      const initial = (await worker.request('colab.runtimes.list')) as {
+        runtimes: Array<{ id: string; firstSeenAt: number }>;
+      };
+      assert.deepEqual(initial.runtimes.map(r => r.id), ['m-1', 'm-2']);
+      assert.equal(initial.runtimes[0].firstSeenAt, now);
+
+      // 1. 200 JSON release prunes m-1 caches and returns synced runtimes + account.
+      cuBalance = 74;
+      unassignMode = '200_json';
+      const rel200 = (await worker.request('colab.runtimes.release', { id: 'm-1' })) as {
+        ok: boolean;
+        runtimes: Array<{ id: string }>;
+        account: { cuBalance: number; assignmentsCount: number };
+      };
+      assert.equal(rel200.ok, true);
+      assert.deepEqual(rel200.runtimes.map(r => r.id), ['m-2']);
+      assert.equal(rel200.account.cuBalance, 74);
+      assert.equal(rel200.account.assignmentsCount, 1);
+      assertNoUndefinedValues(rel200);
+
+      // m-1 was pruned from proxyCache -> resources() without ids queries only m-2, and m-1 reappears with new firstSeenAt.
+      const resAfter200 = (await worker.request('colab.runtimes.resources')) as { resources: Record<string, unknown> };
+      assert.deepEqual(Object.keys(resAfter200.resources), ['m-2']);
+
+      now += 30_000;
+      active = ['m-1', 'm-2'];
+      const relisted = (await worker.request('colab.runtimes.list')) as {
+        runtimes: Array<{ id: string; firstSeenAt: number }>;
+      };
+      assert.equal(relisted.runtimes.find(r => r.id === 'm-1')?.firstSeenAt, now);
+      assert.equal(relisted.runtimes.find(r => r.id === 'm-2')?.firstSeenAt, now - 30_000);
+
+      // 2. 500 failure does NOT prune proxyCache or firstSeenAtMap.
+      unassignMode = '500';
+      const rel500 = (await worker.request('colab.runtimes.release', { id: 'm-2' })) as { ok: boolean; error?: string };
+      assert.equal(rel500.ok, false);
+      assert.match(rel500.error ?? '', /500/);
+      const resAfter500 = (await worker.request('colab.runtimes.resources', { ids: ['m-2'] })) as {
+        resources: Record<string, { memoryUsedBytes?: number }>;
+      };
+      assert.equal(resAfter500.resources['m-2'].memoryUsedBytes, 600);
+
+      // 3. 404 release returns ok: false, prunes m-2 caches, and syncs runtimes & account.
+      cuBalance = 73;
+      unassignMode = '404';
+      active = ['m-1'];
+      const rel404 = (await worker.request('colab.runtimes.release', { id: 'm-2' })) as {
+        ok: boolean;
+        runtimes: Array<{ id: string }>;
+        account: { cuBalance: number; assignmentsCount: number };
+        error?: string;
+      };
+      assert.equal(rel404.ok, false);
+      assert.match(rel404.error ?? '', /404/);
+      assert.deepEqual(rel404.runtimes.map(r => r.id), ['m-1']);
+      assert.equal(rel404.account.cuBalance, 73);
+      assert.equal(rel404.account.assignmentsCount, 1);
+
+      const resAfter404 = (await worker.request('colab.runtimes.resources')) as { resources: Record<string, unknown> };
+      assert.deepEqual(Object.keys(resAfter404.resources), ['m-1']);
+    } finally {
+      await worker.deactivate();
+    }
+  });
+
+  test('runtimes.restart preserves kernel-only restart and runtimes.restartContainer covers rebuild, release abort, and post-release failure', async () => {
+    let now = 1_700_000_000_000;
+    let cuBalance = 90;
+    let active: Array<{ endpoint: string; accelerator: string; variant: number; machineShape: number; proxyToken: string }> = [
+      { endpoint: 'm-old', accelerator: 'A100', variant: 1, machineShape: 1, proxyToken: 'ptok-old' },
+    ];
+    let unassignCount = 0;
+    let assignCount = 0;
+    let kernelRestartCount = 0;
+    let unassignBehavior: 'ok' | '404' | '500' = 'ok';
+    let assignBehavior: 'ok' | '412' | 'mismatch' = 'ok';
+    const seenAssignUrls: URL[] = [];
+    const seenEvents: string[] = [];
+
+    const host = makeSignedInHost({
+      expiresAt: now + 86_400_000,
+      // Settings differ from m-old (A100 + highRam:true) to verify restartContainer preserves existing runtime spec.
+      storage: { 'colab.settings': { hw: 'T4', highRam: false, allowSpecMismatch: false } },
+    });
+
+    const worker = await mountWorker(
+      {
+        default: createWorkerRuntime({
+          nowFn: () => now,
+          fetchFn: async (input, init) => {
+            const url = String(input);
+            const method = init?.method ?? 'GET';
+            const headers = new Headers(init?.headers);
+
+            if (url.includes('/tun/m/ccu-info')) {
+              return xssiJson({ currentBalance: cuBalance, eligibleGpus: ['T4', 'A100'], assignmentsCount: active.length });
+            }
+            if (url.includes('/tun/m/assignments')) {
+              return xssiJson({
+                assignments: active.map(item => ({
+                  endpoint: item.endpoint,
+                  accelerator: item.accelerator,
+                  variant: item.variant,
+                  machineShape: item.machineShape,
+                  runtimeProxyInfo: {
+                    url: `https://8080-${item.endpoint}.prod.colab.dev`,
+                    token: item.proxyToken,
+                    tokenExpiresInSeconds: 3600,
+                  },
+                })),
+              });
+            }
+            if (url.includes('/tun/m/unassign/')) {
+              if (unassignBehavior === '404' && url.includes('/unassign/m-ghost')) {
+                seenEvents.push('unassign:404');
+                active = active.filter(item => !url.includes(`/unassign/${item.endpoint}`));
+                return new Response('gone', { status: 404 });
+              }
+              if (method === 'GET') return xssiJson({ token: 'xsrf-un' });
+              if (unassignBehavior === '500') {
+                seenEvents.push('unassign:500');
+                return new Response('boom', { status: 500 });
+              }
+              unassignCount += 1;
+              seenEvents.push('unassign:ok');
+              active = active.filter(item => !url.includes(`/unassign/${item.endpoint}`));
+              return new Response(null, { status: 204 });
+            }
+            if (url.includes('/tun/m/assign')) {
+              const parsed = new URL(url);
+              if (method === 'GET') {
+                seenAssignUrls.push(parsed);
+                return xssiJson({ token: 'xsrf-as' });
+              }
+              assignCount += 1;
+              seenEvents.push('assign');
+              if (assignBehavior === '412') return new Response('', { status: 412 });
+              if (assignBehavior === 'mismatch') {
+                active.push({ endpoint: 'm-bad', accelerator: 'T4', variant: 1, machineShape: 0, proxyToken: 'ptok-bad' });
+                return xssiJson({ endpoint: 'm-bad', accelerator: 'T4', variant: 1, machineShape: 0 });
+              }
+              const accel = parsed.searchParams.get('accelerator') ?? 'NONE';
+              const variantNum = parsed.searchParams.get('variant') === 'GPU' ? 1 : (parsed.searchParams.get('variant') === 'TPU' ? 2 : 0);
+              const machineShape = parsed.searchParams.get('shape') === 'hm' ? 1 : 0;
+              const newId = `m-new-${assignCount}`;
+              const newToken = `ptok-new-${assignCount}`;
+              active.push({ endpoint: newId, accelerator: accel, variant: variantNum, machineShape, proxyToken: newToken });
+              return xssiJson({
+                endpoint: newId,
+                accelerator: accel,
+                variant: variantNum,
+                machineShape,
+                runtimeProxyInfo: {
+                  url: `https://8080-${newId}.prod.colab.dev`,
+                  token: newToken,
+                  tokenExpiresInSeconds: 3600,
+                },
+              });
+            }
+            if (url.endsWith('/api/kernels') && method === 'GET') {
+              return xssiJson([{ id: 'k-1', name: 'python3', execution_state: 'idle' }]);
+            }
+            if (url.endsWith('/api/kernels/k-1/restart') && method === 'POST') {
+              kernelRestartCount += 1;
+              return new Response(JSON.stringify({ id: 'k-1' }), { status: 200 });
+            }
+            if (url.endsWith('/api/colab/resources')) {
+              const tok = headers.get('X-Colab-Runtime-Proxy-Token') ?? '';
+              return xssiJson({
+                memory: { totalBytes: 80_000_000_000, freeBytes: tok === 'ptok-new-1' ? 70_000_000_000 : 50_000_000_000 },
+                disks: [],
+                gpus: [],
+              });
+            }
+            return new Response('', { status: 404 });
+          },
+        }),
+      },
+      { host }
+    );
+
+    try {
+      const firstSeenT0 = now;
+      const list0 = (await worker.request('colab.runtimes.list')) as {
+        runtimes: Array<{ id: string; firstSeenAt: number }>;
+      };
+      assert.equal(list0.runtimes[0].id, 'm-old');
+      assert.equal(list0.runtimes[0].firstSeenAt, firstSeenT0);
+
+      // 1. colab.runtimes.restart preserves kernel-only restart (no unassign/assign, keeps endpoint & firstSeenAt).
+      now += 20_000;
+      const kernelRes = (await worker.request('colab.runtimes.restart', { id: 'm-old' })) as {
+        ok: boolean;
+        restartedCount: number;
+      };
+      assert.equal(kernelRes.ok, true);
+      assert.equal(kernelRes.restartedCount, 1);
+      assert.equal(kernelRestartCount, 1);
+      assert.equal(unassignCount, 0);
+      assert.equal(assignCount, 0);
+      const listAfterKernel = (await worker.request('colab.runtimes.list')) as {
+        runtimes: Array<{ id: string; firstSeenAt: number }>;
+      };
+      assert.equal(listAfterKernel.runtimes[0].id, 'm-old');
+      assert.equal(listAfterKernel.runtimes[0].firstSeenAt, firstSeenT0);
+
+      // 2. Invalid ID rejected cleanly without network calls.
+      const invalidReq = (await worker.request('colab.runtimes.restartContainer', { id: '../bad' })) as {
+        ok: boolean;
+        error?: string;
+      };
+      assert.equal(invalidReq.ok, false);
+      assert.match(invalidReq.error ?? '', /invalid/i);
+
+      // 3. Release failure aborts with step: 'release', skips assign, and keeps existing proxy/firstSeenAt caches.
+      unassignBehavior = '500';
+      const releaseAbort = (await worker.request('colab.runtimes.restartContainer', { id: 'm-old' })) as {
+        ok: boolean;
+        step?: string;
+        error?: string;
+      };
+      assert.equal(releaseAbort.ok, false);
+      assert.equal(releaseAbort.step, 'release');
+      assert.match(releaseAbort.error ?? '', /500/);
+      assert.equal(assignCount, 0);
+      const resStillCached = (await worker.request('colab.runtimes.resources', { ids: ['m-old'] })) as {
+        resources: Record<string, { memoryUsedBytes?: number }>;
+      };
+      assert.equal(resStillCached.resources['m-old'].memoryUsedBytes, 30_000_000_000);
+
+      // 4. Successful full container rebuild: unassign -> assign preserving A100 + highRam:true, new firstSeenAt, new proxy cached.
+      unassignBehavior = 'ok';
+      assignBehavior = 'ok';
+      seenEvents.length = 0;
+      now += 40_000;
+      const rebuiltAt = now;
+      const rebuildOk = (await worker.request('colab.runtimes.restartContainer', { id: 'm-old' })) as {
+        ok: boolean;
+        oldId: string;
+        runtime: { id: string; accelerator: string; variant: string; highRam: boolean; firstSeenAt: number };
+        runtimes: Array<{ id: string; firstSeenAt: number }>;
+        account: { cuBalance: number };
+      };
+      assert.equal(rebuildOk.ok, true);
+      assert.equal(rebuildOk.oldId, 'm-old');
+      assert.deepEqual(seenEvents, ['unassign:ok', 'assign']);
+      assert.equal(seenAssignUrls[0].searchParams.get('accelerator'), 'A100');
+      assert.equal(seenAssignUrls[0].searchParams.get('variant'), 'GPU');
+      assert.equal(seenAssignUrls[0].searchParams.get('shape'), 'hm');
+      assert.equal(rebuildOk.runtime.id, 'm-new-1');
+      assert.equal(rebuildOk.runtime.accelerator, 'A100');
+      assert.equal(rebuildOk.runtime.variant, 'GPU');
+      assert.equal(rebuildOk.runtime.highRam, true);
+      assert.equal(rebuildOk.runtime.firstSeenAt, rebuiltAt);
+      assert.deepEqual(rebuildOk.runtimes.map(r => r.id), ['m-new-1']);
+      assert.equal(JSON.stringify(rebuildOk).includes('ptok-new-1'), false);
+      assert.equal(JSON.stringify(rebuildOk).includes('prod.colab.dev'), false);
+      assertNoUndefinedValues(rebuildOk);
+
+      // New runtime proxy credentials cached; old runtime removed from proxyCache.
+      const resNew = (await worker.request('colab.runtimes.resources')) as {
+        resources: Record<string, { memoryUsedBytes: number }>;
+      };
+      assert.deepEqual(Object.keys(resNew.resources), ['m-new-1']);
+      assert.equal(resNew.resources['m-new-1'].memoryUsedBytes, 10_000_000_000);
+
+      // 5. Post-release assign failure (412 too_many) returns releasedOld: true + refreshed runtimes & account.
+      cuBalance = 85;
+      assignBehavior = '412';
+      const postFail412 = (await worker.request('colab.runtimes.restartContainer', { id: 'm-new-1' })) as {
+        ok: boolean;
+        releasedOld: boolean;
+        oldId: string;
+        outcome: string;
+        status: number;
+        runtimes: unknown[];
+        account: { cuBalance: number; assignmentsCount: number };
+        error: string;
+      };
+      assert.equal(postFail412.ok, false);
+      assert.equal(postFail412.releasedOld, true);
+      assert.equal(postFail412.oldId, 'm-new-1');
+      assert.equal(postFail412.outcome, 'too_many');
+      assert.equal(postFail412.status, 412);
+      assert.deepEqual(postFail412.runtimes, []);
+      assert.equal(postFail412.account.cuBalance, 85);
+      assert.equal(postFail412.account.assignmentsCount, 0);
+      assertNoUndefinedValues(postFail412);
+
+      // 6. 404 on unassign still rebuilds; post-release mismatch releases candidate and returns releasedOld: true, outcome: 'mismatch'.
+      active = [{ endpoint: 'm-ghost', accelerator: 'A100', variant: 1, machineShape: 1, proxyToken: 'ptok-ghost' }];
+      unassignBehavior = '404';
+      assignBehavior = 'mismatch';
+      cuBalance = 84;
+      const postMismatch = (await worker.request('colab.runtimes.restartContainer', { id: 'm-ghost' })) as {
+        ok: boolean;
+        releasedOld: boolean;
+        oldId: string;
+        outcome: string;
+        released: boolean;
+        mismatchReason: string;
+        runtimes: unknown[];
+        account: { cuBalance: number };
+      };
+      assert.equal(postMismatch.ok, false);
+      assert.equal(postMismatch.releasedOld, true);
+      assert.equal(postMismatch.oldId, 'm-ghost');
+      assert.equal(postMismatch.outcome, 'mismatch');
+      assert.equal(postMismatch.released, true);
+      assert.match(postMismatch.mismatchReason, /Accelerator mismatch/i);
+      assert.deepEqual(postMismatch.runtimes, []);
+      assert.equal(postMismatch.account.cuBalance, 84);
+      assertNoUndefinedValues(postMismatch);
+    } finally {
+      await worker.deactivate();
+    }
+  });
+
+  test('runtimes.start syncs runtimes & account on assign failure, and omits runtimes when listAssignments fails during start or release', async () => {
+    const now = 1_700_000_000_000;
+    let assignMode: 'get_timeout' | 'post_timeout' | '412' | 'mismatch' = 'post_timeout';
+    let listShouldFail = false;
+    let unassignStatus = 204;
+    let active = [
+      {
+        endpoint: 'm-created-1',
+        accelerator: 'T4',
+        variant: 1,
+        machineShape: 0,
+        runtimeProxyInfo: {
+          url: 'https://8080-m-created-1.prod.colab.dev',
+          token: 'secret-proxy-created-1',
+          tokenExpiresInSeconds: 3600,
+        },
+      },
+    ];
+
+    const host = makeSignedInHost({ expiresAt: now + 86_400_000 });
+    const worker = await mountWorker(
+      {
+        default: createWorkerRuntime({
+          nowFn: () => now,
+          fetchFn: async (input, init) => {
+            const url = String(input);
+            const method = init?.method ?? 'GET';
+            if (url.includes('/tun/m/ccu-info')) {
+              return xssiJson({ currentBalance: 42.5, eligibleGpus: ['T4', 'A100'], consumptionRateHourly: 1.2, assignmentsCount: active.length });
+            }
+            if (url.includes('/tun/m/assignments')) {
+              if (listShouldFail) return new Response('unavailable', { status: 503 });
+              return xssiJson({ assignments: active });
+            }
+            if (url.includes('/tun/m/unassign/')) {
+              if (unassignStatus === 404) return new Response('gone', { status: 404 });
+              if (method === 'GET') return xssiJson({ token: 'xsrf-un' });
+              return new Response(null, { status: unassignStatus });
+            }
+            if (url.includes('/tun/m/assign')) {
+              if (assignMode === 'get_timeout') {
+                throw new DOMException('timed out', 'TimeoutError');
+              }
+              if (method === 'GET') {
+                // Returns token without endpoint: serves XSRF preflight AND acts as non-retryable recovery GET.
+                return xssiJson({ token: 'xsrf-start-fail' });
+              }
+              if (assignMode === 'post_timeout') {
+                throw new DOMException('', 'TimeoutError');
+              }
+              if (assignMode === '412') {
+                return new Response('', { status: 412 });
+              }
+              return xssiJson({ endpoint: 'm-wrong', accelerator: 'T4', variant: 1, machineShape: 0 });
+            }
+            return new Response('', { status: 404 });
+          },
+        }),
+      },
+      { host }
+    );
+
+    try {
+      // 1. assignRuntime fails (POST timeout + 412 + GET timeout) -> ok: false + synced runtimes (Container #1) & account, zero undefined values.
+      for (const [mode, expectedOutcome] of [
+        ['post_timeout', 'error'],
+        ['412', 'too_many'],
+        ['get_timeout', 'error'],
+      ] as const) {
+        assignMode = mode;
+        listShouldFail = false;
+        const res = (await worker.request('colab.runtimes.start', { hw: 'T4' })) as {
+          ok: boolean;
+          outcome: string;
+          runtimes?: Array<{ id: string; colabUrl: string }>;
+          account?: { cuBalance: number; assignmentsCount: number };
+          error: string;
+        };
+        assert.equal(res.ok, false, `Expected failure for mode=${mode}`);
+        assert.equal(res.outcome, expectedOutcome);
+        assert.ok(Array.isArray(res.runtimes));
+        assert.deepEqual(res.runtimes?.map(r => r.id), ['m-created-1']);
+        assert.equal(res.runtimes?.[0].colabUrl, buildColabUrl('m-created-1'));
+        assert.equal(res.account?.cuBalance, 42.5);
+        assert.equal(res.account?.assignmentsCount, 1);
+        assert.equal(JSON.stringify(res).includes('secret-proxy-created-1'), false);
+        assert.equal(JSON.stringify(res).includes('prod.colab.dev'), false);
+        assertNoUndefinedValues(res);
+      }
+
+      // 2. When listAssignments fails during !assignRes.ok, runtimes is omitted (never wipes panel with []).
+      assignMode = '412';
+      listShouldFail = true;
+      const startListFail = (await worker.request('colab.runtimes.start', { hw: 'T4' })) as Record<string, unknown>;
+      assert.equal(startListFail.ok, false);
+      assert.equal(startListFail.outcome, 'too_many');
+      assert.equal('runtimes' in startListFail, false);
+      assert.equal((startListFail.account as { cuBalance: number }).cuBalance, 42.5);
+      assertNoUndefinedValues(startListFail);
+
+      // 3. When listAssignments fails during mismatch auto-release, runtimes is omitted.
+      assignMode = 'mismatch';
+      listShouldFail = true;
+      unassignStatus = 204;
+      const mismatchListFail = (await worker.request('colab.runtimes.start', {
+        hw: 'A100',
+        highRam: true,
+        allowSpecMismatch: false,
+      })) as Record<string, unknown>;
+      assert.equal(mismatchListFail.ok, false);
+      assert.equal(mismatchListFail.outcome, 'mismatch');
+      assert.equal(mismatchListFail.released, true);
+      assert.equal('runtimes' in mismatchListFail, false);
+      assertNoUndefinedValues(mismatchListFail);
+
+      // 4. When listAssignments fails during release (204 and 404), runtimes is omitted.
+      listShouldFail = true;
+      unassignStatus = 204;
+      const relOkListFail = (await worker.request('colab.runtimes.release', { id: 'm-created-1' })) as Record<string, unknown>;
+      assert.equal(relOkListFail.ok, true);
+      assert.equal('runtimes' in relOkListFail, false);
+      assert.equal((relOkListFail.account as { cuBalance: number }).cuBalance, 42.5);
+      assertNoUndefinedValues(relOkListFail);
+
+      unassignStatus = 404;
+      const rel404ListFail = (await worker.request('colab.runtimes.release', { id: 'm-created-1' })) as Record<string, unknown>;
+      assert.equal(rel404ListFail.ok, false);
+      assert.equal('runtimes' in rel404ListFail, false);
+      assert.match(String(rel404ListFail.error ?? ''), /404/);
+      assertNoUndefinedValues(rel404ListFail);
+
+      // 5. colab.runtimes.list still preserves its shape with error when loadRuntimesSafe fails.
+      const listedFail = (await worker.request('colab.runtimes.list')) as {
+        signedIn: boolean;
+        runtimes: unknown[];
+        error?: string;
+      };
+      assert.equal(listedFail.signedIn, true);
+      assert.deepEqual(listedFail.runtimes, []);
+      assert.match(listedFail.error ?? '', /503/);
+      assertNoUndefinedValues(listedFail);
+    } finally {
+      await worker.deactivate();
+    }
+  });
+
+  test('runtimes.restartContainer preserves synced runtimes/account on post-release failure and omits runtimes when listAssignments fails', async () => {
+    const now = 1_700_000_000_000;
+    let listShouldFail = false;
+    let listCalls = 0;
+    let active = [
+      { endpoint: 'm-old', accelerator: 'A100', variant: 1, machineShape: 1 },
+      { endpoint: 'm-surviving', accelerator: 'T4', variant: 1, machineShape: 0 },
+    ];
+
+    const host = makeSignedInHost({ expiresAt: now + 86_400_000 });
+    const worker = await mountWorker(
+      {
+        default: createWorkerRuntime({
+          nowFn: () => now,
+          fetchFn: async (input, init) => {
+            const url = String(input);
+            const method = init?.method ?? 'GET';
+            if (url.includes('/tun/m/ccu-info')) {
+              return xssiJson({ currentBalance: 66, eligibleGpus: ['T4', 'A100'], assignmentsCount: active.length });
+            }
+            if (url.includes('/tun/m/assignments')) {
+              listCalls += 1;
+              if (listShouldFail) return new Response('unavailable', { status: 503 });
+              return xssiJson({ assignments: active });
+            }
+            if (url.includes('/tun/m/unassign/')) {
+              if (method === 'GET') return xssiJson({ token: 'xsrf-un' });
+              active = active.filter(item => !url.includes(`/unassign/${item.endpoint}`));
+              return new Response(null, { status: 204 });
+            }
+            if (url.includes('/tun/m/assign')) {
+              if (method === 'GET') return xssiJson({ token: 'xsrf-as' });
+              throw new DOMException('', 'TimeoutError');
+            }
+            return new Response('', { status: 404 });
+          },
+        }),
+      },
+      { host }
+    );
+
+    try {
+      // 1. Rebuild fails after release succeeded -> releasedOld: true, synced runtimes (m-surviving) & account preserved without duplicate /assignments fetch.
+      listCalls = 0;
+      const failSynced = (await worker.request('colab.runtimes.restartContainer', {
+        id: 'm-old',
+        hw: 'A100',
+        highRam: true,
+      })) as {
+        ok: boolean;
+        releasedOld: boolean;
+        oldId: string;
+        outcome: string;
+        runtimes?: Array<{ id: string }>;
+        account?: { cuBalance: number; assignmentsCount: number };
+        error: string;
+      };
+      assert.equal(failSynced.ok, false);
+      assert.equal(failSynced.releasedOld, true);
+      assert.equal(failSynced.oldId, 'm-old');
+      assert.equal(failSynced.outcome, 'error');
+      assert.deepEqual(failSynced.runtimes?.map(r => r.id), ['m-surviving']);
+      assert.equal(failSynced.account?.cuBalance, 66);
+      assert.equal(failSynced.account?.assignmentsCount, 1);
+      // Explicit hw/highRam skips pre-list; provisionRuntime fetches /assignments exactly once (no duplicate fetch in restartContainer).
+      assert.equal(listCalls, 1);
+      assertNoUndefinedValues(failSynced);
+
+      // 2. Rebuild fails after release succeeded AND listAssignments fails -> runtimes omitted (never wipes panel with []).
+      listShouldFail = true;
+      listCalls = 0;
+      const failListErr = (await worker.request('colab.runtimes.restartContainer', {
+        id: 'm-surviving',
+        hw: 'T4',
+        highRam: false,
+      })) as Record<string, unknown>;
+      assert.equal(failListErr.ok, false);
+      assert.equal(failListErr.releasedOld, true);
+      assert.equal(failListErr.oldId, 'm-surviving');
+      assert.equal('runtimes' in failListErr, false);
+      assert.equal((failListErr.account as { cuBalance: number }).cuBalance, 66);
+      assert.equal(listCalls, 1);
+      assertNoUndefinedValues(failListErr);
+    } finally {
+      await worker.deactivate();
+    }
+  });
+
+  test('structured [colab-plugin] logs are emitted for start, release, restart, restartContainer, and loadRuntimesSafe failures without leaking secrets', async () => {
+    const now = 1_700_000_000_000;
+    const secretAccessToken = 'ya29.a0AfSecretAccessTokenValue123456';
+    const secretRefreshToken = '1//0gSecretRefreshTokenValue789012';
+    const secretClientSecret = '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8';
+    const secretProxyHost = '8080-m-sec-1.prod.colab.dev';
+    const secretProxyUrl = `https://${secretProxyHost}`;
+    const secretProxyToken = 'proxy-secret-token-999999';
+    const secretXsrf = 'xsrf-super-secret-value-555555';
+    const secretNbh = '12345678_1234_4123_8123_secretnbh999........';
+
+    const secretLeakError = () =>
+      new Error(
+        `Upstream failed Authorization: Bearer ${secretAccessToken} ` +
+        `url=https://colab.research.google.com/tun/m/assign?nbh=${secretNbh}&token=${secretXsrf} ` +
+        `proxy=${secretProxyUrl}/api/kernels?token=${secretProxyToken} ` +
+        `X-Colab-Runtime-Proxy-Token: ${secretProxyToken} ` +
+        `refresh_token=${secretRefreshToken} client_secret=${secretClientSecret}`
+      );
+
+    let failList = false;
+    let failStart = false;
+    let failRestart = false;
+    let failRelease = false;
+    let active = ['m-sec-1'];
+
+    const host = makeSignedInHost({
+      accessToken: secretAccessToken,
+      refreshToken: secretRefreshToken,
+      expiresAt: now + 86_400_000,
+    });
+    host.data().secrets['colab.oauth.customSecret'] = secretClientSecret;
+
+    const infoLogs: string[] = [];
+    const warnLogs: string[] = [];
+    const origInfo = console.info;
+    const origWarn = console.warn;
+    console.info = (...args: unknown[]) => {
+      infoLogs.push(args.map(String).join(' '));
+    };
+    console.warn = (...args: unknown[]) => {
+      warnLogs.push(args.map(String).join(' '));
+    };
+
+    const worker = await mountWorker(
+      {
+        default: createWorkerRuntime({
+          nowFn: () => now,
+          fetchFn: async (input, init) => {
+            const url = String(input);
+            const method = init?.method ?? 'GET';
+            if (url.includes('/tun/m/ccu-info')) {
+              return xssiJson({ currentBalance: 50, eligibleGpus: ['T4'], assignmentsCount: active.length });
+            }
+            if (url.includes('/tun/m/assignments')) {
+              if (failList) throw secretLeakError();
+              return xssiJson({
+                assignments: active.map(ep => ({
+                  endpoint: ep,
+                  accelerator: 'T4',
+                  variant: 1,
+                  machineShape: 0,
+                  runtimeProxyInfo: {
+                    url: `https://8080-${ep}.prod.colab.dev`,
+                    token: secretProxyToken,
+                    tokenExpiresInSeconds: 3600,
+                  },
+                })),
+              });
+            }
+            if (url.includes('/tun/m/assign')) {
+              if (failStart) throw secretLeakError();
+              if (method === 'GET') return xssiJson({ token: secretXsrf });
+              const ep = 'm-sec-2';
+              if (!active.includes(ep)) active.push(ep);
+              return xssiJson({
+                endpoint: ep,
+                accelerator: 'T4',
+                variant: 1,
+                machineShape: 0,
+                runtimeProxyInfo: {
+                  url: `https://8080-${ep}.prod.colab.dev`,
+                  token: secretProxyToken,
+                  tokenExpiresInSeconds: 3600,
+                },
+              });
+            }
+            if (url.includes('/tun/m/unassign/')) {
+              if (failRelease) throw secretLeakError();
+              if (method === 'GET') return xssiJson({ token: secretXsrf });
+              active = active.filter(ep => !url.includes(`/unassign/${ep}`));
+              return new Response(null, { status: 204 });
+            }
+            if (url.endsWith('/api/kernels') && method === 'GET') {
+              if (failRestart) throw secretLeakError();
+              return xssiJson([{ id: 'k-1', name: 'python3', execution_state: 'idle' }]);
+            }
+            if (url.endsWith('/api/kernels/k-1/restart') && method === 'POST') {
+              return new Response(JSON.stringify({ id: 'k-1' }), { status: 200 });
+            }
+            return new Response('', { status: 404 });
+          },
+        }),
+      },
+      { host }
+    );
+
+    try {
+      // Seed proxy cache & run success paths.
+      await worker.request('colab.runtimes.list');
+      await worker.request('colab.runtimes.start', { hw: 'T4', highRam: false });
+      await worker.request('colab.runtimes.restart', { id: 'm-sec-1' });
+      await worker.request('colab.runtimes.restartContainer', { id: 'm-sec-1', hw: 'T4', highRam: false });
+      await worker.request('colab.runtimes.release', { id: 'm-sec-2' });
+
+      // Run failure paths with secret-bearing upstream errors.
+      failStart = true;
+      await worker.request('colab.runtimes.start', { hw: 'T4', highRam: false });
+      failStart = false;
+
+      failRestart = true;
+      active = ['m-sec-1'];
+      await worker.request('colab.runtimes.list');
+      await worker.request('colab.runtimes.restart', { id: 'm-sec-1' });
+      failRestart = false;
+
+      failRelease = true;
+      await worker.request('colab.runtimes.release', { id: 'm-sec-1' });
+      await worker.request('colab.runtimes.restartContainer', { id: 'm-sec-1', hw: 'T4', highRam: false });
+      failRelease = false;
+
+      failList = true;
+      await worker.request('colab.runtimes.list');
+      failList = false;
+
+      const allLogs = [...infoLogs, ...warnLogs];
+      assert.ok(infoLogs.length > 0, 'Expected structured info logs');
+      assert.ok(warnLogs.length > 0, 'Expected structured warn logs');
+
+      for (const line of allLogs) {
+        assert.match(line, /^\[colab-plugin\] \d{4}-\d{2}-\d{2}T\S+ \[(INFO|WARN)\] [a-zA-Z0-9._-]+/);
+      }
+
+      const expectedEvents = [
+        'runtimes.provision.start',
+        'runtimes.provision.ok',
+        'runtimes.provision.failed',
+        'runtimes.restart.ok',
+        'runtimes.restart.failed',
+        'runtimes.restartContainer.start',
+        'runtimes.restartContainer.released',
+        'runtimes.restartContainer.ok',
+        'runtimes.restartContainer.failed',
+        'runtimes.release.ok',
+        'runtimes.release.failed',
+        'runtimes.list.failed',
+      ];
+      for (const eventName of expectedEvents) {
+        assert.ok(
+          allLogs.some(line => line.includes(` ${eventName}`)),
+          `Expected structured log for event ${eventName}`
+        );
+      }
+
+      const forbiddenSubstrings = [
+        secretAccessToken,
+        secretRefreshToken,
+        secretClientSecret,
+        secretProxyUrl,
+        secretProxyHost,
+        'prod.colab.dev',
+        secretProxyToken,
+        'ya29.',
+        'GOCSPX-',
+        '1//',
+        'Bearer',
+        secretXsrf,
+        secretNbh,
+      ];
+      for (const line of allLogs) {
+        for (const forbidden of forbiddenSubstrings) {
+          assert.equal(
+            line.includes(forbidden),
+            false,
+            `Secret substring "${forbidden}" leaked into log line: ${line}`
+          );
+        }
+      }
+    } finally {
+      console.info = origInfo;
+      console.warn = origWarn;
+      await worker.deactivate();
     }
   });
 });
