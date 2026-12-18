@@ -235,6 +235,7 @@
       margin-right: -6px;
     }
 
+    #btn-refresh-account,
     #btn-refresh-runtimes {
       margin: -4px -6px -4px 0;
     }
@@ -287,9 +288,8 @@
     .card-head-toggle {
       display: flex;
       align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      width: 100%;
+      gap: 7px;
+      flex: 1 1 auto;
       padding: 0;
       text-align: left;
       border-radius: 6px;
@@ -1373,15 +1373,24 @@
 
         <!-- Containers Group Card (shown when signed in) -->
         <article class="card card-highlight" id="card-containers" hidden>
-          <button class="card-head-toggle" id="btn-toggle-containers" type="button" aria-expanded="true" aria-controls="containers-body">
-            <span class="card-title-group">
-              <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="m6 9 6 6 6-6"/>
-              </svg>
-              <span class="card-title" data-i18n="containers-title">申请容器列表</span>
-            </span>
-            <span class="badge ping-badge" id="containers-cu-badge">—</span>
-          </button>
+          <div class="card-head">
+            <button class="card-head-toggle" id="btn-toggle-containers" type="button" aria-expanded="true" aria-controls="containers-body">
+              <span class="card-title-group">
+                <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m6 9 6 6 6-6"/>
+                </svg>
+                <span class="card-title" data-i18n="containers-title">申请容器列表</span>
+              </span>
+            </button>
+            <div class="card-head-right">
+              <span class="badge ping-badge" id="containers-cu-badge">—</span>
+              <button class="icon-btn" id="btn-refresh-account" type="button" title="刷新剩余算力" aria-label="刷新剩余算力">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/>
+                </svg>
+              </button>
+            </div>
+          </div>
 
           <div class="group-divider" id="containers-body">
             <div class="hw-grid" id="hw-grid"></div>
@@ -1564,6 +1573,7 @@
           'toast-auto-apply-stopping': '当前请求结束后将停止',
           'auto-apply-exhausted': '已达到最大尝试次数，仍未申请到容器',
           'auto-apply-halted-prefix': '已停止自动申请：',
+          'btn-refresh-account': '刷新剩余算力',
           'btn-refresh-runtimes': '刷新容器列表',
           'btn-open-colab': '终端',
           'btn-restart': '重启内核',
@@ -1666,6 +1676,7 @@
           'toast-auto-apply-stopping': 'Will stop after current attempt',
           'auto-apply-exhausted': 'Reached max attempts without getting a runtime',
           'auto-apply-halted-prefix': 'Stopped auto apply: ',
+          'btn-refresh-account': 'Refresh balance',
           'btn-refresh-runtimes': 'Refresh runtimes',
           'btn-open-colab': 'Terminal',
           'btn-restart': 'Restart kernel',
@@ -1877,8 +1888,8 @@
       const DRIVE_FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
       const PAID_ACCEL_IDS = new Set(['L4', 'A100', 'G4', 'H100', 'V6E1']);
       const BYTES_PER_GB = 1024 ** 3;
-      const RESOURCE_POLL_MS = 12000;
-      const RUNTIME_LIST_POLL_MS = 45000;
+      const RESOURCE_POLL_MS = 3000;
+      const RUNTIME_LIST_POLL_MS = 30000;
       const RUNTIME_ASSIGN_TIMEOUT_MS = 60_000;
       const RUNTIME_PROVISION_IPC_TIMEOUT_MS = 95_000;
       const AUTO_APPLY_DEFAULT_INTERVAL_SEC = 180;
@@ -2044,6 +2055,11 @@
         });
         $('row-drive-check').title = t('opt-drive-desc');
         $('row-drive-check-in').title = t('opt-drive-desc');
+        const refreshAccountBtn = $('btn-refresh-account');
+        if (refreshAccountBtn) {
+          refreshAccountBtn.title = t('btn-refresh-account');
+          refreshAccountBtn.setAttribute('aria-label', t('btn-refresh-account'));
+        }
         const refreshBtn = $('btn-refresh-runtimes');
         if (refreshBtn) {
           refreshBtn.title = t('btn-refresh-runtimes');
@@ -2985,11 +3001,14 @@
       }
 
       function renderRefreshButton() {
-        const btn = $('btn-refresh-runtimes');
-        if (!btn) return;
-        btn.disabled = Boolean(state.runtimesLoading);
-        btn.classList.toggle('is-spinning', Boolean(state.runtimesLoading));
-        btn.setAttribute('aria-busy', String(Boolean(state.runtimesLoading)));
+        const loading = Boolean(state.runtimesLoading);
+        for (const id of ['btn-refresh-runtimes', 'btn-refresh-account']) {
+          const btn = $(id);
+          if (!btn) continue;
+          btn.disabled = loading;
+          btn.classList.toggle('is-spinning', loading);
+          btn.setAttribute('aria-busy', String(loading));
+        }
       }
 
       function renderContainers() {
@@ -4261,6 +4280,15 @@
         state.lang = state.lang === 'zh' ? 'en' : 'zh';
         renderAll();
         persistUiSettings();
+      });
+
+      // Manual account balance refresh
+      $('btn-refresh-account').addEventListener('click', () => {
+        if (!hasWorkerBridge) {
+          renderContainers();
+          return;
+        }
+        void refreshRuntimes({ includeResources: false, manual: true });
       });
 
       // Manual runtimes refresh
