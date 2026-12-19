@@ -299,11 +299,96 @@ async function login(session, { open = openBrowser, fetchFn = fetch, stderr = pr
 }
 
 // skills/colab-skill/src/session.ts
-import { randomUUID } from "node:crypto";
 import { mkdir, rmdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+
+// src/colab-session.ts
+import { randomUUID } from "node:crypto";
+var WINDOW = 3e5;
+var LOGIN = "Google session expired. \u8BF7\u91CD\u65B0\u767B\u5F55\u3002";
+function localSessionLock() {
+  let tail = Promise.resolve();
+  return (run) => {
+    const result = tail.then(run);
+    tail = result.then(() => {
+    }, () => {
+    });
+    return result;
+  };
+}
+function parseSession(raw) {
+  if (!raw) return null;
+  try {
+    const value = JSON.parse(String(raw));
+    if (typeof value?.accessToken === "string" && value.accessToken && Number.isFinite(value.expiresAt) && typeof value.clientId === "string" && (value.authMode === "custom" || value.clientId === BUILTIN_OAUTH_CONFIG.clientId)) {
+      return value;
+    }
+  } catch {
+  }
+  throw new Error("\u65E0\u6CD5\u8BFB\u53D6 Colab \u6388\u6743\uFF0C\u8BF7\u68C0\u67E5\u51ED\u636E\u5B58\u50A8\u3002");
+}
+function createSessionStore(store, lock = localSessionLock()) {
+  const read = async () => parseSession(await store("get"));
+  async function save(session) {
+    const raw = JSON.stringify(session);
+    await store("set", raw);
+    const saved = await store("get");
+    if (saved !== raw) throw new Error("\u51ED\u636E\u5B58\u50A8\u4FDD\u5B58\u9A8C\u8BC1\u5931\u8D25\u3002");
+    return JSON.parse(saved);
+  }
+  async function remove() {
+    await store("delete");
+    if (await store("get")) throw new Error("\u51ED\u636E\u5B58\u50A8\u672A\u80FD\u6E05\u9664\u6388\u6743\u3002");
+  }
+  function replace(tokens, customSecret) {
+    if (tokens.authMode === "custom" && !customSecret) throw new Error("\u7F3A\u5C11\u81EA\u5B9A\u4E49 OAuth \u914D\u7F6E\u3002");
+    return save({ ...tokens, sessionId: randomUUID(), ...customSecret ? { customSecret } : {} });
+  }
+  return {
+    read,
+    signIn: (tokens, customSecret) => lock(() => replace(tokens, customSecret)),
+    signOut: () => lock(remove),
+    // Adopt the active plugin account once. An already migrated entry wins on retry.
+    migrate: (legacy, customSecret, now = Date.now()) => lock(async () => {
+      const current = await read();
+      if (current?.sessionId) return current;
+      if (legacy && (legacy.expiresAt > now || legacy.refreshToken)) {
+        return replace(legacy, customSecret);
+      }
+      return current ? replace(current, current.customSecret) : null;
+    }),
+    async valid(initial, fetchFn, now = Date.now, rejectedToken) {
+      const needsRefresh = (item) => (rejectedToken ? item.accessToken === rejectedToken : now() + WINDOW >= item.expiresAt) && (Boolean(item.refreshToken) || now() >= item.expiresAt || Boolean(rejectedToken));
+      if (!needsRefresh(initial)) return initial;
+      return lock(async () => {
+        const current = await read();
+        if (!current || current.sessionId !== initial.sessionId) throw new Error("Google \u767B\u5F55\u5DF2\u53D8\u66F4\uFF0C\u8BF7\u91CD\u8BD5\u3002");
+        if (!needsRefresh(current)) return current;
+        if (!current.refreshToken) {
+          await remove();
+          throw Object.assign(new Error(LOGIN), { invalidGrant: true });
+        }
+        const config = current.authMode === "custom" ? { clientId: current.clientId, clientSecret: current.customSecret || "" } : BUILTIN_OAUTH_CONFIG;
+        if (!config.clientSecret) throw new Error("\u7F3A\u5C11\u81EA\u5B9A\u4E49 OAuth \u914D\u7F6E\u3002");
+        let fresh;
+        try {
+          fresh = await refreshOAuthToken({ fetchFn, config, current, nowFn: now });
+        } catch (error) {
+          if (error.invalidGrant) {
+            await remove();
+            throw Object.assign(new Error(LOGIN), { invalidGrant: true });
+          }
+          if (!rejectedToken && now() < current.expiresAt) return current;
+          const status = error.message?.match(/HTTP \d{3}/)?.[0];
+          throw new Error("Google token refresh failed" + (status ? " (" + status + ")" : "") + "\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002");
+        }
+        return save({ ...current, ...fresh });
+      });
+    }
+  };
+}
 
 // skills/colab-skill/src/keyring.mjs
 import { spawnSync } from "node:child_process";
@@ -355,8 +440,6 @@ function keyring(action, value = "", platform = process.platform, run = spawnSyn
 }
 
 // skills/colab-skill/src/session.ts
-var WINDOW = 3e5;
-var LOGIN = "Google session expired. \u8BF7\u5728\u63D2\u4EF6\u4E2D\u767B\u5F55\uFF0C\u6216\u6267\u884C colab.mjs login\u3002";
 async function withAuthLock(run, home = homedir()) {
   const dir = join(home, ".orca", "orca-colab-plugin");
   await mkdir(dir, { recursive: true, mode: 448 });
@@ -381,76 +464,8 @@ async function withAuthLock(run, home = homedir()) {
     await rmdir(path);
   }
 }
-function parseSession(raw) {
-  if (!raw) return null;
-  try {
-    const value = JSON.parse(String(raw));
-    if (typeof value?.accessToken === "string" && value.accessToken && Number.isFinite(value.expiresAt) && typeof value.clientId === "string" && (value.authMode === "custom" || value.clientId === BUILTIN_OAUTH_CONFIG.clientId)) {
-      return value;
-    }
-  } catch {
-  }
-  throw new Error("\u65E0\u6CD5\u8BFB\u53D6 Colab \u6388\u6743\uFF0C\u8BF7\u68C0\u67E5\u7CFB\u7EDF\u5BC6\u94A5\u5E93\u3002");
-}
-function createSessionStore(store = keyring, lock = store === keyring ? withAuthLock : async (run) => run()) {
-  const read = async () => parseSession(await store("get"));
-  async function save(session) {
-    const raw = JSON.stringify(session);
-    await store("set", raw);
-    const saved = await store("get");
-    if (saved !== raw) throw new Error("\u7CFB\u7EDF\u5BC6\u94A5\u5E93\u4FDD\u5B58\u9A8C\u8BC1\u5931\u8D25\u3002");
-    return JSON.parse(saved);
-  }
-  async function remove() {
-    await store("delete");
-    if (await store("get")) throw new Error("\u7CFB\u7EDF\u5BC6\u94A5\u5E93\u672A\u80FD\u6E05\u9664\u6388\u6743\u3002");
-  }
-  function replace(tokens, customSecret) {
-    if (tokens.authMode === "custom" && !customSecret) throw new Error("\u7F3A\u5C11\u81EA\u5B9A\u4E49 OAuth \u914D\u7F6E\u3002");
-    return save({ ...tokens, sessionId: randomUUID(), ...customSecret ? { customSecret } : {} });
-  }
-  return {
-    read,
-    signIn: (tokens, customSecret) => lock(() => replace(tokens, customSecret)),
-    signOut: () => lock(remove),
-    // Adopt the active plugin account once. An already migrated entry wins on retry.
-    migrate: (legacy, customSecret, now = Date.now()) => lock(async () => {
-      const current = await read();
-      if (current?.sessionId) return current;
-      if (legacy && (legacy.expiresAt > now || legacy.refreshToken)) {
-        return replace(legacy, customSecret);
-      }
-      return current ? replace(current, current.customSecret) : null;
-    }),
-    async valid(initial, fetchFn, now = Date.now, rejectedToken) {
-      const needsRefresh = (item) => (rejectedToken ? item.accessToken === rejectedToken : now() + WINDOW >= item.expiresAt) && (Boolean(item.refreshToken) || now() >= item.expiresAt || Boolean(rejectedToken));
-      if (!needsRefresh(initial)) return initial;
-      return lock(async () => {
-        const current = await read();
-        if (!current || current.sessionId !== initial.sessionId) throw new Error("Google \u767B\u5F55\u5DF2\u53D8\u66F4\uFF0C\u8BF7\u91CD\u8BD5\u3002");
-        if (!needsRefresh(current)) return current;
-        if (!current.refreshToken) {
-          await remove();
-          throw Object.assign(new Error(LOGIN), { invalidGrant: true });
-        }
-        const config = current.authMode === "custom" ? { clientId: current.clientId, clientSecret: current.customSecret || "" } : BUILTIN_OAUTH_CONFIG;
-        if (!config.clientSecret) throw new Error("\u7F3A\u5C11\u81EA\u5B9A\u4E49 OAuth \u914D\u7F6E\u3002");
-        let fresh;
-        try {
-          fresh = await refreshOAuthToken({ fetchFn, config, current, nowFn: now });
-        } catch (error) {
-          if (error.invalidGrant) {
-            await remove();
-            throw Object.assign(new Error(LOGIN), { invalidGrant: true });
-          }
-          if (!rejectedToken && now() < current.expiresAt) return current;
-          const status = error.message?.match(/HTTP \d{3}/)?.[0];
-          throw new Error("Google token refresh failed" + (status ? " (" + status + ")" : "") + "\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002");
-        }
-        return save({ ...current, ...fresh });
-      });
-    }
-  };
+function createSessionStore2(store = keyring, lock = store === keyring ? withAuthLock : void 0) {
+  return createSessionStore(store, lock);
 }
 
 // src/colab-runtime.ts
@@ -705,6 +720,7 @@ async function ensureKernel(params) {
     return { ok: false, error: errorMessage(err, [params.proxyToken]) };
   }
 }
+var SCRIPT_PENDING = -2;
 async function executeKernelCode(params) {
   const base = normalizeTrustedProxyBase(params.proxyUrl);
   if (!base) {
@@ -714,7 +730,7 @@ async function executeKernelCode(params) {
   const url = new URL(base);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   const sessionId = randomUUID2();
-  const msgId = randomUUID2();
+  let msgId = "";
   url.pathname = `${url.pathname.replace(/\/$/, "")}/api/kernels/${encodeURIComponent(params.kernelId)}/channels`;
   url.search = `?session_id=${encodeURIComponent(sessionId)}`;
   const timeoutMs = params.timeoutMs ?? 9e4;
@@ -724,12 +740,16 @@ async function executeKernelCode(params) {
   let settled = false;
   let idle = false;
   let reply;
+  let exitCode;
   return await new Promise((resolve) => {
     let ws = null;
     const finish = (result) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (completionTimer) clearTimeout(completionTimer);
+      if (pollTimer) clearTimeout(pollTimer);
+      params.signal?.removeEventListener("abort", abort);
       if (ws) {
         try {
           if (ws.readyState === 0 || ws.readyState === 1) ws.close(1e3, "done");
@@ -739,9 +759,14 @@ async function executeKernelCode(params) {
       }
       resolve(result);
     };
+    const abort = () => finish({ ok: false, stdout, stderr, error: "Kernel connection cancelled" });
+    let completionTimer;
+    let pollTimer;
     const timer = setTimeout(() => {
       finish({ ok: false, stdout, stderr, error: "Kernel execution timed out" });
-    }, timeoutMs);
+    }, timeoutMs || 3e4);
+    if (params.signal?.aborted) return abort();
+    params.signal?.addEventListener("abort", abort, { once: true });
     if (typeof timer.unref === "function") {
       timer.unref();
     }
@@ -756,29 +781,42 @@ async function executeKernelCode(params) {
       finish({ ok: false, stdout, stderr, error: errorMessage(err, [params.proxyToken]) });
       return;
     }
-    ws.addEventListener("open", () => {
+    const sendRequest = (code) => {
       if (settled || !ws) return;
-      ws.send(JSON.stringify({
-        header: {
-          msg_id: msgId,
-          username: "username",
-          session: sessionId,
-          date: (/* @__PURE__ */ new Date()).toISOString(),
-          msg_type: "execute_request",
-          version: "5.3"
-        },
-        parent_header: {},
-        metadata: {},
-        content: {
-          code: params.code,
-          silent: false,
-          store_history: false,
-          user_expressions: {},
-          allow_stdin: Boolean(params.onAuthRequest),
-          stop_on_error: true
-        },
-        channel: "shell"
-      }));
+      msgId = randomUUID2();
+      idle = false;
+      reply = void 0;
+      exitCode = void 0;
+      execError = "";
+      try {
+        ws.send(JSON.stringify({
+          header: {
+            msg_id: msgId,
+            username: "username",
+            session: sessionId,
+            date: (/* @__PURE__ */ new Date()).toISOString(),
+            msg_type: "execute_request",
+            version: "5.3"
+          },
+          parent_header: {},
+          metadata: {},
+          content: {
+            code,
+            silent: false,
+            store_history: false,
+            user_expressions: params.exitCodeVariable ? { exitCode: "globals().pop(" + JSON.stringify(params.exitCodeVariable) + ")" } : {},
+            allow_stdin: Boolean(params.onAuthRequest),
+            stop_on_error: true
+          },
+          channel: "shell"
+        }));
+      } catch (err) {
+        finish({ ok: false, stdout, stderr, error: errorMessage(err, [params.proxyToken]) });
+      }
+    };
+    ws.addEventListener("open", () => {
+      if (timeoutMs === 0) clearTimeout(timer);
+      sendRequest(params.code);
     });
     ws.addEventListener("message", (ev) => {
       if (settled || !ws) return;
@@ -790,6 +828,7 @@ async function executeKernelCode(params) {
       } catch {
         return;
       }
+      if (params.exitCodeVariable && (!msgId || msg.parent_header?.msg_id !== msgId)) return;
       if (msg.header?.msg_type === "colab_request" && msg.metadata?.colab_request_type === "request_auth") {
         const colabMsgId = msg.metadata.colab_msg_id;
         const reqObj = msg.content?.request;
@@ -845,23 +884,51 @@ async function executeKernelCode(params) {
         idle = true;
       } else if (msgType === "execute_reply") {
         reply = msg.content?.status === "ok";
+        if (params.exitCodeVariable) {
+          const expressions = msg.content?.user_expressions;
+          const value = expressions?.exitCode;
+          const rawCode = value?.data?.["text/plain"];
+          if (reply && value?.status === "ok" && rawCode === String(SCRIPT_PENDING) && params.pollCode) {
+            exitCode = SCRIPT_PENDING;
+          } else if (reply && value?.status === "ok" && typeof rawCode === "string" && /^(?:-1|0|[1-9]\d{0,2})$/.test(rawCode) && Number(rawCode) <= 255) {
+            exitCode = Number(rawCode);
+          } else {
+            finish({ ok: false, stdout, stderr, error: execError || "Missing script exit code" });
+            return;
+          }
+        }
         if (!reply && !execError && typeof msg.content?.evalue === "string") {
           execError = String(msg.content.ename ?? "Error") + ": " + msg.content.evalue;
         }
       }
-      if (reply !== void 0 && (idle || !params.onStream)) {
+      if (reply !== void 0 && (idle || !params.onStream && !params.exitCodeVariable)) {
+        const pollCode = params.pollCode;
+        if (exitCode === SCRIPT_PENDING && pollCode) {
+          msgId = "";
+          if (completionTimer) clearTimeout(completionTimer);
+          completionTimer = void 0;
+          pollTimer = setTimeout(() => sendRequest(pollCode), 350);
+          return;
+        }
         finish({
           ok: reply,
           stdout,
           stderr,
+          ...exitCode !== void 0 ? { exitCode } : {},
           ...!reply ? { error: execError || "Kernel execution failed" } : {}
         });
+      } else if (params.exitCodeVariable && (idle || reply !== void 0) && !completionTimer) {
+        completionTimer = setTimeout(() => {
+          finish({ ok: false, stdout, stderr, error: "Incomplete kernel response" });
+        }, 3e4);
+        completionTimer.unref?.();
       }
     });
     ws.addEventListener("error", (ev) => {
       if (settled) return;
       const msg = ev?.message || ev?.error?.message || "Kernel WebSocket error";
       execError = redactSensitiveText(msg, [params.proxyToken]);
+      if (params.exitCodeVariable) finish({ ok: false, stdout, stderr, error: execError });
     });
     ws.addEventListener("close", () => {
       if (!settled) {
@@ -1435,7 +1502,7 @@ node colab.mjs ID [--cwd \u76EE\u5F55] ls [\u76EE\u5F55] | read \u6587\u4EF6 | w
 node colab.mjs ID [--cwd \u76EE\u5F55] upload \u672C\u5730\u6587\u4EF6 \u8FDC\u7AEF\u8DEF\u5F84 | download \u8FDC\u7AEF\u8DEF\u5F84 \u672C\u5730\u6587\u4EF6
 --cwd \u6307\u5B9A\u8FDC\u7AEF\u5DE5\u4F5C\u76EE\u5F55\u548C\u76F8\u5BF9\u8DEF\u5F84\u7684\u8D77\u70B9\uFF0C\u9ED8\u8BA4 /content\u3002\u5E26 --cwd \u7684 status \u4F1A\u6838\u5BF9\u76EE\u5F55\u3002
 exec\u3001python\u3001write \u7684\u5185\u5BB9\u53EF\u7528 - \u4ECE\u6807\u51C6\u8F93\u5165\u8BFB\u53D6\u3002
-\u6BCF\u6B21\u4EC5\u4F7F\u7528\u5DF2\u6709 ID\uFF0C\u4E0D\u4F1A\u521B\u5EFA\u6216\u91CA\u653E\u5BB9\u5668\u3002\u767B\u5F55\u4E0E Orca \u63D2\u4EF6\u5171\u7528\uFF0Clogout \u4F1A\u540C\u65F6\u9000\u51FA\u3002`;
+\u6BCF\u6B21\u4EC5\u4F7F\u7528\u5DF2\u6709 ID\uFF0C\u4E0D\u4F1A\u521B\u5EFA\u6216\u91CA\u653E\u5BB9\u5668\u3002\u6280\u80FD\u72EC\u7ACB\u767B\u5F55\uFF0Clogout \u53EA\u9000\u51FA\u6280\u80FD\u3002`;
 function checked(result) {
   if (!result.ok) throw new Error(result.error || "Colab \u8BF7\u6C42\u5931\u8D25");
   return result;
@@ -1503,7 +1570,7 @@ var argumentsNeeded = new Map(Object.entries({
   run: 1
 }));
 async function main(argv, options = {}) {
-  const session = createSessionStore(options.store);
+  const session = createSessionStore2(options.store);
   const { stdin = process.stdin, stdout = process.stdout, stderr = process.stderr } = options;
   const output = (data) => stdout.write(JSON.stringify(data) + "\n");
   if (!argv.length || argv[0] === "--help" || argv[0] === "-h") {
@@ -1532,7 +1599,7 @@ async function main(argv, options = {}) {
   }
   const fetchFn = (url, init) => (options.fetchFn ?? fetch)(url, { ...init, redirect: "error" });
   const existing = await session.read();
-  if (!existing) throw new Error("\u672A\u767B\u5F55\u3002\u8BF7\u5728 Orca \u63D2\u4EF6\u4E2D\u767B\u5F55\uFF0C\u6216\u8FD0\u884C colab.mjs login\u3002");
+  if (!existing) throw new Error("\u6280\u80FD\u672A\u767B\u5F55\u3002\u8BF7\u8FD0\u884C colab.mjs login\uFF0C\u9009\u62E9\u5BB9\u5668\u6240\u5C5E\u7684\u8D26\u53F7\u3002");
   let current = await session.valid(existing, fetchFn);
   let bearer = current.accessToken;
   let proxy;

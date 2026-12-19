@@ -19,7 +19,7 @@ node colab.mjs ID [--cwd 目录] ls [目录] | read 文件 | write 文件 文本
 node colab.mjs ID [--cwd 目录] upload 本地文件 远端路径 | download 远端路径 本地文件
 --cwd 指定远端工作目录和相对路径的起点，默认 /content。带 --cwd 的 status 会核对目录。
 exec、python、write 的内容可用 - 从标准输入读取。
-每次仅使用已有 ID，不会创建或释放容器。登录与 Orca 插件共用，logout 会同时退出。`;
+每次仅使用已有 ID，不会创建或释放容器。技能独立登录，logout 只退出技能。`;
 
 function checked(result) {
   if (!result.ok) throw new Error(result.error || 'Colab 请求失败');
@@ -117,7 +117,7 @@ export async function main(argv, options = {}) {
   // Never forward OAuth or proxy headers across redirects.
   const fetchFn = (url, init) => (options.fetchFn ?? fetch)(url, { ...init, redirect: 'error' });
   const existing = await session.read();
-  if (!existing) throw new Error('未登录。请在 Orca 插件中登录，或运行 colab.mjs login。');
+  if (!existing) throw new Error('技能未登录。请运行 colab.mjs login，选择容器所属的账号。');
   let current = await session.valid(existing, fetchFn);
   let bearer = current.accessToken;
   let proxy;

@@ -1,0 +1,54 @@
+{
+  "type": "commonjs",
+  "name": "@bindrs/rfd",
+  "version": "2.2.2",
+  "description": "📂 Lets you open native file picker and message boxes in JavaScript!",
+  "keywords": [
+    "bindings",
+    "napi-rs",
+    "nodejs",
+    "nodejs-addon",
+    "rust"
+  ],
+  "license": "MIT",
+  "contributors": [
+    "Jacob Hummer <jcbhmr@outlook.com> (https://jcbhmr.me/)"
+  ],
+  "homepage": "https://bindrs.github.io/rfd/",
+  "repository": "github:bindrs/rfd",
+  "bugs": "https://github.com/bindrs/rfd/issues",
+  "exports": {
+    "deno": "./index.js",
+    "bun": "./index.js",
+    "node-addons": "./index.js"
+  },
+  "files": [
+    "*.node",
+    "index.d.ts",
+    "index.js"
+  ],
+  "scripts": {
+    "build": "napi build --platform",
+    "prebuild:docs": "npm run build",
+    "build:docs": "typedoc",
+    "docs:preview": "serve docs/dist",
+    "lint": "cargo fmt && prettier --ignore-path .gitignore -w .",
+    "pretest": "npm run build",
+    "test": "node --test",
+    "pretest:repl": "npm run build",
+    "test:repl": "node --import ./index.test.mjs"
+  },
+  "devDependencies": {
+    "@napi-rs/cli": "^2.16.2",
+    "prettier": "^3.0.0",
+    "serve": "^14.2.0",
+    "typedoc": "^0.24.8"
+  },
+  "typedocOptions": {
+    "entryPoints": [
+      "index.d.ts"
+    ],
+    "out": "docs/dist",
+    "skipErrorChecking": true
+  }
+}

@@ -7,13 +7,12 @@
  *   - Send:     {"data": string} | {"cols": number, "rows": number}
  *   - Receive:  {"data": string}
  *
+ * Script tickets use a one-way worker output stream instead of a remote TTY.
  * Zero external dependencies (requires Node.js 22+/24 built-in WebSocket & fetch).
  * Credentials are never passed on CLI or env; they are claimed once from the
  * plugin worker's 127.0.0.1 loopback server using a short-lived ticket.
  */
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-
+import { pathToFileURL } from 'node:url';
 const REFRESH_BUFFER_MS = 5 * 60 * 1000;
 const REFRESH_RETRY_MS = 30 * 1000;
 const MAX_TIMEOUT_MS = 60 * 1000;
@@ -69,7 +68,8 @@ export async function runTerminalClient(options) {
     nowFn = Date.now,
     setTimeoutFn = (fn, ms) => setTimeout(fn, ms),
     clearTimeoutFn = h => clearTimeout(h),
-    onExit = code => process.exit(code),
+    // Let libuv finish pending fetch/console work on Windows before Node exits.
+    onExit = code => { process.exitCode = code; },
     registerSignals = true,
   } = options;
 
@@ -98,6 +98,7 @@ export async function runTerminalClient(options) {
   let connected = false;
   let hasConnectedOnce = false;
   let closing = false;
+  let readingStdin = false;
   let rawModeEnabled = false;
   let refreshTimer = null;
   let reconnectTimer = null;
@@ -106,46 +107,62 @@ export async function runTerminalClient(options) {
   let runtimeGone = false;
   let reconnectAttempts = 0;
   const pendingMessages = [];
-  let script = null;
-  let markerTail = '';
-  let reporting = null;
-
-  // Only a real shell exit record can authorize cleanup. A lost TTY is inconclusive.
-  const reportScript = exitCode => {
-    if (!script) return reporting;
-    script = null;
-    reporting = fetchFn(baseUrl + '/script-result', {
-      method: 'POST',
-      headers: { Authorization: 'Bearer ' + refreshSecret, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ exitCode }),
-      signal: AbortSignal.timeout(10000),
-    }).then(res => {
-      if (!res.ok) throw new Error('Result rejected');
-    }).catch(() => writeLine(ANSI_WARN, '\r\n[Colab] 无法确认任务结果，请检查容器状态。'));
-    return reporting;
-  };
-
-  function displayOutput(data) {
-    if (!script) return stdout.write(data);
-    const prefix = '\x1e' + script.marker + ':';
-    const chunk = markerTail + data;
-    const start = chunk.lastIndexOf('\x1e');
-    markerTail = '';
-    if (start < 0) return stdout.write(chunk);
-    const tail = chunk.slice(start);
-    const end = tail.indexOf('\x1f');
-    if (end < 0 && tail.length < prefix.length + 5 && (prefix.startsWith(tail) || tail.startsWith(prefix))) {
-      markerTail = tail;
-      return stdout.write(chunk.slice(0, start));
+  async function showScriptOutput(response) {
+    const decoder = new TextDecoder();
+    const running = new Set();
+    let pending = '';
+    let lastCode = null;
+    let shared = false;
+    let lineOwner = null;
+    writeLine(ANSI_INFO, '[Colab] 正在等待 Python 脚本输出…');
+    for await (const chunk of response.body) {
+      const lines = (pending + decoder.decode(chunk, { stream: true })).split('\n');
+      pending = lines.pop();
+      for (const line of lines) {
+        if (!line) continue; // Keepalive during silent training.
+        const event = JSON.parse(line);
+        const run = event.run ?? 1;
+        if (event.started) {
+          running.add(run);
+          if (run > 1) {
+            shared = true;
+            writeLine(ANSI_INFO, '\r\n[Colab] 运行 ' + run + ' 已启动');
+            lineOwner = null;
+          }
+          continue;
+        }
+        const label = shared ? '[运行 ' + run + '] ' : '';
+        if (typeof event.text === 'string') {
+          if (!shared) {
+            stdout.write(event.text);
+          } else if (event.text) {
+            // Label each line, keeping fragments of the same line together.
+            if (lineOwner !== null && lineOwner !== run) stdout.write('\r\n');
+            const prefix = lineOwner === run ? '' : label;
+            stdout.write(prefix + event.text.replace(/(\r\n|\n|\r)(?=[^\r\n])/g, '$1' + label));
+            lineOwner = /[\r\n]$/.test(event.text) ? null : run;
+          }
+          continue;
+        }
+        if (!Object.hasOwn(event, 'exitCode')) continue;
+        running.delete(run);
+        lastCode = Number.isInteger(event.exitCode) ? event.exitCode : null;
+        const heading = '\r\n[Colab] ' + label;
+        if (lastCode === null) {
+          writeLine(ANSI_WARN, heading + '运行结果未知，已保留容器。');
+        } else if (lastCode === -1) {
+          writeLine(ANSI_ERR, heading + '脚本未启动，请检查容器和脚本路径。');
+        } else {
+          writeLine(lastCode === 0 ? ANSI_INFO : ANSI_ERR, heading + '脚本已结束，退出码 ' + lastCode + '。');
+        }
+        lineOwner = null;
+      }
     }
-    const value = tail.slice(prefix.length, end);
-    if (!tail.startsWith(prefix) || end < 0 || !/^(?:-1|\d{1,3})$/.test(value)) return stdout.write(chunk);
-    const code = Number(value);
-    stdout.write(chunk.slice(0, start));
-    writeLine(code === 0 ? ANSI_INFO : ANSI_ERR, code === -1
-      ? '\r\n[Colab] 请检查 Python、脚本路径和读取权限。' : '\r\n[Colab] Python exit code: ' + code);
-    stdout.write(tail.slice(end + 1));
-    void reportScript(code);
+    if (running.size) {
+      writeLine(ANSI_WARN, '\r\n[Colab] 连接已断开，部分脚本结果未知。');
+      return 1;
+    }
+    return lastCode !== null && lastCode >= 0 ? lastCode : 1;
   }
 
   const secrets = () => [ticket, proxyToken, refreshSecret];
@@ -169,6 +186,7 @@ export async function runTerminalClient(options) {
     if (stdin && typeof stdin.off === 'function') {
       stdin.off('data', onStdinData);
       stdin.off('end', onStdinEnd);
+      if (readingStdin) stdin.pause?.();
     }
     if (stdout && typeof stdout.off === 'function') {
       stdout.off('resize', onResize);
@@ -190,9 +208,16 @@ export async function runTerminalClient(options) {
       } catch {}
       ws = null;
     }
-    const pending = reportScript(null);
-    if (pending) void pending.finally(() => onExit(exitCode));
-    else onExit(exitCode);
+    if (refreshSecret && !refreshRevoked && !runtimeGone) {
+      // Let the plugin distinguish an idle shell from a connected Colab TTY.
+      void fetchFn(baseUrl + '/terminal-ended', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + refreshSecret },
+        signal: AbortSignal.timeout(2000),
+        redirect: 'error',
+      }).then(res => res.body?.cancel()).catch(() => {});
+    }
+    onExit(exitCode);
   };
 
   const sendJson = obj => {
@@ -268,7 +293,7 @@ export async function runTerminalClient(options) {
         }
         if (res.status === 401) {
           refreshRevoked = true;
-          writeLine(ANSI_WARN, '\r\n[Colab 终端] 插件后台已重启，当前连接断线后请重新点击“远程终端”。');
+          writeLine(ANSI_WARN, '\r\n[Colab 终端] 插件后台已重启，当前连接断线后请重新点击“打开终端”。');
           return false;
         }
         if (!res.ok) {
@@ -304,7 +329,7 @@ export async function runTerminalClient(options) {
       return;
     }
     if (refreshRevoked) {
-      writeLine(ANSI_ERR, '\r\n[Colab 终端] 无法自动续期，请重新点击插件里的“远程终端”。');
+      writeLine(ANSI_ERR, '\r\n[Colab 终端] 无法自动续期，请重新点击插件里的“打开终端”。');
       cleanup(1);
       return;
     }
@@ -327,7 +352,7 @@ export async function runTerminalClient(options) {
         return;
       }
       if (refreshRevoked) {
-        writeLine(ANSI_ERR, '[Colab 终端] 无法自动续期，请重新点击插件里的“远程终端”。');
+        writeLine(ANSI_ERR, '[Colab 终端] 无法自动续期，请重新点击插件里的“打开终端”。');
         cleanup(1);
         return;
       }
@@ -361,9 +386,6 @@ export async function runTerminalClient(options) {
       reconnectAttempts = 0;
       writeLine(ANSI_INFO, hasConnectedOnce ? `[Colab 终端] 已重新连接到 ${label}。` : `[Colab 终端] 已连接到 ${label}。`);
       sendCurrentSize();
-      if (script && !hasConnectedOnce) {
-        sendJson({ data: script.command + '\r' });
-      }
       hasConnectedOnce = true;
       while (pendingMessages.length > 0 && socket.readyState === 1) {
         const msg = pendingMessages.shift();
@@ -377,7 +399,7 @@ export async function runTerminalClient(options) {
         const raw = await decodeWsData(ev.data);
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === 'object' && typeof parsed.data === 'string') {
-          displayOutput(parsed.data);
+          stdout.write(parsed.data);
         }
       } catch {
         // Ignore malformed frames matching colab-vscode behavior.
@@ -397,11 +419,6 @@ export async function runTerminalClient(options) {
       connected = false;
       if (closing) return;
       const code = typeof ev?.code === 'number' ? ev.code : 1006;
-      if (script) {
-        writeLine(ANSI_WARN, '\r\n[Colab] 脚本终端断开，运行结果未知，不会重跑或自动销毁容器。');
-        cleanup(1);
-        return;
-      }
       if (code === 1000) {
         writeLine(ANSI_INFO, '\r\n[Colab 终端] 会话已结束。');
         cleanup(0);
@@ -419,12 +436,15 @@ export async function runTerminalClient(options) {
       body: JSON.stringify({ ticket }),
     });
     if (!res.ok) {
-      writeLine(ANSI_ERR, `[Colab 终端] 启动票据已失效（HTTP ${res.status}），请重新点击“远程终端”。`);
+      writeLine(ANSI_ERR, `[Colab 终端] 启动票据已失效（HTTP ${res.status}），请重新点击“打开终端”。`);
       cleanup(1);
       return;
     }
+    if (res.headers?.get('content-type')?.startsWith('application/x-ndjson')) {
+      cleanup(await showScriptOutput(res));
+      return;
+    }
     const info = await res.json();
-    script = info.script ?? null;
     wsUrl = String(info?.wsUrl ?? '');
     proxyToken = String(info?.proxyToken ?? '');
     expiresAt = Number(info?.expiresAt ?? 0);
@@ -449,7 +469,10 @@ export async function runTerminalClient(options) {
       rawModeEnabled = true;
     } catch {}
   }
-  if (stdin && typeof stdin.resume === 'function') stdin.resume();
+  if (stdin && typeof stdin.resume === 'function') {
+    readingStdin = true;
+    stdin.resume();
+  }
   if (stdin && typeof stdin.on === 'function') {
     stdin.on('data', onStdinData);
     stdin.on('end', onStdinEnd);
@@ -467,13 +490,7 @@ export async function runTerminalClient(options) {
   connectWs();
 }
 
-const isMain = (() => {
-  if (!process.argv[1]) return false;
-  const a = path.resolve(process.argv[1]);
-  const b = path.resolve(fileURLToPath(import.meta.url));
-  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
-})();
-if (isMain) {
+if (import.meta.main ?? (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url)) {
   const { port, ticket } = parseArgs(process.argv.slice(2));
   void runTerminalClient({ port, ticket });
 }

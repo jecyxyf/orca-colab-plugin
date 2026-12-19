@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   COLAB_CLIENT_AGENT,
   normalizeAcceleratorModel,
@@ -481,6 +482,18 @@ export async function listAssignments(params: {
   }
 }
 
+/** Keep per-request timeouts while allowing the caller to stop the entire operation. */
+export function cancellableFetch(fetchFn: FetchLike, signal?: AbortSignal): FetchLike {
+  if (!signal) return fetchFn;
+  return async (input, init) => {
+    signal.throwIfAborted();
+    const combined = init?.signal ? AbortSignal.any([signal, init.signal]) : signal;
+    const response = await fetchFn(input, { ...init, signal: combined });
+    signal.throwIfAborted();
+    return response;
+  };
+}
+
 /** Assign (or reuse) a Colab runtime via the two-step XSRF GET + POST tunnel assign flow. */
 export async function assignRuntime(params: {
   fetchFn?: FetchLike;
@@ -491,9 +504,10 @@ export async function assignRuntime(params: {
   highRam?: boolean;
   timeoutMs?: number;
   recoveryDelayMs?: number;
+  signal?: AbortSignal;
   nowFn?: () => number;
 }): Promise<AssignRuntimeResult> {
-  const fetchFn = params.fetchFn ?? fetch;
+  const fetchFn = cancellableFetch(params.fetchFn ?? fetch, params.signal);
   const timeoutMs = params.timeoutMs ?? 60_000;
   const getTimeoutMs = Math.min(timeoutMs, 20_000);
   const recoveryTimeoutMs = Math.min(timeoutMs, 15_000);
@@ -606,6 +620,8 @@ export async function assignRuntime(params: {
     const { assignment, rawSpec } = buildAssignedRuntime(postJson, endpoint, nowFn());
     return { ok: true, assignment, rawSpec };
   } catch (err) {
+    // A user cancellation must not start the transport-failure recovery probes.
+    params.signal?.throwIfAborted();
     if (postAttempted) {
       const firstProbe = await probeAssignedRuntime({
         fetchFn,
@@ -618,7 +634,7 @@ export async function assignRuntime(params: {
         return firstProbe.recovered;
       }
       if (firstProbe.retryable) {
-        await sleep(recoveryDelayMs);
+        await delay(recoveryDelayMs, undefined, { signal: params.signal });
         const secondRecovered = await tryRecoverAssignedRuntime({
           fetchFn,
           url: assignUrl,
@@ -1104,10 +1120,6 @@ function isSpecComplete(actual: VerifiedAssignmentSpec, needsVariant: boolean, n
     && (!needsHighRam || actual.highRam !== null);
 }
 
-function sleep(ms: number): Promise<void> {
-  return ms > 0 ? new Promise(resolve => setTimeout(resolve, ms)) : Promise.resolve();
-}
-
 /**
  * Post-assign guard helper (not wired to any assign handler in Phase 2).
  * Verifies an assigned runtime matches the requested accelerator, variant, and
@@ -1122,6 +1134,7 @@ export async function verifyOrReleaseAssignment(params: {
   listAssignments: () => Promise<readonly AssignedRuntimeCandidate[]>;
   releaseRuntime: (endpoint: string) => Promise<UnassignResult>;
   delayMs?: number;
+  signal?: AbortSignal;
 }): Promise<VerifyAssignmentResult> {
   const retryDelayMs = params.delayMs ?? 500;
   const reqAccelerator = parseAccelerator(params.requested.accelerator);
@@ -1146,7 +1159,8 @@ export async function verifyOrReleaseAssignment(params: {
   let failureReason = initialMismatch;
   if (!failureReason && !isSpecComplete(actual, needsVariant, needsHighRam)) {
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      if (attempt > 0) await sleep(retryDelayMs);
+      params.signal?.throwIfAborted();
+      if (attempt > 0) await delay(retryDelayMs, undefined, { signal: params.signal });
       try {
         const listed = await params.listAssignments();
         const found = listed.find(item => item.endpoint === params.assigned.endpoint);
@@ -1184,7 +1198,9 @@ export async function verifyOrReleaseAssignment(params: {
   let released = false;
   let releaseError = '';
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    if (attempt > 0) await sleep(retryDelayMs);
+    // Never release an assignment because Stop interrupted verification.
+    params.signal?.throwIfAborted();
+    if (attempt > 0) await delay(retryDelayMs, undefined, { signal: params.signal });
     try {
       const res = await params.releaseRuntime(params.assigned.endpoint);
       if (res.ok) {
@@ -1394,6 +1410,10 @@ export type KernelWebSocketCtor = new (
   opts?: { headers?: Record<string, string> }
 ) => KernelWebSocketLike;
 
+// Child exits are 0..255 and -1 means launch failed. This internal value
+// requests another output check, and must never reach release handling.
+const SCRIPT_PENDING = -2;
+
 /**
  * Executes Python code on a Jupyter kernel over WebSocket and handles Colab's
  * `colab_request` (`request_auth`) handshake via `input_reply` on stdin.
@@ -1404,11 +1424,16 @@ export async function executeKernelCode(params: {
   proxyToken: string;
   kernelId: string;
   code: string;
+  /** Zero keeps the connection deadline but allows long-running scripts. */
   timeoutMs?: number;
+  exitCodeVariable?: string;
+  /** Sent only after a confirmed pending result. Never resubmit the launch. */
+  pollCode?: string;
+  signal?: AbortSignal;
   /** Stream the full output and wait for both shell reply and IOPub idle. */
   onStream?: (name: 'stdout' | 'stderr', text: string) => void;
   onAuthRequest?: (authType: ColabCredentialAuthType) => Promise<void>;
-}): Promise<{ ok: boolean; stdout: string; stderr: string; error?: string }> {
+}): Promise<{ ok: boolean; stdout: string; stderr: string; exitCode?: number; error?: string }> {
   const base = normalizeTrustedProxyBase(params.proxyUrl);
   if (!base) {
     return { ok: false, stdout: '', stderr: '', error: 'Untrusted runtime proxy URL' };
@@ -1417,7 +1442,7 @@ export async function executeKernelCode(params: {
   const url = new URL(base);
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
   const sessionId = randomUUID();
-  const msgId = randomUUID();
+  let msgId = '';
   url.pathname = `${url.pathname.replace(/\/$/, '')}/api/kernels/${encodeURIComponent(params.kernelId)}/channels`;
   url.search = `?session_id=${encodeURIComponent(sessionId)}`;
 
@@ -1428,13 +1453,17 @@ export async function executeKernelCode(params: {
   let settled = false;
   let idle = false;
   let reply: boolean | undefined;
+  let exitCode: number | undefined;
 
   return await new Promise(resolve => {
     let ws: KernelWebSocketLike | null = null;
-    const finish = (result: { ok: boolean; stdout: string; stderr: string; error?: string }) => {
+    const finish = (result: { ok: boolean; stdout: string; stderr: string; exitCode?: number; error?: string }) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (completionTimer) clearTimeout(completionTimer);
+      if (pollTimer) clearTimeout(pollTimer);
+      params.signal?.removeEventListener('abort', abort);
       if (ws) {
         try {
           if (ws.readyState === 0 || ws.readyState === 1) ws.close(1000, 'done');
@@ -1444,9 +1473,14 @@ export async function executeKernelCode(params: {
       resolve(result);
     };
 
+    const abort = () => finish({ ok: false, stdout, stderr, error: 'Kernel connection cancelled' });
+    let completionTimer: ReturnType<typeof setTimeout> | undefined;
+    let pollTimer: ReturnType<typeof setTimeout> | undefined;
     const timer = setTimeout(() => {
       finish({ ok: false, stdout, stderr, error: 'Kernel execution timed out' });
-    }, timeoutMs);
+    }, timeoutMs || 30_000);
+    if (params.signal?.aborted) return abort();
+    params.signal?.addEventListener('abort', abort, { once: true });
     if (typeof (timer as { unref?: () => void }).unref === 'function') {
       (timer as { unref: () => void }).unref();
     }
@@ -1463,29 +1497,45 @@ export async function executeKernelCode(params: {
       return;
     }
 
-    ws.addEventListener('open', () => {
+    const sendRequest = (code: string) => {
       if (settled || !ws) return;
-      ws.send(JSON.stringify({
-        header: {
-          msg_id: msgId,
-          username: 'username',
-          session: sessionId,
-          date: new Date().toISOString(),
-          msg_type: 'execute_request',
-          version: '5.3',
-        },
-        parent_header: {},
-        metadata: {},
-        content: {
-          code: params.code,
-          silent: false,
-          store_history: false,
-          user_expressions: {},
-          allow_stdin: Boolean(params.onAuthRequest),
-          stop_on_error: true,
-        },
-        channel: 'shell',
-      }));
+      msgId = randomUUID();
+      idle = false;
+      reply = undefined;
+      exitCode = undefined;
+      execError = '';
+      try {
+        ws.send(JSON.stringify({
+          header: {
+            msg_id: msgId,
+            username: 'username',
+            session: sessionId,
+            date: new Date().toISOString(),
+            msg_type: 'execute_request',
+            version: '5.3',
+          },
+          parent_header: {},
+          metadata: {},
+          content: {
+            code,
+            silent: false,
+            store_history: false,
+            user_expressions: params.exitCodeVariable
+              ? { exitCode: 'globals().pop(' + JSON.stringify(params.exitCodeVariable) + ')' }
+              : {},
+            allow_stdin: Boolean(params.onAuthRequest),
+            stop_on_error: true,
+          },
+          channel: 'shell',
+        }));
+      } catch (err) {
+        finish({ ok: false, stdout, stderr, error: errorMessage(err, [params.proxyToken]) });
+      }
+    };
+
+    ws.addEventListener('open', () => {
+      if (timeoutMs === 0) clearTimeout(timer);
+      sendRequest(params.code);
     });
 
     ws.addEventListener('message', (ev: unknown) => {
@@ -1506,6 +1556,7 @@ export async function executeKernelCode(params: {
         return;
       }
 
+      if (params.exitCodeVariable && (!msgId || msg.parent_header?.msg_id !== msgId)) return;
       if (msg.header?.msg_type === 'colab_request' && msg.metadata?.colab_request_type === 'request_auth') {
         const colabMsgId = msg.metadata.colab_msg_id;
         const reqObj = msg.content?.request as { authType?: unknown } | undefined;
@@ -1564,17 +1615,49 @@ export async function executeKernelCode(params: {
         idle = true;
       } else if (msgType === 'execute_reply') {
         reply = msg.content?.status === 'ok';
+        if (params.exitCodeVariable) {
+          const expressions = msg.content?.user_expressions as Record<string, { status?: string; data?: Record<string, unknown> }> | undefined;
+          const value = expressions?.exitCode;
+          const rawCode = value?.data?.['text/plain'];
+          if (reply && value?.status === 'ok' && rawCode === String(SCRIPT_PENDING) && params.pollCode) {
+            exitCode = SCRIPT_PENDING;
+          } else if (reply && value?.status === 'ok' && typeof rawCode === 'string'
+            && /^(?:-1|0|[1-9]\d{0,2})$/.test(rawCode) && Number(rawCode) <= 255) {
+            exitCode = Number(rawCode);
+          } else {
+            finish({ ok: false, stdout, stderr, error: execError || 'Missing script exit code' });
+            return;
+          }
+        }
         if (!reply && !execError && typeof msg.content?.evalue === 'string') {
           execError = String(msg.content.ename ?? 'Error') + ': ' + msg.content.evalue;
         }
       }
-      if (reply !== undefined && (idle || !params.onStream)) {
+      if (reply !== undefined && (idle || (!params.onStream && !params.exitCodeVariable))) {
+        const pollCode = params.pollCode;
+        if (exitCode === SCRIPT_PENDING && pollCode) {
+          // Keep one socket per run. Each short poll gets a new Jupyter request
+          // ID so late output or replies from another run cannot finish it.
+          msgId = '';
+          if (completionTimer) clearTimeout(completionTimer);
+          completionTimer = undefined;
+          pollTimer = setTimeout(() => sendRequest(pollCode), 350);
+          return;
+        }
         finish({
           ok: reply,
           stdout,
           stderr,
+          ...(exitCode !== undefined ? { exitCode } : {}),
           ...(!reply ? { error: execError || 'Kernel execution failed' } : {}),
         });
+      } else if (params.exitCodeVariable && (idle || reply !== undefined) && !completionTimer) {
+        // The kernel has already signalled completion on one channel. A lost
+        // counterpart must not leave the card running forever.
+        completionTimer = setTimeout(() => {
+          finish({ ok: false, stdout, stderr, error: 'Incomplete kernel response' });
+        }, 30_000);
+        completionTimer.unref?.();
       }
     });
 
@@ -1584,6 +1667,7 @@ export async function executeKernelCode(params: {
         || (ev as { error?: { message?: string } })?.error?.message
         || 'Kernel WebSocket error';
       execError = redactSensitiveText(msg, [params.proxyToken]);
+      if (params.exitCodeVariable) finish({ ok: false, stdout, stderr, error: execError });
     });
 
     ws.addEventListener('close', () => {
@@ -1697,50 +1781,172 @@ export function sanitizeColabFilePath(raw: unknown): string | null {
   return segments.join('/');
 }
 
-type PythonInvocation = { interpreter: 'python' | 'python3'; path: string; suffix: string };
+type PythonInvocation = { interpreter: 'python' | 'python3'; path: string; args: string[] };
 
-function quoteShellText(value: string): string {
-  return "'" + value.replaceAll("'", "'\\''") + "'";
-}
-
-// Only the script path is needed for upload or existence checks. The remaining
-// text stays in one field. Quote it for the TTY without interpreting flags.
-export function parsePythonCommand(command: unknown): PythonInvocation | null {
+// Keep quoted fragments together and pass arguments directly to Popen without a shell.
+export function parsePythonCommand(command: unknown, source: 'local' | 'remote' = 'remote'): PythonInvocation | null {
   if (typeof command !== 'string' || command.length > 2048 || /[\x00-\x1f\x7f]/.test(command)) return null;
   const line = command.trim();
-  // Older configurations include the interpreter. New cards start at the filename.
+  // Local cards keep the host path, including Windows drive letters and backslashes.
   const match = /^(?:(python3?) +(?:-u +)?)?(?:"([^"]+)"|'([^']+)'|([^ "';&|<>]+))(?= |$)/.exec(line);
   if (!match) return null;
   const file = match[2] ?? match[3] ?? match[4];
   if (!/\.py$/i.test(file) || file.startsWith('-')) return null;
-  const path = sanitizeColabFilePath(file.startsWith('/') ? file : 'content/' + file);
+  const path = source === 'local' ? file : sanitizeColabFilePath(file.startsWith('/') ? file : 'content/' + file);
   if (!path) return null;
 
   const fragment = / +|"([^"]*)"|'([^']*)'|([^ "';&|<>]+)/y;
   fragment.lastIndex = match[0].length;
-  let suffix = '';
+  const args: string[] = [];
+  let separated = true;
   while (fragment.lastIndex < line.length) {
     const part = fragment.exec(line);
     if (!part) return null;
-    suffix += part[0][0] === ' ' ? part[0] : quoteShellText(part[1] ?? part[2] ?? part[3]);
+    if (part[0][0] === ' ') {
+      separated = true;
+      continue;
+    }
+    if (separated) args.push('');
+    args[args.length - 1] += part[1] ?? part[2] ?? part[3];
+    separated = false;
   }
-  return { interpreter: match[1] === 'python3' ? 'python3' : 'python', path, suffix };
+  return { interpreter: match[1] === 'python3' ? 'python3' : 'python', path, args };
 }
 
-export function pythonTerminalCommand(path: string, invocation: PythonInvocation, marker: string): string {
-  const { interpreter, suffix } = invocation;
-  const file = '/' + path;
-  const cwd = quoteShellText(file.slice(0, file.lastIndexOf('/')) || '/');
-  const script = quoteShellText(file);
-  // The prompt echoes printable input. Only printf emits the actual record separators.
-  return "if command -v " + interpreter + " >/dev/null && [ -f " + script + " ] && [ -r " + script +
-    " ] && cd -- " + cwd + "; then " + interpreter + " -u " + script + suffix + "; rc=$?; else rc=-1; fi; " +
-    "printf '\\036" + marker + ":%s\\037\\n' \"$rc\"";
+// The kernel only starts the child or collects a batch of output. Waiting for
+// pipes and process exit happens on a separate reader thread for each script.
+export function pythonKernelProgram(path: string, invocation: PythonInvocation) {
+  const id = randomUUID().replaceAll('-', '');
+  const job = '_orca_job_' + id;
+  const exitCodeVariable = '_orca_exit_' + id;
+  const argv = [invocation.interpreter, '-u', '/' + path, ...invocation.args];
+  const pollCode = `${exitCodeVariable} = ${job}()
+if ${exitCodeVariable} != ${SCRIPT_PENDING}:
+    del ${job}`;
+  const code = `def ${job}():
+    import codecs, os, queue, selectors, subprocess, sys, threading
+    argv = ${JSON.stringify(argv)}
+    if not os.path.isfile(argv[2]) or not os.access(argv[2], os.R_OK):
+        return lambda: -1
+    try:
+        proc = subprocess.Popen(argv, cwd=os.path.dirname(argv[2]), stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except OSError:
+        return lambda: -1
+
+    events = queue.Queue(maxsize=256)
+    consumed = threading.Event()
+
+    def send(name, value):
+        if consumed.is_set():
+            return
+        try:
+            events.put((name, value), timeout=60)
+        except queue.Full:
+            # The observer is gone. Keep draining pipes so training can finish.
+            globals().pop("${job}", None)
+            consumed.set()
+
+    def read_output():
+        rc = None
+        try:
+            with proc.stdout, proc.stderr, selectors.DefaultSelector() as selector:
+                for pipe, name in ((proc.stdout, "stdout"), (proc.stderr, "stderr")):
+                    decoder = codecs.getincrementaldecoder("utf-8")("replace")
+                    selector.register(pipe, selectors.EVENT_READ, (name, decoder))
+                while selector.get_map():
+                    ready = selector.select(timeout=0.5)
+                    if not ready and proc.poll() is not None:
+                        # Descendants may have inherited the parent's handles.
+                        ready = selector.select(timeout=0)
+                        if not ready:
+                            break
+                    for key, _ in ready:
+                        name, decoder = key.data
+                        data = os.read(key.fd, 8192)
+                        text = decoder.decode(data, final=not data)
+                        if text:
+                            send(name, text)
+                        if not data:
+                            selector.unregister(key.fileobj)
+            rc = proc.wait()
+            if rc < 0:
+                rc = 128 - rc
+        finally:
+            send("exit", rc)
+            # Only expire abandoned results after the process has ended.
+            if not consumed.wait(300):
+                globals().pop("${job}", None)
+
+    def poll():
+        for _ in range(256):
+            try:
+                name, value = events.get_nowait()
+            except queue.Empty:
+                break
+            if name == "exit":
+                consumed.set()
+                return value
+            getattr(sys, name).write(value)
+        return ${SCRIPT_PENDING}
+
+    threading.Thread(target=read_output, daemon=True).start()
+    return poll
+${job} = ${job}()
+${pollCode}`;
+  return { code, pollCode, exitCodeVariable, timeoutMs: 0 };
 }
 
 function buildContentsUrl(base: string, encodedPath: string, query?: Record<string, string>): string {
   const params = new URLSearchParams({ authuser: '0', ...(query ?? {}) });
   return `${base}/api/contents/${encodedPath}?${params.toString()}`;
+}
+
+/** Read-only check via Jupyter. null means the previous status should be kept. */
+export async function fetchDriveMountStatus(params: {
+  fetchFn?: FetchLike;
+  proxyUrl: string;
+  proxyToken: string;
+}): Promise<boolean | null> {
+  const base = normalizeTrustedProxyBase(params.proxyUrl);
+  if (!base) return null;
+  const fetchFn = params.fetchFn ?? fetch;
+  // Both requests share one deadline shorter than the panel's 3-second tick.
+  const init: RequestInit = {
+    method: 'GET',
+    headers: buildProxyHeaders(params.proxyToken),
+    signal: AbortSignal.timeout(2500),
+    cache: 'no-store',
+    redirect: 'error',
+  };
+  try {
+    const mounts = await fetchFn(buildContentsUrl(base, 'proc/mounts', {
+      content: '1', type: 'file', format: 'text',
+    }), init);
+    if (!mounts.ok) {
+      await mounts.body?.cancel();
+      return null;
+    }
+    const table = await parseColabJsonSafe(mounts);
+    if (table?.type !== 'file' || table.format !== 'text' || typeof table.content !== 'string') return null;
+    const rows = table.content.trim().split('\n').map(line => line.trim().split(/\s+/));
+    if (!rows.some(([, path, type]) => path === '/content/drive' && type === 'fuse.drive')) {
+      // An empty or malformed response is not evidence of an unmount.
+      return rows.some(([, path, type]) => path === '/' && type) ? false : null;
+    }
+
+    // Check directory metadata only. Never list the user's Drive files.
+    const dir = await fetchFn(buildContentsUrl(base, 'content/drive/MyDrive', { content: '0' }), init);
+    if (!dir.ok) {
+      await dir.body?.cancel();
+      return dir.status === 404 ? false : null;
+    }
+    const meta = await parseColabJsonSafe(dir);
+    if (meta?.type === 'directory') return true;
+    return meta?.type === 'file' || meta?.type === 'notebook' ? false : null;
+  } catch {
+    return null;
+  }
 }
 
 function inspectBase64Content(

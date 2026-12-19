@@ -1,4 +1,6 @@
 import { randomBytes } from 'node:crypto';
+import { access, constants, lstat, readFile } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, resolve, sep } from 'node:path';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import type { JsonValue, OrcaWorkerApi } from 'orca/worker';
@@ -7,7 +9,7 @@ import { deploySkill } from '../skills/colab-skill/deploy.mjs';
 import { normalizeWorkdir } from '../skills/colab-skill/src/workdir.ts';
 import {
   createSessionStore, parseSession, type Session, type SessionStore,
-} from '../skills/colab-skill/src/session.ts';
+} from './colab-session.ts';
 import {
   BUILTIN_OAUTH_CONFIG,
   buildGoogleAuthUrl,
@@ -28,20 +30,24 @@ import {
   type UserProfile,
 } from './colab-oauth.ts';
 import {
+  FILE_BINARY_MAX_BYTES,
   HIGH_MEM_MACHINES,
   PROXY_REFRESH_WINDOW_MS,
   assignRuntime,
   buildColabUrl,
   deleteColabFile,
+  cancellableFetch,
+  generateNotebookHash,
   ensureKernel,
   executeKernelCode,
+  fetchDriveMountStatus,
   fetchRuntimeResourceSnapshot,
   isTrustedProxyUrl,
   isValidEndpoint,
   listAssignments,
   listColabFiles,
   parsePythonCommand,
-  pythonTerminalCommand,
+  pythonKernelProgram,
   mkdirColab,
   parseAccelerator,
   parseVariant,
@@ -75,6 +81,8 @@ const STORAGE_HARDWARE_PROFILES_KEY = 'colab.hardwareProfiles.v1';
 const STORAGE_RUNTIME_ALIASES_KEY = 'colab.runtimeAliases.v1';
 const STORAGE_RUNTIME_TRACKING_KEY = 'colab.runtimeTracking.v1';
 const STORAGE_SCRIPTS_KEY = 'colab.scriptTasks.v1';
+const STORAGE_SCRIPT_TERMINALS_KEY = 'colab.scriptTerminalOrder.v1';
+const TERMINAL_TITLE = 'orca-colab-plugin';
 const SCRIPT_ID = /^[\w-]{1,64}$/;
 type ScriptTask = {
   id: string;
@@ -82,7 +90,7 @@ type ScriptTask = {
   runtimeId: string;
   command: string;
   path: string;
-  startAt: number;
+  startAt: number | null; // null is a manual run, never a pending timer.
   release: boolean;
   phase: 'scheduled' | 'running' | 'done' | 'failed' | 'unknown' | 'expired';
   exitCode?: number;
@@ -93,13 +101,15 @@ type ScriptTask = {
 const STORAGE_SCHEDULED_RELEASES_KEY = 'colab.scheduledReleases.v1';
 const STORAGE_SCHEDULED_AUTO_APPLY_KEY = 'colab.scheduledAutoApply.v1';
 const SECRET_TOKENS_KEY = 'colab.oauth.tokens';
+const SECRET_SESSION_KEY = 'colab.oauth.session.v2';
 const SECRET_CUSTOM_SECRET_KEY = 'colab.oauth.customSecret';
 
 const HARDWARE_PROFILE_KEY_RE = /^[A-Z0-9_-]{1,32}:(std|hm)$/;
 const SPEC_BYTES_DIFF_THRESHOLD = 1024 * 1024;
 const MAX_RUNTIME_ALIAS_LENGTH = 40;
 
-const STORAGE_SESSION_KEY = 'colab.auth.sessionId.v1';
+const STORAGE_SESSION_KEY = 'colab.auth.sessionId.v2';
+const PREVIOUS_SESSION_KEY = 'colab.auth.sessionId.v1';
 const ASSIGN_RUNTIME_TIMEOUT_MS = 60_000;
 const SCHEDULE_MAX_TIMEOUT_MS = 60_000;
 const AUTO_APPLY_LATE_GRACE_MS = 5 * 60 * 1000;
@@ -153,8 +163,20 @@ export type AutoApplyState = {
   startAt: number | null;
   nextAttemptAt: number | null;
   attemptDeadlineAt: number | null;
-  cancelRequested: boolean;
 };
+
+type AutoApplyJob = AutoApplyState & { nbh: string };
+type AutoApplyBatch = {
+  jobs: AutoApplyJob[];
+  controller: AbortController;
+  claimed: Set<string>;
+  confirmed: Map<string, ListedAssignment>;
+};
+
+function createAutoApplyBatch(jobs: AutoApplyJob[], claimed: string[] = []): AutoApplyBatch {
+  return { jobs, controller: new AbortController(), claimed: new Set(claimed), confirmed: new Map() };
+}
+
 export type ScheduleNoticeKind =
   | 'release-ok'
   | 'release-not-found'
@@ -203,10 +225,20 @@ export type WorkerDeps = {
   setTimeoutFn?: (fn: () => void, ms: number) => TimerHandle;
   clearTimeoutFn?: (handle: TimerHandle) => void;
   terminalClientPath?: string;
+  pickLocalScript?: (title: string, directory?: string) => Promise<string | null>;
   sessionStore?: (orca: OrcaWorkerApi) => SessionStore;
   installSkill?: (previous: Record<string, unknown>) => Promise<Record<string, string>>;
   WebSocketImpl?: KernelWebSocketCtor;
 };
+
+// Lazy-load the platform binding so unsupported hosts can still run typed paths.
+async function openPythonDialog(title: string, directory?: string): Promise<string | null> {
+  const { AsyncFileDialog } = await import('../vendor/rfd/index.js');
+  let dialog = new AsyncFileDialog().setTitle(title).addFilter('Python', ['py']);
+  if (directory && isAbsolute(directory)) dialog = dialog.setDirectory(directory);
+  const handle = await dialog.pickFile();
+  return handle?.path() ?? null;
+}
 
 function roundRateHourly(value: number): number {
   return Math.round(value * 10_000) / 10_000;
@@ -318,7 +350,6 @@ function createIdleAutoApply(overrides?: Partial<Pick<AutoApplyState, 'hw' | 'hi
     startAt: null,
     nextAttemptAt: null,
     attemptDeadlineAt: null,
-    cancelRequested: false,
   };
 }
 
@@ -335,7 +366,6 @@ function cloneAutoApply(state: AutoApplyState): AutoApplyState {
     startAt: typeof state.startAt === 'number' && Number.isFinite(state.startAt) ? Math.round(state.startAt) : null,
     nextAttemptAt: typeof state.nextAttemptAt === 'number' && Number.isFinite(state.nextAttemptAt) ? Math.round(state.nextAttemptAt) : null,
     attemptDeadlineAt: typeof state.attemptDeadlineAt === 'number' && Number.isFinite(state.attemptDeadlineAt) ? Math.round(state.attemptDeadlineAt) : null,
-    cancelRequested: Boolean(state.cancelRequested),
   };
 }
 
@@ -387,7 +417,6 @@ function sanitizeStoredAutoApply(raw: unknown): AutoApplyState {
       startAt: Math.round(startAt),
       nextAttemptAt: null,
       attemptDeadlineAt: null,
-      cancelRequested: false,
     };
   }
   if (obj.phase === 'waiting') {
@@ -408,7 +437,6 @@ function sanitizeStoredAutoApply(raw: unknown): AutoApplyState {
       startAt: null,
       nextAttemptAt: Math.round(nextAttemptAt),
       attemptDeadlineAt: null,
-      cancelRequested: false,
     };
   }
   return createIdleAutoApply();
@@ -539,6 +567,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
 
   let sessions: SessionStore;
   let activeSessionId: string | undefined;
+  let pendingOrcaLoginEmail: string | undefined;
   let readingSession: Promise<Session | null> | undefined;
   let memoryCustomSecret = '';
   let lastConnectivity: ConnectivityResult | null = null;
@@ -560,16 +589,18 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   let runtimeTrackingLoaded = false;
   let lastSavedTrackingJson = '';
   let schedulesLoaded = false;
-  const scriptTasks = new Map<string, ScriptTask>();
-  const preparingScripts = new Map<string, string>();
+  // A card can submit more than one run. Keep each live request separate.
+  const scriptTasks = new Set<ScriptTask>();
+  const preparingScripts = new Map<string, { runtimeId: string; task?: ScriptTask }>();
+  const scriptConnections = new Map<ScriptTask, AbortController>();
+  const scriptKernelStarts = new Map<string, ReturnType<typeof ensureKernel>>();
   let savingScripts = Promise.resolve();
   let scheduledReleasesCache: ScheduledReleasesMap = {};
-  let autoApplyState: AutoApplyState = createIdleAutoApply();
+  let autoApply: AutoApplyBatch | null = null;
+  let savingAutoApply = Promise.resolve();
   let lastScheduleNotice: ScheduleNotice | null = null;
   let scheduleNoticeSeq = 0;
   let scheduleTimer: TimerHandle | null = null;
-  let autoApplyRunId = 0;
-  let autoApplyAttemptRunning = false;
   const releasingScheduledIds = new Set<string>();
   let activeOrca: OrcaWorkerApi | null = null;
   let disposed = false;
@@ -578,8 +609,18 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   let terminalBridgeServer: Server | null = null;
   let terminalBridgePort = 0;
   let terminalBridgeStartPromise: Promise<number> | null = null;
+  type ScriptDisplay = {
+    id: string;
+    workspaceId: string;
+    terminalId?: string;
+    sequence: number;
+    runs: Map<ScriptTask, number>;
+    response?: import('node:http').ServerResponse;
+  };
+  const scriptDisplays = new Map<string, ScriptDisplay>();
+  const scriptOpenings = new Map<string, Promise<void>>();
   type TerminalTicket = {
-    script?: { command: string; marker: string };
+    display?: ScriptDisplay;
     runtimeId: string;
     wsUrl: string;
     proxyToken: string;
@@ -589,15 +630,15 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     ticketExpiresAt: number;
   };
   type TerminalSession = {
-    task?: ScriptTask;
     runtimeId: string;
+    linkKey: string;
     workspaceId: string;
     terminalId: string | null;
   };
   const terminalTickets = new Map<string, TerminalTicket>();
   const terminalSessions = new Map<string, TerminalSession>();
-  const runtimeTerminalMap = new Map<string, { workspaceId: string; terminalId: string }>();
-  const mountedDriveIds = new Set<string>();
+  const terminalLinks = new Map<string, TerminalLink>();
+  const openingRuntimeTerminals = new Map<string, ReturnType<typeof openRuntimeTerminal>>();
   const mountingDriveIds = new Set<string>();
   const pendingDriveConsent = new Map<string, { runtimeId: string; redirectUri: string }>();
   const activeFileReads = new Map<string, { controller: AbortController }>();
@@ -746,13 +787,25 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     }
   }
 
+  function latestScript(id: string) {
+    let latest: ScriptTask | undefined;
+    for (const task of scriptTasks) if (task.id === id) latest = task;
+    return latest;
+  }
+
   function scriptSnapshot() {
-    return Array.from(scriptTasks.values(), task => ({ ...task }));
+    const cards = new Map<string, ScriptTask & { hasRunning?: boolean }>();
+    for (const task of scriptTasks) {
+      const prior = cards.get(task.id);
+      const hasRunning = prior?.phase === 'running' || prior?.hasRunning;
+      cards.set(task.id, { ...task, ...(hasRunning ? { hasRunning: true } : {}) });
+    }
+    return [...cards.values()];
   }
 
   // Serialize writes so cancellation or sign-out cannot be undone by an older snapshot.
   function saveScripts(orca: OrcaWorkerApi): Promise<void> {
-    const tasks = scriptSnapshot();
+    const tasks = Array.from(scriptTasks, task => ({ ...task }));
     const write = savingScripts.then(async () => {
       if (tasks.length) await orca.storage.set(STORAGE_SCRIPTS_KEY, tasks as unknown as JsonValue);
       else await orca.storage.delete(STORAGE_SCRIPTS_KEY);
@@ -766,19 +819,23 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     void saveScripts(orca).catch(() => orca.log('Colab: could not persist script result'));
   }
 
+  function isScriptStartTime(value: unknown): value is number | null {
+    return value === null || (typeof value === 'number' && Number.isSafeInteger(value));
+  }
+
   function restoreScripts(raw: unknown): void {
     if (!Array.isArray(raw)) return;
     for (const row of raw) {
       const { id, runtimeId, source, command, path, startAt, release, phase, exitCode, releaseSkipped } = asRecord(row);
-      const parsed = parsePythonCommand(command);
+      const parsed = parsePythonCommand(command, source === 'local' ? 'local' : 'remote');
       if (typeof id !== 'string' || !SCRIPT_ID.test(id) || typeof runtimeId !== 'string' || !isValidEndpoint(runtimeId)
         || (source !== 'local' && source !== 'remote') || typeof command !== 'string' || !parsed
         || typeof path !== 'string' || !validScriptPath(source, parsed.path, path)
-        || typeof startAt !== 'number' || !Number.isSafeInteger(startAt)
+        || !isScriptStartTime(startAt) || (phase === 'scheduled' && startAt === null)
         || (phase !== 'scheduled' && phase !== 'running' && phase !== 'done' && phase !== 'failed'
           && phase !== 'expired' && phase !== 'unknown')) continue;
-      // The old terminal cannot report to a new worker. Never launch a second copy.
-      scriptTasks.set(id, {
+      // A restarted worker cannot recover a previous kernel reply. Never replay it.
+      scriptTasks.add({
         id, runtimeId, source, command, path, startAt, release: release === true,
         phase: phase === 'running' ? 'unknown' : phase,
         ...(typeof exitCode === 'number' ? { exitCode } : {}),
@@ -789,15 +846,101 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
 
   function validScriptPath(source: 'local' | 'remote', requested: string, path: string): boolean {
     if (source === 'remote') return path === requested;
-    return /^content\/orca-[a-f0-9]{16}-[^/]+\.py$/i.test(path)
-      && requested === path.replace(/orca-[a-f0-9]{16}-/, '');
+    const match = /^content\/orca-[a-f0-9]{16}-([^/]+\.py)$/i.exec(path);
+    return !!match && sanitizeColabFilePath(path) === path && basename(requested) === match[1];
+  }
+
+  // Use the same local workspace for explicit relative paths and the terminal.
+  async function localWorkspaces(orca: OrcaWorkerApi) {
+    if (!orca.host?.has('workspace.list')) return [];
+    const { workspaces } = await orca.host.call('workspace.list');
+    const local = workspaces.filter(w => w.hostId === 'local');
+    if (orca.host.has('workspace.readContext')) {
+      const ctx = await orca.host.call('workspace.readContext').catch(() => null);
+      const index = local.findIndex(w => w.id === ctx?.workspaceId);
+      if (index > 0) local.unshift(...local.splice(index, 1));
+    }
+    return local;
+  }
+
+  function localPath(value: string, base?: string): string | null {
+    // Never interpret a network share, device path or drive-relative name as a local file.
+    if (/[\x00-\x1f\x7f"]|^[\\/]{2}|^[a-z]:(?![\\/])/i.test(value)) return null;
+    if (!isAbsolute(value) && (!base || !isAbsolute(base))) return null;
+    const full = resolve(base ?? '', value);
+    if (/^[\\/]{2}/.test(full) || (sep === '\\' && full.slice(2).includes(':'))) return null;
+    return full;
+  }
+
+  let pickingScript = false;
+
+  type ScriptPickResult =
+    | { status: 'selected'; command: string }
+    | { status: 'cancelled' | 'invalid' | 'too_large' };
+
+  async function pickLocalScript(orca: OrcaWorkerApi, previous: unknown, english: boolean): Promise<ScriptPickResult> {
+    const parsed = parsePythonCommand(previous, 'local');
+    const existing = parsed && localPath(parsed.path);
+    const directory = existing ? dirname(existing) : (await localWorkspaces(orca).catch(() => []))[0]?.path;
+    const select = deps.pickLocalScript ?? openPythonDialog;
+    const selected = await select(english ? 'Choose a local Python script' : '选择本地 Python 脚本', directory);
+    if (!selected) return { status: 'cancelled' };
+    // Only accept the actual absolute path returned by the native chooser. Never
+    // concatenate a basename with a workspace path or store a browser fakepath.
+    const path = localPath(selected);
+    if (!path) return { status: 'invalid' };
+    const command = 'python "' + path + '"';
+    if (parsePythonCommand(command, 'local')?.path !== path) return { status: 'invalid' };
+    const info = await lstat(path).catch(() => null);
+    if (!info?.isFile() || !info.size) return { status: 'invalid' };
+    if (info.size > FILE_BINARY_MAX_BYTES) return { status: 'too_large' };
+    const readable = await access(path, constants.R_OK).then(() => true, () => false);
+    if (!readable) return { status: 'invalid' };
+    return { status: 'selected', command };
+  }
+
+  // The user can leave a native dialog open longer than a panel request's timeout.
+  // Acknowledge at once, then send the result only to the panel that opened it.
+  function requestLocalScript(orca: OrcaWorkerApi, input: unknown, panel: string) {
+    const { requestId, command, lang } = asRecord(input);
+    if (typeof requestId !== 'string' || !SCRIPT_ID.test(requestId)) return { ok: false };
+    if (pickingScript) return { ok: false, code: 'busy' };
+    pickingScript = true;
+    const gen = authGeneration;
+    void pickLocalScript(orca, command, lang === 'en')
+      .catch(() => ({ status: 'unavailable' }))
+      .then(result => {
+        pickingScript = false;
+        if (disposed) return;
+        // Unlock the original row without disclosing the old account's selection.
+        const selection = gen === authGeneration ? result : { status: 'cancelled' };
+        orca.panels.post('colab.scripts.picked', { requestId, ...selection }, { panel });
+      }).catch(() => orca.log('Colab: the script picker panel closed'));
+    return { ok: true };
+  }
+
+  // Older drafts may have only a filename. Never pick a workspace file by name alone.
+  async function readLocalScript(orca: OrcaWorkerApi, file: string): Promise<string | null> {
+    if (file === basename(file)) return null;
+    const base = isAbsolute(file) ? undefined : (await localWorkspaces(orca))[0]?.path;
+    const path = localPath(file, base);
+    if (!path || !/\.py$/i.test(path)) return null;
+    const info = await lstat(path);
+    if (!info.isFile() || !info.size || info.size > FILE_BINARY_MAX_BYTES) return null;
+    const bytes = await readFile(path);
+    return bytes.length && bytes.length <= FILE_BINARY_MAX_BYTES ? bytes.toString('base64') : null;
   }
 
   async function scheduleScript(orca: OrcaWorkerApi, input: unknown) {
     const gen = authGeneration;
     await ensureSchedulesLoaded(orca);
     const { id, runtimeId, source, command, startAt, release, fileName, content } = asRecord(input);
-    const parsed = parsePythonCommand(command);
+    if (!isScriptStartTime(startAt)) {
+      return { ok: false, error: '请选择有效的本机时间' };
+    }
+    if (startAt !== null && startAt <= nowFn()) return { ok: false, code: 'past_time' };
+    const parsed = parsePythonCommand(command, source === 'local' ? 'local' : 'remote');
+    const needsLocalScript = { ok: false, code: 'needs_local_script' };
     if (typeof id !== 'string' || !SCRIPT_ID.test(id) || (source !== 'local' && source !== 'remote')) {
       return { ok: false, error: '无效的脚本任务' };
     }
@@ -805,33 +948,35 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       return { ok: false, error: '请为这个脚本选择运行中的容器' };
     }
     if (typeof command !== 'string' || !parsed) {
+      if (source === 'local') return needsLocalScript;
       return { ok: false, error: '请输入脚本文件名或路径，例如 train.py 或 /content/test.py' };
     }
-    if (typeof startAt !== 'number' || !Number.isSafeInteger(startAt) || startAt <= nowFn()) {
-      return { ok: false, error: '请选择未来的时间' };
-    }
-    const previous = scriptTasks.get(id);
-    if (previous?.phase === 'running' || previous?.phase === 'scheduled' || preparingScripts.has(id)
+    const previous = latestScript(id);
+    if (previous?.phase === 'scheduled' || preparingScripts.has(id)
       || releasingScheduledIds.has(runtimeId)) return { ok: false, error: '任务或容器正在使用中' };
     if (!orca.host?.has('terminal.create') || !orca.host.has('workspace.list')) {
       return { ok: false, error: '当前 Orca 不支持打开终端' };
     }
-    preparingScripts.set(id, runtimeId);
+    const pending: { runtimeId: string; task?: ScriptTask } = { runtimeId };
+    preparingScripts.set(id, pending);
     try {
       let path = parsed.path;
       if (source === 'local') {
-        if (typeof fileName !== 'string' || fileName.includes('/') || path !== 'content/' + fileName || typeof content !== 'string') {
-          return { ok: false, error: '请重新选择与指令同名的本地脚本' };
+        const name = basename(parsed.path);
+        path = 'content/orca-' + randomBytes(8).toString('hex') + '-' + name;
+        if (!validScriptPath(source, parsed.path, path)) return needsLocalScript;
+        let data: string | null;
+        if (fileName === undefined && content === undefined) {
+          data = await readLocalScript(orca, parsed.path).catch(() => null);
+        } else {
+          if (fileName !== name || parsed.path !== name || typeof content !== 'string') return needsLocalScript;
+          data = content;
         }
-        path = 'content/orca-' + randomBytes(8).toString('hex') + '-' + fileName;
-        if (!validScriptPath(source, parsed.path, path)) return { ok: false, error: '无效的脚本文件名' };
-      }
-      if (Buffer.byteLength(pythonTerminalCommand(path, parsed, 'x'.repeat(32))) >= 4095) {
-        return { ok: false, error: '指令太长，请缩短路径或参数' };
-      }
-      if (source === 'local' && typeof content === 'string') {
+        if (!data) return needsLocalScript;
+        if (disposed || gen !== authGeneration) return { ok: false, error: '登录状态已变化' };
+        if (startAt !== null && startAt <= nowFn()) return { ok: false, code: 'past_time' };
         const uploaded = await runWithRuntimeProxy(orca, runtimeId, proxy => writeColabFile({
-          fetchFn, proxyUrl: proxy.url, proxyToken: proxy.token, path, format: 'base64', content,
+          fetchFn, proxyUrl: proxy.url, proxyToken: proxy.token, path, format: 'base64', content: data,
         }));
         if (!uploaded.ok) return uploaded;
       } else {
@@ -846,20 +991,30 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       if (disposed || gen !== authGeneration || releasingScheduledIds.has(runtimeId) || !proxyCache.has(runtimeId)) {
         return { ok: false, error: '容器或账户已变化，请重新选择' };
       }
-      if (startAt <= nowFn()) return { ok: false, error: '设定时间已过，请重新选择' };
-      const task: ScriptTask = { id, runtimeId, source, command, path, startAt, release: release === true, phase: 'scheduled' };
-      scriptTasks.set(id, task);
+      if (startAt !== null && startAt <= nowFn()) return { ok: false, code: 'past_time' };
+      const task: ScriptTask = {
+        id, runtimeId, source, command, path, startAt, release: release === true,
+        phase: startAt === null ? 'running' : 'scheduled',
+      };
+      pending.task = task;
+      if (previous && previous.phase !== 'running' && previous.phase !== 'unknown') scriptTasks.delete(previous);
+      scriptTasks.add(task);
+      if (startAt === null) {
+        // Persist as running before opening the terminal so a restart cannot replay it.
+        await launchScript(orca, task, gen);
+        return { ok: true, scriptTasks: scriptSnapshot() };
+      }
       try {
         await saveScripts(orca);
       } catch {
-        if (scriptTasks.get(id) === task) scriptTasks.delete(id);
+        if (scriptTasks.delete(task) && previous) scriptTasks.add(previous);
         return { ok: false, error: '定时任务保存失败' };
       }
-      if (scriptTasks.get(id) !== task) return { ok: false, error: '定时任务已取消' };
+      if (!scriptTasks.has(task)) return { ok: false, error: '定时任务已取消' };
       broadcastScheduleChanged(orca);
       return { ok: true, scriptTasks: scriptSnapshot() };
     } finally {
-      preparingScripts.delete(id);
+      if (preparingScripts.get(id) === pending) preparingScripts.delete(id);
       armScheduleTimer(orca);
     }
   }
@@ -869,15 +1024,19 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     await ensureSchedulesLoaded(orca);
     const { id } = asRecord(input);
     if (typeof id !== 'string' || !SCRIPT_ID.test(id)) return { ok: false, error: '无效的任务' };
-    const task = scriptTasks.get(id);
-    if (task?.phase === 'running' || preparingScripts.has(id)) return { ok: false, error: '脚本正在运行或上传' };
+    const task = latestScript(id);
+    const matching = [...scriptTasks].filter(item => item.id === id);
+    if (preparingScripts.has(id) || (task?.phase !== 'scheduled' && matching.some(item => item.phase === 'running'))) {
+      return { ok: false, error: '脚本正在运行或上传' };
+    }
     if (task) {
-      scriptTasks.delete(id);
+      const removed = task.phase === 'scheduled' ? [task] : matching;
+      for (const item of removed) scriptTasks.delete(item);
       try {
         await saveScripts(orca);
       } catch {
-        if (!disposed && gen === authGeneration && !scriptTasks.has(id)) {
-          scriptTasks.set(id, task);
+        if (!disposed && gen === authGeneration && !latestScript(id)) {
+          for (const item of removed) scriptTasks.add(item);
           armScheduleTimer(orca);
         }
         return { ok: false, error: '取消失败，请重试' };
@@ -888,32 +1047,43 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     return { ok: true, scriptTasks: scriptSnapshot() };
   }
 
+  // Serialize the short title lookup/create step only. Running scripts never
+  // wait for one another, including a scheduled start racing a manual click.
+  async function openScriptTerminal(orca: OrcaWorkerApi, task: ScriptTask) {
+    const prior = scriptOpenings.get(task.id) ?? Promise.resolve();
+    const result = prior.then(() => openRuntimeTerminal(orca, { id: task.runtimeId }, task));
+    const done = result.then(() => {}, () => {});
+    scriptOpenings.set(task.id, done);
+    try {
+      return await result;
+    } finally {
+      if (scriptOpenings.get(task.id) === done) scriptOpenings.delete(task.id);
+    }
+  }
+
   async function launchScript(orca: OrcaWorkerApi, task: ScriptTask, gen: number): Promise<void> {
     task.phase = 'running';
     broadcastScheduleChanged(orca);
     try {
       // Persist the transition before handing a launch ticket to another process.
       await saveScripts(orca);
-      if (disposed || gen !== authGeneration || scriptTasks.get(task.id) !== task || task.phase !== 'running') return;
-      const result = await openRuntimeTerminal(orca, { id: task.runtimeId }, task);
+      if (disposed || gen !== authGeneration || !scriptTasks.has(task) || task.phase !== 'running') return;
+      const result = await openScriptTerminal(orca, task);
       if (result.ok) return;
       task.error = result.error;
     } catch (err) {
       task.error = redactSensitiveText(err instanceof Error ? err.message : String(err));
     }
-    if (task.phase === 'running' && scriptTasks.get(task.id) === task) {
-      task.phase = 'failed';
-      publishScriptState(orca);
-    }
+    finishScript(orca, task, -1);
   }
 
   function finishScript(orca: OrcaWorkerApi, task: ScriptTask, code: number | null): void {
-    if (task.phase !== 'running' || scriptTasks.get(task.id) !== task || disposed) return;
+    if (task.phase !== 'running' || !scriptTasks.has(task) || disposed) return;
     task.phase = code === null ? 'unknown' : code === 0 ? 'done' : 'failed';
     if (code !== null) task.exitCode = code;
     if (task.release && code !== null && code >= 0) {
       const id = task.runtimeId;
-      if (releasingScheduledIds.has(id) || [...preparingScripts.values()].includes(id)
+      if (releasingScheduledIds.has(id) || [...preparingScripts.values()].some(p => p.task !== task && p.runtimeId === id)
         || [...scriptTasks.values()].some(other => other.runtimeId === id
           && (other.phase === 'running' || other.phase === 'scheduled' || other.phase === 'unknown'))) {
         task.releaseSkipped = true;
@@ -922,7 +1092,87 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         void executeScheduledRelease(orca, id, authGeneration, true);
       }
     }
+    if (code !== null && latestScript(task.id) !== task) scriptTasks.delete(task);
     publishScriptState(orca);
+  }
+
+  // Share only kernel discovery/startup. Each script gets its own process,
+  // output queue and WebSocket, without holding a runtime-wide execution lock.
+  async function getScriptKernel(id: string, credentials: { proxyUrl: string; proxyToken: string }) {
+    const starting = scriptKernelStarts.get(id);
+    if (starting) return starting;
+    const pending = ensureKernel({ fetchFn, ...credentials });
+    scriptKernelStarts.set(id, pending);
+    try {
+      return await pending;
+    } finally {
+      if (scriptKernelStarts.get(id) === pending) scriptKernelStarts.delete(id);
+    }
+  }
+
+  function detachScriptDisplay(display: ScriptDisplay) {
+    if (scriptDisplays.get(display.id) === display) scriptDisplays.delete(display.id);
+  }
+
+  function attachScriptDisplay(orca: OrcaWorkerApi, display: ScriptDisplay, res: import('node:http').ServerResponse) {
+    display.response = res;
+    res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.flushHeaders();
+    const heartbeat = setInterval(() => { if (!res.destroyed) res.write('\n'); }, 20_000);
+    heartbeat.unref();
+    res.once('close', () => {
+      clearInterval(heartbeat);
+      detachScriptDisplay(display);
+    });
+    // One single-use ticket covers all clicks that arrived while Node was starting.
+    for (const [task, run] of display.runs) void streamScript(orca, task, display, run);
+  }
+
+  async function streamScript(orca: OrcaWorkerApi, task: ScriptTask, display: ScriptDisplay, run: number) {
+    const res = display.response!;
+    const write = (event: Record<string, unknown>) => {
+      if (!res.destroyed && !res.writableEnded) res.write(JSON.stringify({ run, ...event }) + '\n');
+    };
+    write({ started: true });
+    const gen = authGeneration;
+    const controller = new AbortController();
+    scriptConnections.set(task, controller);
+    const active = () => !disposed && gen === authGeneration && !controller.signal.aborted
+      && scriptTasks.has(task) && task.phase === 'running' && !releasingScheduledIds.has(task.runtimeId);
+    // Closing a local display does not end the remote process or its result check.
+    let code: number | null = -1;
+    try {
+      const parsed = parsePythonCommand(task.command, task.source);
+      const proxy = proxyCache.get(task.runtimeId);
+      if (!active() || !parsed || !proxy) return;
+      const credentials = { proxyUrl: proxy.url, proxyToken: proxy.token };
+      const kernel = await getScriptKernel(task.runtimeId, credentials);
+      if (!kernel.ok || !active() || res.destroyed) return;
+      // A delivery failure may occur after execution began. Never retry this request.
+      code = null;
+      const result = await executeKernelCode({
+        ...credentials,
+        WebSocketImpl: deps.WebSocketImpl,
+        kernelId: kernel.kernelId,
+        ...pythonKernelProgram(task.path, parsed),
+        signal: controller.signal,
+        onStream(name, text) {
+          write({ name, text });
+        },
+      });
+      if (result.ok && active()) code = result.exitCode ?? null;
+    } catch {
+      orca.log('Colab: script execution could not be confirmed');
+    } finally {
+      scriptConnections.delete(task);
+      display.runs.delete(task);
+      if (gen === authGeneration) finishScript(orca, task, code);
+      write({ exitCode: code });
+      if (display.runs.size === 0) {
+        detachScriptDisplay(display);
+        if (!res.destroyed) res.end();
+      }
+    }
   }
 
   async function ensureSchedulesLoaded(orca: OrcaWorkerApi | null | undefined): Promise<void> {
@@ -935,15 +1185,9 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     if (schedulesLoaded) return;
     restoreScripts(rawScripts);
     scheduledReleasesCache = sanitizeScheduledReleases(rawReleases);
-    autoApplyState = sanitizeStoredAutoApply(rawAutoApply);
+    restoreAutoApply(rawAutoApply);
     schedulesLoaded = true;
-    // Normalize away any interrupted 'requesting' state so storage stays clean.
-    if (rawAutoApply && typeof rawAutoApply === 'object' && !Array.isArray(rawAutoApply)) {
-      const prevPhase = (rawAutoApply as Record<string, unknown>).phase;
-      if (prevPhase === 'requesting' && !autoApplyState.active) {
-        await orca.storage.delete(STORAGE_SCHEDULED_AUTO_APPLY_KEY).catch(() => {});
-      }
-    }
+    if (rawAutoApply != null) await saveAutoApplyState(orca);
   }
 
   async function saveScheduledReleases(orca: OrcaWorkerApi): Promise<void> {
@@ -957,23 +1201,61 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     ).catch(() => {});
   }
 
-  async function saveAutoApplyState(orca: OrcaWorkerApi): Promise<void> {
-    if (!autoApplyState.active) {
-      await orca.storage.delete(STORAGE_SCHEDULED_AUTO_APPLY_KEY).catch(() => {});
-      return;
+  // The panel still has a single Start/Stop control. Prefer an in-flight request,
+  // otherwise show the countdown for the next job that will actually run.
+  function autoApplySnapshot(): AutoApplyState {
+    const jobs = autoApply?.jobs;
+    if (!jobs?.length) return createIdleAutoApply();
+    const current = jobs.find(job => job.phase === 'requesting')
+      ?? jobs.reduce((a, b) => applyDueAt(a) <= applyDueAt(b) ? a : b);
+    return cloneAutoApply(current);
+  }
+
+  function applyDueAt(job: AutoApplyJob): number {
+    return job.startAt ?? job.nextAttemptAt ?? Infinity;
+  }
+
+  function restoreAutoApply(raw: unknown): void {
+    const stored = asRecord(raw);
+    // A schedule saved by an older version authorizes only one container.
+    const rows = Array.isArray(stored.jobs) ? stored.jobs.slice(0, 2) : [raw];
+    const jobs: AutoApplyJob[] = [];
+    for (const row of rows) {
+      const state = sanitizeStoredAutoApply(row);
+      if (!state.active) continue; // Never repeat a POST interrupted by worker shutdown.
+      const id = asRecord(row).nbh;
+      const nbh = typeof id === 'string' && /^[\w.-]{44}$/.test(id) && !jobs.some(job => job.nbh === id)
+        ? id : generateNotebookHash();
+      jobs.push({ ...state, nbh });
     }
-    await orca.storage.set(
-      STORAGE_SCHEDULED_AUTO_APPLY_KEY,
-      cloneAutoApply(autoApplyState) as unknown as JsonValue
-    ).catch(() => {});
+    const claimed = Array.isArray(stored.claimed) ? stored.claimed.filter(id => typeof id === 'string' && isValidEndpoint(id)).slice(0, 2) : [];
+    autoApply = jobs.length ? createAutoApplyBatch(jobs, claimed) : null;
+  }
+
+  // Snapshot before queuing the write: parallel completions and Stop must persist in order.
+  function saveAutoApplyState(orca: OrcaWorkerApi): Promise<void> {
+    const snapshot = autoApply ? {
+      jobs: autoApply.jobs.map(job => ({ ...job })),
+      claimed: [...autoApply.claimed],
+    } : null;
+    savingAutoApply = savingAutoApply.then(async () => {
+      if (snapshot) await orca.storage.set(STORAGE_SCHEDULED_AUTO_APPLY_KEY, snapshot);
+      else await orca.storage.delete(STORAGE_SCHEDULED_AUTO_APPLY_KEY);
+    }).catch(() => orca.log('Colab: could not save auto-apply state'));
+    return savingAutoApply;
+  }
+
+  function abortAutoApply(): void {
+    const batch = autoApply;
+    autoApply = null;
+    batch?.controller.abort();
   }
 
   async function clearAllSchedules(orca: OrcaWorkerApi): Promise<void> {
     clearScheduleTimer();
-    autoApplyRunId += 1;
+    abortAutoApply();
     schedulesLoaded = true;
     scheduledReleasesCache = {};
-    autoApplyState = createIdleAutoApply();
     lastScheduleNotice = null;
     releasingScheduledIds.clear();
     scriptTasks.clear();
@@ -981,7 +1263,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     await Promise.all([
       saveScripts(orca).catch(() => {}),
       orca.storage.delete(STORAGE_SCHEDULED_RELEASES_KEY).catch(() => {}),
-      orca.storage.delete(STORAGE_SCHEDULED_AUTO_APPLY_KEY).catch(() => {}),
+      saveAutoApplyState(orca),
     ]);
   }
 
@@ -1046,7 +1328,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     const payload: Record<string, unknown> = {
       scheduledReleases: cloneScheduledReleases(scheduledReleasesCache),
       scriptTasks: scriptSnapshot(),
-      autoApply: cloneAutoApply(autoApplyState),
+      autoApply: autoApplySnapshot(),
     };
     if (extra?.runtimes !== undefined) payload.runtimes = extra.runtimes;
     if (extra?.account !== undefined && extra.account !== null) payload.account = extra.account;
@@ -1076,21 +1358,32 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   }
 
   function revokeTerminalSessionsForRuntime(id: string): void {
+    autoApply?.confirmed.delete(id);
+    scriptKernelStarts.delete(id);
     let changed = false;
     for (const task of scriptTasks.values()) {
       if (task.runtimeId !== id || (task.phase !== 'scheduled' && task.phase !== 'running')) continue;
       task.phase = task.phase === 'running' ? 'unknown' : 'failed';
       task.error = '目标容器已不可用';
+      scriptConnections.get(task)?.abort();
       changed = true;
     }
     if (changed && activeOrca) publishScriptState(activeOrca);
     proxyRefreshRetryAt.delete(id);
-    runtimeTerminalMap.delete(id);
-    mountedDriveIds.delete(id);
+    const linkKey = 'colab.terminal.runtime.' + activeSessionId + '.' + id;
+    terminalLinks.delete(linkKey);
+    if (activeOrca) void activeOrca.storage.delete(linkKey).catch(() => {});
     mountingDriveIds.delete(id);
     pendingDriveConsent.delete(id);
     for (const [ticket, info] of Array.from(terminalTickets.entries())) {
-      if (info.runtimeId === id) terminalTickets.delete(ticket);
+      if (info.display) {
+        for (const task of info.display.runs.keys()) {
+          if (task.runtimeId === id) info.display.runs.delete(task);
+        }
+        if (info.display.runs.size) continue;
+        detachScriptDisplay(info.display);
+      } else if (info.runtimeId !== id) continue;
+      terminalTickets.delete(ticket);
     }
     for (const [secret, sess] of Array.from(terminalSessions.entries())) {
       if (sess.runtimeId === id) terminalSessions.delete(secret);
@@ -1098,10 +1391,15 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   }
 
   function closeTerminalBridgeServer(): void {
+    for (const controller of scriptConnections.values()) controller.abort();
+    scriptConnections.clear();
+    scriptKernelStarts.clear();
+    scriptDisplays.clear();
+    scriptOpenings.clear();
     terminalTickets.clear();
     terminalSessions.clear();
-    runtimeTerminalMap.clear();
-    mountedDriveIds.clear();
+    terminalLinks.clear();
+    openingRuntimeTerminals.clear();
     mountingDriveIds.clear();
     pendingDriveConsent.clear();
     terminalBridgePort = 0;
@@ -1156,6 +1454,10 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
               return;
             }
             terminalTickets.delete(ticket);
+            if (info.display) {
+              attachScriptDisplay(orca, info.display, res);
+              return;
+            }
             sendJson(res, 200, {
               wsUrl: info.wsUrl,
               proxyToken: info.proxyToken,
@@ -1163,11 +1465,10 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
               refreshSecret: info.refreshSecret,
               clientAgent: COLAB_TERMINAL_CLIENT_AGENT,
               label: info.label,
-              ...(info.script ? { script: info.script } : {}),
             });
             return;
           }
-          if (reqPath === '/refresh' || reqPath === '/script-result') {
+          if (reqPath === '/refresh' || reqPath === '/terminal-ended') {
             const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
             const secret = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
             const session = secret ? terminalSessions.get(secret) : undefined;
@@ -1175,20 +1476,12 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
               sendJson(res, 401, { ok: false, error: 'Unauthorized' });
               return;
             }
-            const body = await readLoopbackJsonBody(req);
-            if (reqPath === '/script-result') {
-              const code = body.exitCode;
-              if (!session.task || session.task.phase !== 'running' || terminalSessions.get(secret) !== session
-                || !(code === null || (typeof code === 'number' && Number.isInteger(code) && code >= -1 && code <= 255))) {
-                sendJson(res, 400, { ok: false, error: 'Invalid script result' });
-                return;
-              }
-              const task = session.task;
-              delete session.task;
-              finishScript(orca, task, code);
+            if (reqPath === '/terminal-ended') {
+              await detachRuntimeClient(orca, secret);
               sendJson(res, 200, { ok: true });
               return;
             }
+            const body = await readLoopbackJsonBody(req);
             const force = body.force === true;
             const id = session.runtimeId;
             let proxy = proxyCache.get(id);
@@ -1230,6 +1523,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
           }
           sendJson(res, 404, { ok: false, error: 'Not found' });
         } catch (err) {
+          if (res.headersSent) return res.end();
           sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : 'Bad request' });
         }
       });
@@ -1311,9 +1605,11 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
 
   function expireTerminalTicket(orca: OrcaWorkerApi, key: string, ticket: TerminalTicket): void {
     terminalTickets.delete(key);
-    const session = terminalSessions.get(ticket.refreshSecret);
-    terminalSessions.delete(ticket.refreshSecret);
-    if (session?.task) finishScript(orca, session.task, -1);
+    if (!ticket.display) void detachRuntimeClient(orca, ticket.refreshSecret);
+    if (ticket.display) {
+      detachScriptDisplay(ticket.display);
+      for (const task of ticket.display.runs.keys()) finishScript(orca, task, -1);
+    }
   }
 
   function armScheduleTimer(orca: OrcaWorkerApi): void {
@@ -1321,23 +1617,20 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     if (disposed || activeOrca !== orca) return;
     let earliest: number | null = null;
     for (const task of scriptTasks.values()) {
-      if (task.phase === 'scheduled' && !preparingScripts.has(task.id) && (earliest === null || task.startAt < earliest)) {
+      if (task.phase === 'scheduled' && task.startAt !== null && !preparingScripts.has(task.id) && (earliest === null || task.startAt < earliest)) {
         earliest = task.startAt;
       }
     }
     for (const ticket of terminalTickets.values()) {
-      if (ticket.script && (earliest === null || ticket.ticketExpiresAt < earliest)) earliest = ticket.ticketExpiresAt;
+      if (ticket.display && (earliest === null || ticket.ticketExpiresAt < earliest)) earliest = ticket.ticketExpiresAt;
     }
     for (const [id, ts] of Object.entries(scheduledReleasesCache)) {
       if (releasingScheduledIds.has(id)) continue;
       if (earliest === null || ts < earliest) earliest = ts;
     }
-    if (autoApplyState.active && !autoApplyAttemptRunning) {
-      if (autoApplyState.phase === 'scheduled' && autoApplyState.startAt !== null) {
-        if (earliest === null || autoApplyState.startAt < earliest) earliest = autoApplyState.startAt;
-      } else if (autoApplyState.phase === 'waiting' && autoApplyState.nextAttemptAt !== null) {
-        if (earliest === null || autoApplyState.nextAttemptAt < earliest) earliest = autoApplyState.nextAttemptAt;
-      }
+    for (const job of autoApply?.jobs ?? []) {
+      const due = applyDueAt(job);
+      if (Number.isFinite(due) && (earliest === null || due < earliest)) earliest = due;
     }
     for (const [id, proxy] of proxyCache.entries()) {
       if (refreshingProxyIds.has(id)) continue;
@@ -1452,139 +1745,92 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     }
   }
 
-  async function executeAutoApplyAttempt(orca: OrcaWorkerApi, gen: number, runId: number): Promise<void> {
-    autoApplyAttemptRunning = true;
-    try {
-      if (disposed || gen !== authGeneration || runId !== autoApplyRunId || !autoApplyState.active) return;
-      const settings = await loadSettings(orca);
-      const auth = await ensureValidTokens(orca, settings);
-      if (disposed || gen !== authGeneration || runId !== autoApplyRunId || !autoApplyState.active) return;
-      if (!auth.tokens) {
-        const error = auth.error ?? 'Not signed in';
-        autoApplyState = createIdleAutoApply();
-        await saveAutoApplyState(orca);
-        const notice = makeScheduleNotice('auto-apply-fatal', { outcome: 'error', message: error });
-        broadcastScheduleChanged(orca, { notice });
-        return;
-      }
-      const accessToken = auth.tokens.accessToken;
-      if (lastRuntimes === null) {
-        await loadRuntimesSafe(accessToken, orca);
-        if (disposed || gen !== authGeneration || runId !== autoApplyRunId || !autoApplyState.active) return;
-      }
-      const beforeIds = new Set((lastRuntimes ?? []).map(r => r.id));
-      const accountInfo = lastAccountInfo ?? await loadAccountInfoSafe(accessToken);
-      if (disposed || gen !== authGeneration || runId !== autoApplyRunId || !autoApplyState.active) return;
+  type AutoApplyResult = ProvisionResult | { ok: false; outcome: 'error'; error: string; fatal?: boolean };
 
-      const attempt = autoApplyState.attempt;
-      const maxAttempts = autoApplyState.maxAttempts;
-      const intervalSec = autoApplyState.intervalSec;
-      const prov = await provisionRuntime({
-        orca,
-        source: 'start',
-        accessToken,
-        requestedHw: autoApplyState.hw,
-        requestedHighRam: autoApplyState.highRam,
-        usedSettingsDefaultHighRam: false,
-        allowSpecMismatch: autoApplyState.allowSpecMismatch,
-        accountInfo,
-      });
-      if (disposed || gen !== authGeneration || runId !== autoApplyRunId || !autoApplyState.active) return;
-
-      const syncedRuntimes = prov.runtimes;
-      const created = prov.ok || (Array.isArray(syncedRuntimes) && syncedRuntimes.some(r => !beforeIds.has(r.id)));
-      const syncExtra = {
-        ...(syncedRuntimes !== undefined ? { runtimes: syncedRuntimes } : {}),
-        ...(prov.account ? { account: prov.account } : {}),
-        hardwareProfiles: prov.hardwareProfiles,
-        runtimeAliases: prov.runtimeAliases,
-      };
-
-      if (created) {
-        autoApplyState = createIdleAutoApply();
-        await saveAutoApplyState(orca);
-        const notice = makeScheduleNotice('auto-apply-ok', {
-          attempt,
-          maxAttempts,
-          runtimeId: prov.ok ? prov.runtime.id : null,
+  function finishAutoApplyAttempt(
+    orca: OrcaWorkerApi, batch: AutoApplyBatch, job: AutoApplyJob,
+    result: AutoApplyResult
+  ): void {
+    const { attempt, maxAttempts } = job;
+    let notice: ScheduleNotice | undefined;
+    const fatal = !result.ok && (AUTO_APPLY_STOP_OUTCOMES.has(result.outcome)
+      || ('shouldPromptRecaptcha' in result && result.shouldPromptRecaptcha) || ('fatal' in result && result.fatal));
+    if (!result.ok && !fatal && attempt < maxAttempts) {
+      job.phase = 'waiting';
+      job.nextAttemptAt = Math.round(nowFn() + job.intervalSec * 1000);
+      job.attemptDeadlineAt = null;
+    } else {
+      batch.jobs = batch.jobs.filter(other => other !== job);
+      if (!batch.jobs.length) autoApply = null;
+      if (result.ok) {
+        notice = makeScheduleNotice('auto-apply-ok', { attempt, maxAttempts, runtimeId: result.runtime.id });
+      } else if (!batch.jobs.length) {
+        notice = makeScheduleNotice(fatal ? 'auto-apply-fatal' : 'auto-apply-exhausted', {
+          attempt, maxAttempts, outcome: result.outcome, message: result.error,
         });
-        broadcastScheduleChanged(orca, { ...syncExtra, notice });
-        return;
-      }
-
-      if (autoApplyState.cancelRequested) {
-        autoApplyState = createIdleAutoApply();
-        await saveAutoApplyState(orca);
-        const notice = makeScheduleNotice('auto-apply-stopped', { attempt, maxAttempts });
-        broadcastScheduleChanged(orca, { ...syncExtra, notice });
-        return;
-      }
-
-      if (!prov.ok && (prov.shouldPromptRecaptcha || AUTO_APPLY_STOP_OUTCOMES.has(prov.outcome))) {
-        autoApplyState = createIdleAutoApply();
-        await saveAutoApplyState(orca);
-        const notice = makeScheduleNotice('auto-apply-fatal', {
-          attempt,
-          maxAttempts,
-          outcome: prov.shouldPromptRecaptcha ? 'captcha' : prov.outcome,
-          message: prov.mismatchReason ?? prov.error,
-        });
-        broadcastScheduleChanged(orca, { ...syncExtra, notice });
-        return;
-      }
-
-      if (attempt < maxAttempts) {
-        autoApplyState = {
-          ...autoApplyState,
-          phase: 'waiting',
-          nextAttemptAt: Math.round(nowFn() + intervalSec * 1000),
-          attemptDeadlineAt: null,
-        };
-        await saveAutoApplyState(orca);
-        // Silent mid-loop failure: omit notice so panel keeps waiting cleanly.
-        broadcastScheduleChanged(orca, syncExtra);
-        return;
-      }
-
-      autoApplyState = createIdleAutoApply();
-      await saveAutoApplyState(orca);
-      const notice = makeScheduleNotice('auto-apply-exhausted', {
-        attempt,
-        maxAttempts,
-        outcome: prov.ok ? null : prov.outcome,
-        message: prov.ok ? null : prov.error,
-      });
-      broadcastScheduleChanged(orca, { ...syncExtra, notice });
-    } catch (err) {
-      if (disposed || gen !== authGeneration || runId !== autoApplyRunId || !autoApplyState.active) return;
-      const error = err instanceof Error ? err.message : String(err);
-      const attempt = autoApplyState.attempt;
-      const maxAttempts = autoApplyState.maxAttempts;
-      if (!autoApplyState.cancelRequested && attempt < maxAttempts) {
-        autoApplyState = {
-          ...autoApplyState,
-          phase: 'waiting',
-          nextAttemptAt: Math.round(nowFn() + autoApplyState.intervalSec * 1000),
-          attemptDeadlineAt: null,
-        };
-        await saveAutoApplyState(orca);
-        broadcastScheduleChanged(orca);
-        return;
-      }
-      const wasCancelled = autoApplyState.cancelRequested;
-      autoApplyState = createIdleAutoApply();
-      await saveAutoApplyState(orca);
-      const notice = makeScheduleNotice(
-        wasCancelled ? 'auto-apply-stopped' : 'auto-apply-exhausted',
-        { attempt, maxAttempts, message: error }
-      );
-      broadcastScheduleChanged(orca, { notice });
-    } finally {
-      autoApplyAttemptRunning = false;
-      if (!disposed && activeOrca === orca) {
-        armScheduleTimer(orca);
       }
     }
+    void saveAutoApplyState(orca);
+    broadcastScheduleChanged(orca, {
+      ...('runtimes' in result && result.runtimes ? { runtimes: lastRuntimes ?? result.runtimes } : {}),
+      ...('account' in result && result.account ? { account: result.account } : {}),
+      ...('hardwareProfiles' in result ? { hardwareProfiles: result.hardwareProfiles, runtimeAliases: result.runtimeAliases } : {}),
+      notice,
+    });
+    armScheduleTimer(orca);
+  }
+
+  async function executeAutoApplyAttempt(orca: OrcaWorkerApi, batch: AutoApplyBatch, job: AutoApplyJob): Promise<void> {
+    const gen = authGeneration;
+    const current = () => !disposed && gen === authGeneration && autoApply === batch && batch.jobs.includes(job);
+    let result: AutoApplyResult;
+    try {
+      const settings = await loadSettings(orca);
+      if (!current()) return;
+      const auth = await ensureValidTokens(orca, settings);
+      if (!current()) return;
+      if (!auth.tokens) {
+        result = { ok: false, outcome: 'error', fatal: true, error: auth.error ?? 'Not signed in' };
+      } else {
+        result = await provisionRuntime({
+          orca, source: 'start', accessToken: auth.tokens.accessToken,
+          requestedHw: job.hw, requestedHighRam: job.highRam, usedSettingsDefaultHighRam: false,
+          allowSpecMismatch: job.allowSpecMismatch, accountInfo: lastAccountInfo, batch, job,
+        });
+      }
+    } catch (err) {
+      result = { ok: false, outcome: 'error', error: err instanceof Error ? err.message : String(err) };
+    }
+    if (current()) finishAutoApplyAttempt(orca, batch, job, result);
+  }
+
+  async function startDueAutoApplyJobs(orca: OrcaWorkerApi, batch: AutoApplyBatch, now: number): Promise<void> {
+    const ready: AutoApplyJob[] = [];
+    for (const job of batch.jobs) {
+      const due = applyDueAt(job);
+      if (due > now) continue;
+      if (now - due > AUTO_APPLY_LATE_GRACE_MS) {
+        emitLog(orca, 'warn', 'autoApply.expired', { missedMs: now - due });
+        job.active = false;
+        continue;
+      }
+      job.phase = 'requesting';
+      job.attempt += 1;
+      job.startAt = null;
+      job.nextAttemptAt = null;
+      job.attemptDeadlineAt = Math.round(now + ASSIGN_RUNTIME_TIMEOUT_MS);
+      ready.push(job);
+    }
+    batch.jobs = batch.jobs.filter(job => job.active);
+    if (!batch.jobs.length) autoApply = null;
+    const saved = saveAutoApplyState(orca);
+    broadcastScheduleChanged(orca, {
+      notice: batch.jobs.length ? undefined : makeScheduleNotice('auto-apply-expired'),
+    });
+    // Mark every due job in flight before yielding, then launch without waiting on its sibling.
+    await saved;
+    if (disposed || autoApply !== batch) return;
+    for (const job of ready) void executeAutoApplyAttempt(orca, batch, job);
   }
 
   function runScheduleTick(orca: OrcaWorkerApi): void {
@@ -1603,7 +1849,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       if (ticket.ticketExpiresAt <= now) expireTerminalTicket(orca, key, ticket);
     }
     for (const task of scriptTasks.values()) {
-      if (task.phase !== 'scheduled' || preparingScripts.has(task.id) || task.startAt > now) continue;
+      if (task.phase !== 'scheduled' || task.startAt === null || preparingScripts.has(task.id) || task.startAt > now) continue;
       if (now - task.startAt > AUTO_APPLY_LATE_GRACE_MS || releasingScheduledIds.has(task.runtimeId)) {
         task.phase = 'expired';
         publishScriptState(orca);
@@ -1612,51 +1858,8 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       }
     }
 
-    if (autoApplyState.active && !autoApplyAttemptRunning) {
-      if (autoApplyState.phase === 'scheduled' && autoApplyState.startAt !== null && autoApplyState.startAt <= now) {
-        const missedMs = now - autoApplyState.startAt;
-        if (missedMs > AUTO_APPLY_LATE_GRACE_MS) {
-          emitLog(orca, 'warn', 'autoApply.expired', { missedMs });
-          autoApplyState = createIdleAutoApply();
-          const notice = makeScheduleNotice('auto-apply-expired');
-          void saveAutoApplyState(orca);
-          broadcastScheduleChanged(orca, { notice });
-        } else {
-          autoApplyRunId += 1;
-          const runId = autoApplyRunId;
-          autoApplyState = {
-            ...autoApplyState,
-            phase: 'requesting',
-            attempt: 1,
-            nextAttemptAt: null,
-            attemptDeadlineAt: Math.round(now + ASSIGN_RUNTIME_TIMEOUT_MS),
-          };
-          void saveAutoApplyState(orca);
-          broadcastScheduleChanged(orca);
-          void executeAutoApplyAttempt(orca, gen, runId);
-        }
-      } else if (autoApplyState.phase === 'waiting' && autoApplyState.nextAttemptAt !== null && autoApplyState.nextAttemptAt <= now) {
-        const missedMs = now - autoApplyState.nextAttemptAt;
-        if (missedMs > AUTO_APPLY_LATE_GRACE_MS) {
-          emitLog(orca, 'warn', 'autoApply.expired', { missedMs });
-          autoApplyState = createIdleAutoApply();
-          const notice = makeScheduleNotice('auto-apply-expired');
-          void saveAutoApplyState(orca);
-          broadcastScheduleChanged(orca, { notice });
-        } else {
-          const runId = autoApplyRunId;
-          autoApplyState = {
-            ...autoApplyState,
-            phase: 'requesting',
-            attempt: autoApplyState.attempt + 1,
-            nextAttemptAt: null,
-            attemptDeadlineAt: Math.round(now + ASSIGN_RUNTIME_TIMEOUT_MS),
-          };
-          void saveAutoApplyState(orca);
-          broadcastScheduleChanged(orca);
-          void executeAutoApplyAttempt(orca, gen, runId);
-        }
-      }
+    if (autoApply?.jobs.some(job => applyDueAt(job) <= now)) {
+      void startDueAutoApplyJobs(orca, autoApply, now);
     }
 
     for (const [id, proxy] of proxyCache.entries()) {
@@ -1675,7 +1878,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   async function restoreSchedulesIfSignedIn(orca: OrcaWorkerApi): Promise<void> {
     await ensureSchedulesLoaded(orca);
     if (disposed || activeOrca !== orca) return;
-    if (scriptTasks.size === 0 && Object.keys(scheduledReleasesCache).length === 0 && !autoApplyState.active) return;
+    if (scriptTasks.size === 0 && Object.keys(scheduledReleasesCache).length === 0 && !autoApply) return;
     const [tokens, profile] = await Promise.all([
       loadTokens(orca),
       loadProfile(orca),
@@ -1950,7 +2153,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   }
 
   async function rememberSession(orca: OrcaWorkerApi, session: Session | null) {
-    // This random version marker cannot authenticate. Never put tokens in Orca storage.
+    // Session identity only. Credentials belong exclusively in orca.secrets.
     const marker = session?.sessionId ?? '';
     await orca.storage.set(STORAGE_SESSION_KEY, marker);
     activeSessionId = marker;
@@ -1960,12 +2163,17 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     if (activeSessionId === undefined) {
       const marker = await orca.storage.get(STORAGE_SESSION_KEY);
       if (typeof marker !== 'string') {
-        // One-time upgrade. Keep the old secret intact until the vault has verified
-        // the write. A marker also prevents resurrection after an external logout.
+        // Only migrate an existing Orca secret. Never read the standalone CLI's vault.
         const legacy = parseSession(await orca.secrets.get(SECRET_TOKENS_KEY));
         const secret = legacy?.authMode === 'custom'
           ? await orca.secrets.get(SECRET_CUSTOM_SECRET_KEY) : undefined;
         const session = await sessions.migrate(legacy, secret ?? undefined, nowFn());
+        if (!session && !legacy && await orca.storage.get(PREVIOUS_SESSION_KEY)) {
+          // Keep the old account's settings dormant until the same user signs in.
+          pendingOrcaLoginEmail = (await loadProfile(orca))?.email;
+          activeSessionId = '';
+          return null;
+        }
         if (!legacy || session?.accessToken !== legacy.accessToken) {
           await clearLocalAuth(orca);
         }
@@ -1977,8 +2185,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     }
     const session = await sessions.read();
     if ((session?.sessionId ?? '') !== activeSessionId) {
-      // A different process signed out or switched accounts. Never reuse the old
-      // profile, runtime credentials or scheduled operations for the new account.
+      // Do not reuse settings or timers from a different Orca login.
       await clearLocalAuth(orca);
       await rememberSession(orca, session);
     }
@@ -1992,6 +2199,8 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
 
   async function clearLocalAuth(orca: OrcaWorkerApi): Promise<void> {
     authGeneration += 1;
+    abortAutoApply();
+    pendingOrcaLoginEmail = undefined;
     lastAccountInfo = null;
     refreshPromise = null;
     clearRuntimeCaches();
@@ -2072,10 +2281,11 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     return refreshPromise;
   }
 
-  async function loadAccountInfoSafe(accessToken: string): Promise<ColabAccountInfo> {
+  async function loadAccountInfoSafe(accessToken: string, signal?: AbortSignal): Promise<ColabAccountInfo> {
     const gen = authGeneration;
     try {
-      const info = await fetchColabAccountInfo({ fetchFn, accessToken });
+      const info = await fetchColabAccountInfo({ fetchFn: cancellableFetch(fetchFn, signal), accessToken });
+      signal?.throwIfAborted();
       if (!info.error) {
         const account: ColabAccountInfo = {
           cuBalance: info.cuBalance,
@@ -2109,10 +2319,13 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
 
   async function loadRuntimesSafe(
     accessToken: string,
-    orca?: OrcaWorkerApi
+    orca?: OrcaWorkerApi,
+    batch?: AutoApplyBatch
   ): Promise<{ ok: boolean; runtimes: RuntimeSummary[]; error: string | null }> {
     const gen = authGeneration;
-    const res = await listAssignments({ fetchFn, accessToken, nowFn });
+    const signal = batch?.controller.signal;
+    const res = await listAssignments({ fetchFn: cancellableFetch(fetchFn, signal), accessToken, nowFn });
+    signal?.throwIfAborted();
     if (!res.ok) {
       const error = res.error ?? 'Failed to list runtimes';
       emitLog(orca, 'warn', 'runtimes.list.failed', {
@@ -2125,16 +2338,23 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       return { ok: false, runtimes: [], error: null };
     }
     await ensureRuntimeTrackingLoaded(orca);
+    signal?.throwIfAborted();
+    if (gen !== authGeneration) return { ok: false, runtimes: [], error: null };
+    // The two POSTs can complete before either endpoint is visible in the list.
+    // A delayed list response must not erase the sibling's newly verified runtime.
+    if (batch) {
+      for (const [id, assignment] of batch.confirmed) {
+        if (!res.assignments.some(item => item.endpoint === id)) res.assignments.push(assignment);
+      }
+    }
     const summaries = syncAssignmentsIntoCaches(res.assignments, nowFn());
+    setLastRuntimes(summaries);
     const activeIdSet = new Set(summaries.map(item => item.id));
     await Promise.all([
       persistRuntimeTracking(orca),
       pruneRuntimeAliases(orca, activeIdSet),
       pruneScheduledReleases(orca, activeIdSet),
     ]);
-    if (gen === authGeneration) {
-      setLastRuntimes(summaries);
-    }
     return { ok: true, runtimes: summaries, error: null };
   }
 
@@ -2239,6 +2459,8 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     usedSettingsDefaultHighRam: boolean;
     allowSpecMismatch: boolean;
     accountInfo: ColabAccountInfo | null;
+    batch?: AutoApplyBatch;
+    job?: AutoApplyJob;
   };
 
   type ProvisionResult =
@@ -2268,6 +2490,17 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
 
   async function provisionRuntime(params: ProvisionParams): Promise<ProvisionResult> {
     const gen = authGeneration;
+    const { batch, job } = params;
+    const signal = batch?.controller.signal;
+    const request = cancellableFetch(fetchFn, signal);
+    const refresh = async () => {
+      const result = await Promise.all([
+        loadRuntimesSafe(params.accessToken, params.orca, batch),
+        loadAccountInfoSafe(params.accessToken, signal),
+      ]);
+      signal?.throwIfAborted();
+      return result;
+    };
     const accelerator = normalizeTargetAccelerator(params.requestedHw);
     const variant = resolveVariantForAccelerator(accelerator, params.fallbackVariant);
     const supportsHighRam = HIGH_MEM_MACHINES.has(accelerator);
@@ -2285,6 +2518,8 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
 
     const assignRes = await assignRuntime({
       fetchFn,
+      signal,
+      nbh: job?.nbh,
       accessToken: params.accessToken,
       accelerator,
       variant,
@@ -2292,11 +2527,9 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       timeoutMs: ASSIGN_RUNTIME_TIMEOUT_MS,
       nowFn,
     });
+    signal?.throwIfAborted();
     if (!assignRes.ok) {
-      const [runtimeRes, account] = await Promise.all([
-        loadRuntimesSafe(params.accessToken, params.orca),
-        loadAccountInfoSafe(params.accessToken),
-      ]);
+      const [runtimeRes, account] = await refresh();
       const hardwareProfiles = runtimeRes.ok
         ? await recordBurnRateObservation(params.orca, gen, runtimeRes.runtimes, account)
         : cloneHardwareProfiles(await loadHardwareProfiles(params.orca));
@@ -2325,7 +2558,18 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       };
     }
 
+    const endpoint = assignRes.assignment.endpoint;
+    // Reserve the endpoint before any asynchronous verification or mismatch release.
+    if (batch && job) {
+      if (batch.claimed.has(endpoint)) {
+        job.nbh = generateNotebookHash();
+        throw new Error('Colab returned the same runtime for both requests');
+      }
+      batch.claimed.add(endpoint);
+    }
+
     const verifyRes = await verifyOrReleaseAssignment({
+      signal,
       requested: {
         accelerator,
         variant,
@@ -2333,15 +2577,13 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       },
       assigned: assignRes.rawSpec,
       allowSpecMismatch: params.allowSpecMismatch,
-      listAssignments: async () => (await listAssignments({ fetchFn, accessToken: params.accessToken, nowFn })).assignments,
-      releaseRuntime: endpoint => unassignRuntime({ fetchFn, accessToken: params.accessToken, endpoint }),
+      listAssignments: async () => (await listAssignments({ fetchFn: request, accessToken: params.accessToken, nowFn })).assignments,
+      releaseRuntime: endpoint => unassignRuntime({ fetchFn: request, accessToken: params.accessToken, endpoint }),
     });
+    signal?.throwIfAborted();
 
     if (!verifyRes.matched && !params.allowSpecMismatch) {
-      const [runtimeRes, account] = await Promise.all([
-        loadRuntimesSafe(params.accessToken, params.orca),
-        loadAccountInfoSafe(params.accessToken),
-      ]);
+      const [runtimeRes, account] = await refresh();
       const hardwareProfiles = runtimeRes.ok
         ? await recordBurnRateObservation(params.orca, gen, runtimeRes.runtimes, account)
         : cloneHardwareProfiles(await loadHardwareProfiles(params.orca));
@@ -2373,16 +2615,17 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       };
     }
 
-    const endpoint = assignRes.assignment.endpoint;
+    batch?.confirmed.set(endpoint, {
+      ...assignRes.assignment,
+      accelerator: verifyRes.actual.accelerator ?? assignRes.assignment.accelerator,
+      variant: verifyRes.actual.variant ?? assignRes.assignment.variant,
+      highRam: verifyRes.actual.highRam ?? assignRes.assignment.highRam,
+    });
     const assignedAt = nowFn();
     const fallbackFirstSeenAt = (gen === authGeneration ? firstSeenAtMap.get(endpoint) : undefined) ?? assignedAt;
 
-    const [runtimeRes, account] = await Promise.all([
-      loadRuntimesSafe(params.accessToken, params.orca),
-      loadAccountInfoSafe(params.accessToken),
-    ]);
-
-    let runtimes = runtimeRes.runtimes;
+    const [runtimeRes, account] = await refresh();
+    let runtimes = batch && lastRuntimes ? [...lastRuntimes] : runtimeRes.runtimes;
     let runtime = runtimes.find(item => item.id === endpoint) ?? null;
 
     if (gen === authGeneration) {
@@ -2397,6 +2640,11 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       await persistRuntimeTracking(params.orca);
     }
 
+    signal?.throwIfAborted();
+    if (batch && lastRuntimes) {
+      runtimes = [...lastRuntimes];
+      runtime = runtimes.find(item => item.id === endpoint) ?? null;
+    }
     if (!runtime) {
       const firstSeenAt = (gen === authGeneration ? firstSeenAtMap.get(endpoint) : undefined) ?? fallbackFirstSeenAt;
       runtime = {
@@ -2594,7 +2842,6 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
 
       const alreadyMounted = exec.stdout.includes('__ORCA_DRV__:already_mounted');
       pendingDriveConsent.delete(id);
-      mountedDriveIds.add(id);
       emitLog(orca, 'info', 'runtimes.drive.mounted', { id, alreadyMounted });
       postDriveStatus(orca, { runtimeId: id, runtimeName, status: 'mounted', alreadyMounted, message: null });
       return { ok: true, mounted: true, alreadyMounted };
@@ -2660,6 +2907,75 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     return res;
   }
 
+  // Serialize number assignments only. Terminal creation and execution remain independent.
+  let numbering = Promise.resolve();
+  async function scriptTerminalTitle(orca: OrcaWorkerApi, id: string) {
+    const assign = numbering.then(async () => {
+      const stored = await orca.storage.get(STORAGE_SCRIPT_TERMINALS_KEY);
+      const ids = Array.isArray(stored) ? stored : [];
+      const index = ids.indexOf(id);
+      if (index >= 0) return index + 1;
+      await orca.storage.set(STORAGE_SCRIPT_TERMINALS_KEY, [...ids, id]);
+      return ids.length + 1;
+    });
+    numbering = assign.then(() => {}, () => {});
+    return TERMINAL_TITLE + '-' + await assign;
+  }
+
+  type TerminalLink = { workspaceId: string; terminalId: string; clientEnded?: boolean };
+
+  async function detachRuntimeClient(orca: OrcaWorkerApi, secret: string) {
+    const session = terminalSessions.get(secret);
+    terminalSessions.delete(secret);
+    if (!session?.terminalId) return;
+    const link = terminalLinks.get(session.linkKey);
+    if (link?.terminalId !== session.terminalId || link.workspaceId !== session.workspaceId) return;
+    // A live Orca tab may have returned to its shell. Reconnect in the same
+    // tab only after the original client confirms it relinquished stdin.
+    await rememberTerminal(orca, session.linkKey, { ...link, clientEnded: true });
+  }
+
+  async function findTerminal(
+    orca: OrcaWorkerApi, key: string, workspaceIds: string[], scriptTitle?: string
+  ): Promise<TerminalLink | undefined> {
+    if (!orca.host?.has('terminal.list')) return;
+    const local = new Set(workspaceIds);
+    const cached = terminalLinks.get(key) ?? asRecord(await orca.storage.get(key).catch(() => null));
+    const workspaceId = typeof cached.workspaceId === 'string' ? cached.workspaceId : '';
+    const terminalId = typeof cached.terminalId === 'string' ? cached.terminalId : '';
+    let titleMatch: TerminalLink | undefined;
+    if (workspaceId && terminalId && local.has(workspaceId)) {
+      const link = { workspaceId, terminalId, clientEnded: cached.clientEnded === true };
+      const list = await orca.host.call('terminal.list', { workspaceId });
+      // Shells may replace a terminal's title. Validate Orca's handle on every use.
+      if (list.terminals.some(t => t.id === terminalId)) return link;
+      if (list.truncated && orca.host.has('terminal.read')) {
+        // terminal.list is limited to 50 entries. Check only liveness, never parse output.
+        const alive = await orca.host.call('terminal.read', { terminalId, maxLines: 1 }).catch(() => null);
+        if (alive) return link;
+      }
+      const match = scriptTitle && list.terminals.find(t => t.title === scriptTitle);
+      if (match) titleMatch = { workspaceId, terminalId: match.id };
+      local.delete(workspaceId);
+    }
+    if (terminalId) {
+      terminalLinks.delete(key);
+      await orca.storage.delete(key).catch(() => {});
+    }
+    // Only a numbered script title can identify a tab. All interactive tabs share a name.
+    if (!scriptTitle || titleMatch) return titleMatch;
+    for (const id of local) {
+      const listed = await orca.host.call('terminal.list', { workspaceId: id });
+      const match = listed.terminals.find(t => t.title === scriptTitle);
+      if (match) return { workspaceId: id, terminalId: match.id };
+    }
+  }
+
+  async function rememberTerminal(orca: OrcaWorkerApi, key: string, link: TerminalLink) {
+    terminalLinks.set(key, link);
+    await orca.storage.set(key, link).catch(() => orca.log('Colab: could not persist terminal reference'));
+  }
+
   async function openRuntimeTerminal(orca: OrcaWorkerApi, input: unknown, task?: ScriptTask) {
     const obj = asRecord(input);
     const id = typeof obj.id === 'string' ? obj.id.trim() : '';
@@ -2685,47 +3001,52 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       return { ok: false, error: 'Untrusted or invalid Colab proxy URL' };
     }
 
-    // Reuse already-open terminal for this runtime if it still exists.
-    const existing = !task && runtimeTerminalMap.get(id);
-    if (existing && orca.host.has('terminal.list') && orca.host.has('terminal.focus')) {
-      const listed = await orca.host.call('terminal.list', { workspaceId: existing.workspaceId }).catch(() => null);
-      if (listed && listed.terminals.some(t => t.id === existing.terminalId)) {
-        await orca.host.call('terminal.focus', { terminalId: existing.terminalId }).catch(() => {});
-        return { ok: true, reused: true, terminalId: existing.terminalId, workspaceId: existing.workspaceId };
-      }
-      runtimeTerminalMap.delete(id);
-    }
-
+    const gen = authGeneration;
+    const linkKey = task ? 'colab.terminal.script.' + task.id : 'colab.terminal.runtime.' + activeSessionId + '.' + id;
     // Always pick a local workspace so the Node client runs on this machine (never on an SSH host).
-    const wsList = await orca.host.call('workspace.list');
-    const localWorkspaces = wsList.workspaces.filter(w => w.hostId === 'local');
-    if (localWorkspaces.length === 0) {
+    const workspaces = await localWorkspaces(orca);
+    if (workspaces.length === 0) {
       return { ok: false, code: 'no_local_workspace', error: 'No local workspace is open in Orca' };
     }
-    let targetWorkspaceId = localWorkspaces[0].id;
-    if (orca.host.has('workspace.readContext')) {
-      const ctx = await orca.host.call('workspace.readContext').catch(() => null);
-      if (ctx?.workspaceId && localWorkspaces.some(w => w.id === ctx.workspaceId)) {
-        targetWorkspaceId = ctx.workspaceId;
-      }
-    }
+    let targetWorkspaceId = workspaces[0].id;
 
     const aliases = await loadRuntimeAliases(orca);
     const label = aliases[id] || id;
+    const title = task ? await scriptTerminalTitle(orca, task.id) : TERMINAL_TITLE;
+    const found = await findTerminal(orca, linkKey, workspaces.map(w => w.id), task ? title : undefined);
+    if (disposed || gen !== authGeneration) return { ok: false, error: '登录状态已变化' };
+    if (found) {
+      targetWorkspaceId = found.workspaceId;
+      if (!task && !found.clientEnded) {
+        if (orca.host.has('terminal.focus')) await orca.host.call('terminal.focus', { terminalId: found.terminalId });
+        return { ok: true, reused: true, workspaceId: found.workspaceId, terminalId: found.terminalId };
+      }
+    }
     const port = await ensureTerminalBridgeServer(orca);
     const ticket = randomBytes(24).toString('base64url');
     const refreshSecret = randomBytes(32).toString('base64url');
-    let script: TerminalTicket['script'];
-    if (task) {
-      const parsed = parsePythonCommand(task.command);
-      if (!parsed || disposed || scriptTasks.get(task.id) !== task || task.phase !== 'running' || releasingScheduledIds.has(id)) {
-        return { ok: false, error: '任务已失效或容器正在销毁' };
-      }
-      const marker = randomBytes(16).toString('hex');
-      script = { marker, command: pythonTerminalCommand(task.path, parsed, marker) };
+    if (task && (disposed || !scriptTasks.has(task) || task.phase !== 'running' || releasingScheduledIds.has(id))) {
+      return { ok: false, error: '任务已失效或容器正在销毁' };
     }
+    const active = task && scriptDisplays.get(task.id);
+    if (task && active && found && active.terminalId === found.terminalId && active.workspaceId === targetWorkspaceId
+      && !active.response?.destroyed && !active.response?.writableEnded) {
+      // The Node client still owns stdin. Multiplex output instead of typing
+      // another command into a busy terminal or waiting for its shell prompt.
+      const run = ++active.sequence;
+      active.runs.set(task, run);
+      if (active.response) void streamScript(orca, task, active, run);
+      if (orca.host.has('terminal.focus')) {
+        await orca.host.call('terminal.focus', { terminalId: found.terminalId }).catch(() => {});
+      }
+      return { ok: true, reused: true, ...found };
+    }
+    const display: ScriptDisplay | undefined = task ? {
+      id: task.id, workspaceId: targetWorkspaceId, terminalId: found?.terminalId, sequence: 1, runs: new Map([[task, 1]]),
+    } : undefined;
+    if (display) scriptDisplays.set(display.id, display);
     terminalTickets.set(ticket, {
-      script,
+      display,
       runtimeId: id,
       wsUrl,
       proxyToken: proxyRes.proxy.token,
@@ -2734,29 +3055,35 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       label,
       ticketExpiresAt: nowFn() + TERMINAL_TICKET_TTL_MS,
     });
-    const session: TerminalSession = { runtimeId: id, workspaceId: targetWorkspaceId, terminalId: null, task };
-    terminalSessions.set(refreshSecret, session);
+    const session: TerminalSession = { linkKey, runtimeId: id, workspaceId: targetWorkspaceId, terminalId: null };
+    if (!task) terminalSessions.set(refreshSecret, session);
 
     const scriptPath = deps.terminalClientPath ?? fileURLToPath(new URL('./terminal-client.mjs', import.meta.url));
     const escapedPath = scriptPath.replace(/"/g, '\\"');
     const command = `node "${escapedPath}" --port ${port} --ticket ${ticket}`;
-    const title = task ? `Python · ${task.path.split('/').pop()} · ${label}` : `Colab · ${label}`;
 
     try {
-      const created = await orca.host.call('terminal.create', {
-        workspaceId: targetWorkspaceId,
-        title,
-        command,
-      });
-      session.terminalId = created.terminalId;
-      if (!task) runtimeTerminalMap.set(id, { workspaceId: targetWorkspaceId, terminalId: created.terminalId });
+      let terminalId = found?.terminalId;
+      if (terminalId) {
+        const sent = await orca.host.call('terminal.sendText', { terminalId, text: command, enter: true });
+        if (!sent.accepted) throw new Error('无法向已有终端发送指令');
+      } else {
+        const created = await orca.host.call('terminal.create', { workspaceId: targetWorkspaceId, title, command });
+        terminalId = created.terminalId;
+      }
+      session.terminalId = terminalId;
+      if (display) display.terminalId = terminalId;
+      if (disposed || gen !== authGeneration) return { ok: false, error: '登录状态已变化' };
+      const ended = !task && !terminalSessions.has(refreshSecret);
+      await rememberTerminal(orca, linkKey, { workspaceId: targetWorkspaceId, terminalId, ...(ended ? { clientEnded: true } : {}) });
       if (orca.host.has('terminal.focus')) {
-        await orca.host.call('terminal.focus', { terminalId: created.terminalId }).catch(() => {});
+        await orca.host.call('terminal.focus', { terminalId }).catch(() => {});
       }
       armScheduleTimer(orca);
-      emitLog(orca, 'info', 'runtimes.terminal.open', { id, workspaceId: targetWorkspaceId, terminalId: created.terminalId });
-      return { ok: true, reused: false, terminalId: created.terminalId, workspaceId: targetWorkspaceId };
+      emitLog(orca, 'info', 'runtimes.terminal.open', { id, workspaceId: targetWorkspaceId, terminalId });
+      return { ok: true, reused: Boolean(found), terminalId, workspaceId: targetWorkspaceId };
     } catch (err) {
+      if (display) detachScriptDisplay(display);
       terminalTickets.delete(ticket);
       terminalSessions.delete(refreshSecret);
       const error = err instanceof Error ? err.message : String(err);
@@ -2768,9 +3095,15 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   return function activate(orca: OrcaWorkerApi) {
     disposed = false;
     activeOrca = orca;
-    sessions = deps.sessionStore?.(orca) ?? createSessionStore();
+    sessions = deps.sessionStore?.(orca) ?? createSessionStore((action, value) => {
+      if (action === 'get') return orca.secrets.get(SECRET_SESSION_KEY);
+      if (action === 'delete') return orca.secrets.delete(SECRET_SESSION_KEY);
+      if (!value) throw new Error('无法保存空的登录信息');
+      return orca.secrets.set(SECRET_SESSION_KEY, value);
+    });
     const cleanup = () => {
       disposed = true;
+      abortAutoApply();
       for (const entry of activeFileReads.values()) entry.controller.abort();
       activeFileReads.clear();
       clearScheduleTimer();
@@ -2782,7 +3115,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     activeScheduleCleanups.add(cleanup);
     updateStatusBar(orca, 0);
     void loadTokens(orca).then(() => restoreSchedulesIfSignedIn(orca))
-      .catch(() => orca.log('Colab: could not restore the shared login or schedules'));
+      .catch(() => orca.log('Colab: could not restore the Orca login or schedules'));
 
     orca.panels.handle('colab.bootstrap', async input => {
       await ensureSchedulesLoaded(orca);
@@ -2813,7 +3146,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
           runtimeAliases: cloneRuntimeAliases(runtimeAliasesRaw),
           scheduledReleases: hasSession ? cloneScheduledReleases(scheduledReleasesCache) : {},
           scriptTasks: hasSession ? scriptSnapshot() : [],
-          autoApply: hasSession ? cloneAutoApply(autoApplyState) : createIdleAutoApply(),
+          autoApply: hasSession ? autoApplySnapshot() : createIdleAutoApply(),
           scheduleNotice: hasSession ? lastScheduleNotice : null,
           authError: null,
           pendingAuthUrl: pendingAuth?.authUrl ?? null,
@@ -2866,7 +3199,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         runtimeAliases,
         scheduledReleases: auth.signedIn ? cloneScheduledReleases(scheduledReleasesCache) : {},
         scriptTasks: auth.signedIn ? scriptSnapshot() : [],
-        autoApply: auth.signedIn ? cloneAutoApply(autoApplyState) : createIdleAutoApply(),
+        autoApply: auth.signedIn ? autoApplySnapshot() : createIdleAutoApply(),
         scheduleNotice: auth.signedIn ? lastScheduleNotice : null,
         authError: auth.error ?? null,
         pendingAuthUrl: pendingAuth?.authUrl ?? null,
@@ -2911,10 +3244,29 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         runtimeAliases,
         scheduledReleases: cloneScheduledReleases(scheduledReleasesCache),
         scriptTasks: scriptSnapshot(),
-        autoApply: cloneAutoApply(autoApplyState),
+        autoApply: autoApplySnapshot(),
         fetchedAt,
         ...(runtimeRes.error ? { error: runtimeRes.error } : {}),
       };
+    });
+
+    orca.panels.handle('colab.runtimes.driveStatus', async input => {
+      const { ids } = asRecord(input);
+      const requested = new Set(Array.isArray(ids) ? ids : []);
+      const gen = authGeneration;
+      const statuses: Record<string, boolean> = {};
+      // The regular resource poll manages proxy renewal. Never trigger sign-in or
+      // start a kernel just to check Drive. Missing results mean "no update".
+      await Promise.all(Array.from(proxyCache, async ([id, proxy]) => {
+        if (!requested.has(id) || mountingDriveIds.has(id) || proxy.expiresAt <= nowFn()) return;
+        const mounted = await fetchDriveMountStatus({
+          fetchFn, proxyUrl: proxy.url, proxyToken: proxy.token,
+        });
+        if (mounted !== null && proxyCache.has(id) && !mountingDriveIds.has(id)) {
+          statuses[id] = mounted;
+        }
+      }));
+      return disposed || gen !== authGeneration ? {} : statuses;
     });
 
     orca.panels.handle('colab.runtimes.resources', async input => {
@@ -3416,7 +3768,19 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       return { ok: true, prompt };
     });
 
-    orca.panels.handle('colab.runtimes.openTerminal', input => openRuntimeTerminal(orca, input));
+    orca.panels.handle('colab.runtimes.openTerminal', async input => {
+      const id = String(asRecord(input).id ?? '').trim();
+      const existing = openingRuntimeTerminals.get(id);
+      if (existing) return existing;
+      const opening = openRuntimeTerminal(orca, input);
+      openingRuntimeTerminals.set(id, opening);
+      try {
+        return await opening;
+      } finally {
+        if (openingRuntimeTerminals.get(id) === opening) openingRuntimeTerminals.delete(id);
+      }
+    });
+    orca.panels.handle('colab.scripts.pickLocal', (input, ctx) => requestLocalScript(orca, input, ctx.panel.id));
     orca.panels.handle('colab.scripts.schedule', input => scheduleScript(orca, input));
     orca.panels.handle('colab.scripts.cancel', input => cancelScript(orca, input));
 
@@ -3444,7 +3808,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       return {
         ok: true,
         scheduledReleases: cloneScheduledReleases(scheduledReleasesCache),
-        autoApply: cloneAutoApply(autoApplyState),
+        autoApply: autoApplySnapshot(),
       };
     });
 
@@ -3462,25 +3826,28 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       return {
         ok: true,
         scheduledReleases: cloneScheduledReleases(scheduledReleasesCache),
-        autoApply: cloneAutoApply(autoApplyState),
+        autoApply: autoApplySnapshot(),
       };
     });
 
     orca.panels.handle('colab.schedule.autoApply.start', async input => {
       const obj = asRecord(input);
+      const gen = authGeneration;
       const tokens = await loadTokens(orca);
       const hasToken = Boolean(tokens && (nowFn() < tokens.expiresAt || tokens.refreshToken));
       if (!hasToken) {
         return { ok: false, error: 'Not signed in' };
       }
       await ensureSchedulesLoaded(orca);
-      if (autoApplyState.active) {
+      const settings = await loadSettings(orca);
+      if (disposed || gen !== authGeneration) return { ok: false, error: '登录状态已变化' };
+      if (autoApply) {
         return {
           ok: false,
           code: 'already_active',
           error: 'Auto-apply is already active',
           scheduledReleases: cloneScheduledReleases(scheduledReleasesCache),
-          autoApply: cloneAutoApply(autoApplyState),
+          autoApply: autoApplySnapshot(),
         };
       }
       const now = nowFn();
@@ -3492,7 +3859,6 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         }
         startAt = Math.round(parsed);
       }
-      const settings = await loadSettings(orca);
       const hw = typeof obj.hw === 'string' && obj.hw.trim()
         ? normalizeTargetAccelerator(obj.hw.trim())
         : normalizeTargetAccelerator(settings.hw);
@@ -3513,86 +3879,44 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         AUTO_APPLY_DEFAULT_MAX_ATTEMPTS
       );
 
-      autoApplyRunId += 1;
-      const runId = autoApplyRunId;
-      const gen = authGeneration;
+      const initial: AutoApplyState = {
+        ...createIdleAutoApply({ hw, highRam, allowSpecMismatch, intervalSec, maxAttempts }),
+        active: true, phase: 'scheduled', startAt: startAt ?? nowFn(),
+      };
+      const batch = createAutoApplyBatch(Array.from({ length: 2 }, () => ({ ...initial, nbh: generateNotebookHash() })));
+      autoApply = batch;
       if (startAt !== null) {
-        autoApplyState = {
-          active: true,
-          phase: 'scheduled',
-          hw,
-          highRam,
-          allowSpecMismatch,
-          intervalSec,
-          maxAttempts,
-          attempt: 0,
-          startAt,
-          nextAttemptAt: null,
-          attemptDeadlineAt: null,
-          cancelRequested: false,
-        };
-        await saveAutoApplyState(orca);
+        const saved = saveAutoApplyState(orca);
         armScheduleTimer(orca);
         emitLog(orca, 'info', 'schedule.autoApply.scheduled', { hw, highRam, intervalSec, maxAttempts, startAt });
         broadcastScheduleChanged(orca);
+        await saved;
       } else {
-        autoApplyState = {
-          active: true,
-          phase: 'requesting',
-          hw,
-          highRam,
-          allowSpecMismatch,
-          intervalSec,
-          maxAttempts,
-          attempt: 1,
-          startAt: null,
-          nextAttemptAt: null,
-          attemptDeadlineAt: Math.round(now + ASSIGN_RUNTIME_TIMEOUT_MS),
-          cancelRequested: false,
-        };
-        await saveAutoApplyState(orca);
         emitLog(orca, 'info', 'schedule.autoApply.started', { hw, highRam, intervalSec, maxAttempts });
-        broadcastScheduleChanged(orca);
-        void executeAutoApplyAttempt(orca, gen, runId);
+        await startDueAutoApplyJobs(orca, batch, nowFn());
       }
       return {
         ok: true,
         scheduledReleases: cloneScheduledReleases(scheduledReleasesCache),
-        autoApply: cloneAutoApply(autoApplyState),
+        autoApply: autoApplySnapshot(),
       };
     });
 
     orca.panels.handle('colab.schedule.autoApply.stop', async () => {
       await ensureSchedulesLoaded(orca);
-      if (!autoApplyState.active) {
-        return {
-          ok: true,
-          stoppedImmediately: true,
-          scheduledReleases: cloneScheduledReleases(scheduledReleasesCache),
-          autoApply: cloneAutoApply(autoApplyState),
-        };
-      }
-      if (autoApplyState.phase === 'requesting') {
-        autoApplyState = { ...autoApplyState, cancelRequested: true };
+      if (autoApply) {
+        abortAutoApply();
+        const saved = saveAutoApplyState(orca);
+        armScheduleTimer(orca);
+        emitLog(orca, 'info', 'schedule.autoApply.stopped', {});
         broadcastScheduleChanged(orca);
-        return {
-          ok: true,
-          stoppedImmediately: false,
-          scheduledReleases: cloneScheduledReleases(scheduledReleasesCache),
-          autoApply: cloneAutoApply(autoApplyState),
-        };
+        await saved;
       }
-      autoApplyRunId += 1;
-      autoApplyState = createIdleAutoApply();
-      await saveAutoApplyState(orca);
-      armScheduleTimer(orca);
-      emitLog(orca, 'info', 'schedule.autoApply.stopped', {});
-      broadcastScheduleChanged(orca);
       return {
         ok: true,
         stoppedImmediately: true,
         scheduledReleases: cloneScheduledReleases(scheduledReleasesCache),
-        autoApply: cloneAutoApply(autoApplyState),
+        autoApply: autoApplySnapshot(),
       };
     });
 
@@ -3857,9 +4181,12 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
           };
           if (pendingAuth !== currentSession || disposed) return;
           const session = await sessions.signIn(tokens, authMode === 'custom' ? config.clientSecret : undefined);
-          await clearLocalAuth(orca);
+          const resume = Boolean(pendingOrcaLoginEmail && pendingOrcaLoginEmail === profile.email);
+          pendingOrcaLoginEmail = undefined;
+          if (!resume) await clearLocalAuth(orca);
           await rememberSession(orca, session);
           await orca.storage.set(STORAGE_PROFILE_KEY, profile as unknown as JsonValue);
+          if (resume) await restoreSchedulesIfSignedIn(orca);
           const gen = authGeneration;
           const [account, runtimeRes] = await Promise.all([
             loadAccountInfoSafe(tokens.accessToken),
@@ -3879,8 +4206,9 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
             runtimesError: runtimeRes.error,
             hardwareProfiles: hardwareProfiles as unknown as JsonValue,
             runtimeAliases: runtimeAliases as unknown as JsonValue,
-            scheduledReleases: {},
-            autoApply: createIdleAutoApply() as unknown as JsonValue,
+            scheduledReleases: cloneScheduledReleases(scheduledReleasesCache),
+            autoApply: autoApplySnapshot() as unknown as JsonValue,
+            scriptTasks: scriptSnapshot(),
           });
         })
         .catch(async err => {

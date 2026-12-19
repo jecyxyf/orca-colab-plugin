@@ -2152,7 +2152,6 @@
           'btn-clear-retry-start-at': '清空开始时间',
           'btn-auto-apply': '启动',
           'toast-auto-apply-stopped': '已停止自动申请',
-          'toast-auto-apply-stopping': '当前请求结束后将停止',
           'toast-auto-apply-scheduled': '已设置启动时间',
           'auto-apply-exhausted': '已达到最大尝试次数，仍未申请到容器',
           'auto-apply-expired': '已超过启动时间 5 分钟，申请已自动取消',
@@ -2165,8 +2164,8 @@
           'toast-schedule-release-cleared': '已取消定时释放',
           'btn-refresh-account': '刷新剩余算力',
           'btn-refresh-runtimes': '刷新容器列表',
-          'btn-open-colab': '运行终端',
-          'btn-open-web': '网页',
+          'btn-open-colab': '打开终端',
+          'btn-open-web': '打开网页',
           'toast-open-terminal-ok': '已打开远程终端',
           'toast-open-terminal-reused': '已切换到远程终端',
           'toast-open-terminal-fail': '打开远程终端失败',
@@ -2252,9 +2251,9 @@
           'btn-done': '完成',
           'toast-saved': '已保存插件设置',
           'toast-signed-in': '已完成 Google 登录',
-          'toast-signed-out': '插件和技能已退出 Google 账号',
-          'signout-hint': '同时退出插件和本机 Colab 技能',
-          'signout-failed': '无法退出，请检查系统密钥库',
+          'toast-signed-out': '已退出插件中的 Google 账号',
+          'signout-hint': '退出插件登录，独立技能不受影响',
+          'signout-failed': '无法退出，请检查 Orca 凭据存储',
           'toast-oauth-missing': '请先在设置中填写自定义 Client ID 与 Client Secret',
           'toast-browser-open': '请在浏览器中完成 Google 授权',
           'toast-browser-blocked': '未能自动打开浏览器，请再点一次“前往浏览器授权”',
@@ -2267,7 +2266,7 @@
           'toast-restarted-container': '容器重置完成',
           'toast-restart-container-fail': '重置容器失败',
           'toast-release-fail': '释放容器失败',
-          'toast-keyring-warn': '系统密钥链不可用，本次登录仅在当前会话有效',
+          'toast-keyring-warn': 'Orca 凭据存储不可用，本次登录仅在当前会话有效',
           'err-outcome-quota': '当前账号算力额度不足或暂不支持所选配置，请更换机型或检查 CU 余额。',
           'err-outcome-too-many': '已达当前账号同时运行容器数量上限，请先释放现有容器后再试。',
           'err-outcome-tos': 'Colab 分配失败（容量不足或首次需接受服务条款）：请先在浏览器打开一次 Colab 网页后重试。',
@@ -2335,7 +2334,6 @@
           'btn-clear-retry-start-at': 'Clear start time',
           'btn-auto-apply': 'Start',
           'toast-auto-apply-stopped': 'Stopped auto apply',
-          'toast-auto-apply-stopping': 'Will stop after current attempt',
           'toast-auto-apply-scheduled': 'Start time set',
           'auto-apply-exhausted': 'Reached max attempts without getting a runtime',
           'auto-apply-expired': 'Start cancelled because the scheduled time passed more than 5 minutes ago',
@@ -2435,9 +2433,9 @@
           'btn-done': 'Done',
           'toast-saved': 'Plugin settings saved',
           'toast-signed-in': 'Signed in to Google',
-          'toast-signed-out': 'Plugin and skill signed out of Google',
-          'signout-hint': 'Sign out of the plugin and the local Colab skill',
-          'signout-failed': 'Sign-out failed. Check the system keyring.',
+          'toast-signed-out': 'Signed out of Google in the plugin',
+          'signout-hint': 'Sign out of the plugin only. The standalone skill stays signed in.',
+          'signout-failed': 'Sign-out failed. Check Orca secret storage.',
           'toast-oauth-missing': 'Enter custom OAuth Client ID and Secret in Settings first',
           'toast-browser-open': 'Complete Google sign-in in your browser',
           'toast-browser-blocked': 'Click "Open browser sign-in" again to launch the browser',
@@ -2450,7 +2448,7 @@
           'toast-restarted-container': 'Container reset completed',
           'toast-restart-container-fail': 'Failed to reset container',
           'toast-release-fail': 'Failed to release runtime',
-          'toast-keyring-warn': 'OS keyring unavailable; sign-in stays active for this session only',
+          'toast-keyring-warn': 'Orca secret storage unavailable; sign-in stays active for this session only',
           'err-outcome-quota': 'Insufficient compute units or quota for this configuration. Try another accelerator or check your CU balance.',
           'err-outcome-too-many': 'Maximum concurrent Colab runtimes reached. Release an existing runtime first.',
           'err-outcome-tos': 'Colab unavailable (capacity full or Terms of Service required): open Colab web once in your browser, then retry.',
@@ -2692,7 +2690,6 @@
           startAt: null,
           nextAttemptAt: null,
           attemptDeadlineAt: null,
-          cancelRequested: false
         },
         scheduledReleases: Object.create(null),
         releaseAtDraftById: Object.create(null),
@@ -2732,6 +2729,7 @@
       let resourcePollTimer = null;
       let runtimeListPollTimer = null;
       let resourcesInFlight = false;
+      let drivePollIds = null;
       let runtimesListInFlight = false;
       let pendingRuntimesRefresh = null;
       let isRenderingContainers = false;
@@ -2950,7 +2948,9 @@
       function bindCardToggle(buttonId, storageKey, onCollapse) {
         const button = $(buttonId);
         const body = $(button.getAttribute('aria-controls'));
+        let touched = false;
         let initial = true;
+        // Read old visibility preferences without writing new browser state.
         try { initial = localStorage.getItem(storageKey) !== 'false'; } catch {}
 
         function setExpanded(expanded, remember = true) {
@@ -2958,11 +2958,15 @@
           body.hidden = !expanded;
           if (!expanded) onCollapse?.();
           if (remember) {
-            try { localStorage.setItem(storageKey, String(expanded)); } catch {}
+            touched = true;
+            void orca?.storage?.set(storageKey, expanded).catch(() => {});
           }
         }
 
         setExpanded(initial, false);
+        void orca?.storage?.get(storageKey).then(value => {
+          if (!touched && typeof value === 'boolean') setExpanded(value, false);
+        }).catch(() => {});
         button.addEventListener('click', () => setExpanded(body.hidden));
         return setExpanded;
       }
@@ -3523,7 +3527,6 @@
         state.autoApply.startAt = null;
         state.autoApply.nextAttemptAt = null;
         state.autoApply.attemptDeadlineAt = null;
-        state.autoApply.cancelRequested = false;
         clearAutoApplyTickTimer();
       }
 
@@ -3553,7 +3556,6 @@
           state.autoApply.startAt = typeof a.startAt === 'number' ? a.startAt : null;
           state.autoApply.nextAttemptAt = typeof a.nextAttemptAt === 'number' ? a.nextAttemptAt : null;
           state.autoApply.attemptDeadlineAt = typeof a.attemptDeadlineAt === 'number' ? a.attemptDeadlineAt : null;
-          state.autoApply.cancelRequested = Boolean(a.cancelRequested);
           if (state.autoApply.active) {
             const intervalInput = $('input-retry-interval');
             const maxInput = $('input-retry-max');
@@ -3635,9 +3637,6 @@
           return isZh ? `停止 (${atText} 开始 · ${rem})` : `Stop (${atText} · ${rem})`;
         }
         const progress = `${aa.attempt}/${aa.maxAttempts}`;
-        if (aa.cancelRequested && aa.phase === 'requesting') {
-          return isZh ? `停止中 (${progress})...` : `Stopping (${progress})...`;
-        }
         if (aa.phase === 'requesting') {
           const rem = typeof aa.attemptDeadlineAt === 'number'
             ? Math.max(0, Math.ceil((aa.attemptDeadlineAt - Date.now()) / 1000))
@@ -3667,9 +3666,7 @@
 
         btn.className = aa.active ? 'btn btn-warn btn-full' : 'btn btn-colab btn-full';
         btn.textContent = formatAutoApplyButtonText();
-        btn.disabled = aa.pending || !isSignedIn() || (aa.active
-          ? aa.cancelRequested && aa.phase === 'requesting'
-          : hwStatus !== 'available');
+        btn.disabled = aa.pending || !isSignedIn() || (!aa.active && hwStatus !== 'available');
         btn.setAttribute('aria-busy', String(aa.pending || aa.phase === 'requesting'));
         if (aa.active || !isSignedIn() || hwStatus === 'available') {
           btn.title = '';
@@ -4235,18 +4232,11 @@
           actions.setAttribute('role', 'group');
           actions.setAttribute('aria-label', c.id);
 
-          const isMountingDrive = state.mountingDriveIds.has(c.id);
-          const isMountedDrive = !isMountingDrive && state.mountedDriveIds.has(c.id);
-          const driveBtn = createEl(
-            'button',
-            isMountedDrive ? 'btn btn-success' : 'btn btn-colab',
-            isMountingDrive
-              ? t('btn-mounting-drive')
-              : (isMountedDrive ? t('btn-mounted-drive') : t('btn-mount-drive'))
-          );
+          const driveBtn = createEl('button', 'btn');
+          updateDriveButton(driveBtn, c.id);
           driveBtn.type = 'button';
           driveBtn.dataset.action = 'mount-drive';
-          driveBtn.disabled = isBusy || isMountingDrive;
+          driveBtn.disabled = isBusy || state.mountingDriveIds.has(c.id);
           driveBtn.addEventListener('click', () => {
             if (!c.isRemote || !hasWorkerBridge) {
               showToast(state.lang === 'zh' ? `界面预览：将挂载 Drive ${c.id}` : `UI preview: would mount Drive for ${c.id}`);
@@ -4606,6 +4596,7 @@
           return;
         }
         const stop = aa.active;
+        const wasRequesting = aa.phase === 'requesting';
         const hwObj = getDisplayHardware();
         let payload;
         if (!stop) {
@@ -4650,7 +4641,9 @@
           if (!res?.ok) {
             showError(res?.code === 'past_time' ? t('err-schedule-past') : (res?.error || t('toast-start-fail')));
           } else if (stop) {
-            showToast(res.stoppedImmediately === false ? t('toast-auto-apply-stopping') : t('toast-auto-apply-stopped'));
+            showToast(t('toast-auto-apply-stopped'));
+            // Google may already have accepted a POST before the local connection closed.
+            if (wasRequesting) void refreshRuntimes({ queueIfInFlight: true });
           } else if (payload.startAt !== null) {
             showToast(t('toast-auto-apply-scheduled'));
           }
@@ -4956,6 +4949,7 @@
       }
 
       function stopPolling() {
+        drivePollIds = null;
         if (resourcePollTimer !== null) {
           clearInterval(resourcePollTimer);
           resourcePollTimer = null;
@@ -4978,11 +4972,14 @@
         }
         if (state.containers.length > 0) {
           if (resourcePollTimer === null) {
+            void refreshDriveStatus();
             resourcePollTimer = setInterval(() => {
+              void refreshDriveStatus();
               void refreshResources();
             }, RESOURCE_POLL_MS);
           }
         } else if (resourcePollTimer !== null) {
+          drivePollIds = null;
           clearInterval(resourcePollTimer);
           resourcePollTimer = null;
         }
@@ -7094,6 +7091,40 @@
       let lastDriveStatusSeq = 0;
       const lastDriveStatusByRuntime = Object.create(null);
 
+      function updateDriveButton(button, id) {
+        const mounting = state.mountingDriveIds.has(id);
+        const mounted = !mounting && state.mountedDriveIds.has(id);
+        button.classList.toggle('btn-success', mounted);
+        button.classList.toggle('btn-colab', !mounted);
+        button.textContent = t(mounting ? 'btn-mounting-drive' : mounted ? 'btn-mounted-drive' : 'btn-mount-drive');
+      }
+
+      async function refreshDriveStatus() {
+        if (drivePollIds || !isVisible() || !isSignedIn() || !hasWorkerBridge) return;
+        const pending = new Set(state.containers
+          .filter(c => c.isRemote && !state.mountingDriveIds.has(c.id))
+          .map(c => c.id));
+        if (!pending.size) return;
+        drivePollIds = pending;
+        try {
+          const statuses = await orca.plugin.request('colab.runtimes.driveStatus', { ids: [...pending] });
+          if (drivePollIds !== pending || !isVisible()) return;
+          for (const { id } of state.containers) {
+            const mounted = statuses?.[id];
+            if (!pending.has(id) || typeof mounted !== 'boolean' || mounted === state.mountedDriveIds.has(id)) continue;
+            if (mounted) state.mountedDriveIds.add(id);
+            else state.mountedDriveIds.delete(id);
+            // Keep the user's focus and drafts intact while updating the status.
+            const button = $('active-container-list').querySelector(`[data-container-id="${CSS.escape(id)}"] [data-action="mount-drive"]`);
+            if (button) updateDriveButton(button, id);
+          }
+        } catch {
+          // A failed check leaves the last known status in place.
+        } finally {
+          if (drivePollIds === pending) drivePollIds = null;
+        }
+      }
+
       async function promptDriveConsentInBrowser(runtimeId, redirectUri) {
         if (!runtimeId || !isSafeGoogleConsentUrl(redirectUri)) return;
         const now = Date.now();
@@ -7126,6 +7157,7 @@
         const runtimeId = typeof payload.runtimeId === 'string' ? payload.runtimeId : '';
         const status = typeof payload.status === 'string' ? payload.status : '';
         if (!runtimeId || !status) return;
+        drivePollIds?.delete(runtimeId);
         lastDriveStatusSeq += 1;
         lastDriveStatusByRuntime[runtimeId] = lastDriveStatusSeq;
         const msg = typeof payload.message === 'string' ? payload.message.trim() : '';
@@ -7152,6 +7184,8 @@
 
       async function handleMountDrive(id, opts = {}) {
         if (!id || !hasWorkerBridge || state.mountingDriveIds.has(id)) return;
+        // Ignore any older check that finishes after a manual mount starts.
+        drivePollIds?.delete(id);
         state.mountedDriveIds.delete(id);
         state.mountingDriveIds.add(id);
         renderContainers();
@@ -7204,20 +7238,23 @@
         clearAutoApplyTickTimer();
       });
 
-      // Only the configuration is saved. File handles remain local to this panel.
+      // Regular local scripts persist their full command. Only fallback browser Files stay in memory.
+      const localSelections = new WeakMap();
       const scriptText = (zh, en) => state.lang === 'zh' ? zh : en;
-      const scriptFiles = new Map();
       const busyScripts = new Set();
       let scriptDrafts = [];
       let scriptJobs = [];
       let scriptOwner = null;
+      let scriptStorageKey = null;
+      let scriptOwnerGeneration = 0;
+      let draftWrites = Promise.resolve();
       let scriptSignature = '';
       let scriptFileRequest = null;
 
-      // Old drafts and running jobs can still carry the interpreter prefix.
       function scriptConfig(row) {
         return {
-          source: row.source, command: row.command.replace(/^ *python3? +(?:-u +)?/, ''),
+          source: row.source,
+          command: row.source === 'local' ? row.command : row.command.replace(/^ *python3? +(?:-u +)?/, ''),
           runtimeId: row.runtimeId || '', time: row.time || '', release: row.release === true,
         };
       }
@@ -7237,12 +7274,14 @@
       }
 
       function saveDrafts() {
-        if (!scriptOwner) return;
-        try {
-          localStorage.setItem('colab.scriptDrafts.v1.' + scriptOwner, JSON.stringify(scriptDrafts));
-        } catch {
-          showError(scriptText('本地保存失败，请用保存按钮导出 JSON', 'Local save failed. Export a JSON copy.'));
-        }
+        const key = scriptStorageKey;
+        if (!key) return;
+        const rows = scriptDrafts.map(row => ({ ...row }));
+        draftWrites = draftWrites.then(() => orca.storage.set(key, rows)).catch(() => {
+          if (key === scriptStorageKey) {
+            showError(scriptText('Orca 保存失败，请导出 JSON 备份', 'Could not save settings in Orca. Export a JSON backup.'));
+          }
+        });
       }
 
       function setScriptMenu(open) {
@@ -7254,34 +7293,64 @@
         if (scriptOwner === email) return;
         scriptOwner = email;
         setScriptMenu(false);
-        scriptFiles.clear();
-        busyScripts.clear();
         scriptFileRequest = null;
+        busyScripts.clear();
         scriptJobs = [];
         scriptDrafts = [];
         scriptSignature = '';
         $('script-list').replaceChildren();
-        if (email) {
-          try {
-            const raw = localStorage.getItem('colab.scriptDrafts.v1.' + email);
-            if (raw) scriptDrafts = readScriptRows(JSON.parse(raw), true);
-          } catch { showError(scriptText('脚本配置读取失败', 'Could not load script settings')); }
-        }
+        scriptStorageKey = null;
+        const generation = ++scriptOwnerGeneration;
+        if (!email) return;
+        void (async () => {
+          const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(email.trim().toLowerCase()));
+          const suffix = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+          const key = 'colab.scriptDrafts.v2.' + suffix;
+          await draftWrites;
+          const stored = await orca.storage.get(key);
+          if (generation !== scriptOwnerGeneration) return;
+          let rows = stored;
+          if (rows == null) {
+            // Read the old panel setting once. An empty Orca array also counts as migrated.
+            let old;
+            try { old = localStorage.getItem('colab.scriptDrafts.v1.' + email); } catch {}
+            rows = old ? JSON.parse(old) : [];
+          }
+          scriptDrafts = readScriptRows(rows, true);
+          scriptStorageKey = key;
+          mergeScriptJobs();
+          if (stored == null || scriptJobs.length) saveDrafts();
+          renderScripts(true);
+        })().catch(() => {
+          if (generation === scriptOwnerGeneration) {
+            showError(scriptText('无法读取 Orca 脚本配置，请重新打开面板', 'Could not load script settings. Reopen the panel.'));
+          }
+        });
       }
 
       function syncScriptJobs(jobs) {
         loadScriptOwner(state.userEmail);
         if (JSON.stringify(scriptJobs) === JSON.stringify(jobs)) return;
         scriptJobs = jobs;
-        for (const job of jobs) {
+        if (!scriptStorageKey) return;
+        mergeScriptJobs();
+        saveDrafts();
+      }
+
+      function mergeScriptJobs() {
+        for (const job of scriptJobs) {
           let row = scriptDrafts.find(item => item.id === job.id);
           if (!row) {
             row = { id: job.id };
             scriptDrafts.push(row);
-          } else if (job.phase !== 'scheduled' && job.phase !== 'running') continue;
-          Object.assign(row, scriptConfig(job), { time: toDateTimeLocalValue(job.startAt) });
+          } else if (job.phase !== 'scheduled') {
+            if (job.startAt && row.time === toDateTimeLocalValue(job.startAt)) row.time = '';
+            continue;
+          }
+          Object.assign(row, scriptConfig(job), {
+            time: job.phase === 'scheduled' ? toDateTimeLocalValue(job.startAt) : '',
+          });
         }
-        saveDrafts();
       }
 
       function addScript(source) {
@@ -7295,14 +7364,72 @@
         $('script-list').lastElementChild.querySelector('.script-command').focus();
       }
 
-      function chooseScriptFile(row, scheduleAfter = false) {
-        scriptFileRequest = { row, scheduleAfter, runtimeId: row.runtimeId };
-        $('script-file').click();
+      async function chooseScriptFile(row, runAfter = false) {
+        if (scriptFileRequest) return;
+        const requestId = crypto.randomUUID();
+        scriptFileRequest = { requestId, row, runAfter, runtimeId: row.runtimeId };
+        renderScripts(true);
+        try {
+          const reply = await orca.plugin.request('colab.scripts.pickLocal', { requestId, command: row.command, lang: state.lang });
+          if (!reply?.ok) finishScriptSelection({ requestId, status: reply?.code || 'failed' });
+        } catch {
+          finishScriptSelection({ requestId, status: 'failed' });
+        }
       }
 
-      function scriptFileArgument(name) {
-        return /[\s"';&|<>]/.test(name) ? '"' + name + '"' : name;
+      function finishScriptSelection(result) {
+        const request = scriptFileRequest;
+        if (!request || result?.requestId !== request.requestId) return;
+        const { row, runAfter, runtimeId } = request;
+        if (result.status === 'unavailable') {
+          // Keep the legacy file input available on platforms without a native binding.
+          const input = $('script-file');
+          input.value = '';
+          try {
+            if (input.showPicker) input.showPicker();
+            else input.click();
+            return;
+          } catch {
+            result = { status: 'failed' };
+          }
+        }
+        scriptFileRequest = null;
+        if (!scriptDrafts.includes(row) || busyScripts.has(row.id)
+          || scriptJobs.some(job => job.id === row.id && job.phase === 'scheduled')) return renderScripts(true);
+        if (result.status === 'cancelled') return renderScripts(true);
+        if (result.status !== 'selected') {
+          const errors = {
+            too_large: t('files-err-too-large'),
+            invalid: scriptText('请选择可读取的非空 .py 文件', 'Choose a readable, non-empty .py file'),
+            busy: scriptText('请先关闭已打开的文件选择窗口', 'Close the other file picker first'),
+          };
+          const error = errors[result.status] || scriptText('无法打开文件选择窗口，请输入脚本绝对路径', 'Cannot open the picker. Enter an absolute script path.');
+          localSelections.set(row, { error });
+          return renderScripts(true);
+        }
+        row.command = result.command;
+        if (result.file) localSelections.set(row, { file: result.file });
+        else localSelections.delete(row);
+        saveDrafts();
+        renderScripts(true);
+        if (!runAfter) return;
+        if (runtimeId !== row.runtimeId) return showError(scriptText('目标容器已变化，请重新点击运行', 'Runtime changed. Click Run again.'));
+        void changeScript(row, 'schedule');
       }
+
+      $('script-file').oncancel = () => finishScriptSelection({ requestId: scriptFileRequest?.requestId, status: 'cancelled' });
+      $('script-file').onchange = event => {
+        const requestId = scriptFileRequest?.requestId;
+        const file = event.target.files[0];
+        event.target.value = '';
+        if (!file) return finishScriptSelection({ requestId, status: 'cancelled' });
+        if (!file.size || !/^(?!-)[^"\\/\x00-\x1f\x7f]+\.py$/i.test(file.name)) {
+          return finishScriptSelection({ requestId, status: 'invalid' });
+        }
+        if (file.size > FILE_UPLOAD_MAX_BYTES) return finishScriptSelection({ requestId, status: 'too_large' });
+        const name = /[\s';&|<>]/.test(file.name) ? '"' + file.name + '"' : file.name;
+        finishScriptSelection({ requestId, status: 'selected', file, command: 'python ' + name });
+      };
 
       async function changeScript(row, action) {
         const id = row.id;
@@ -7311,12 +7438,15 @@
         const job = scriptJobs.find(item => item.id === id);
         const runtimeId = row.runtimeId;
         const startAt = parseDateTimeLocalValue(row.time);
-        const file = scriptFiles.get(id);
+        const selected = row.source === 'local' ? localSelections.get(row) : undefined;
         if (action === 'schedule') {
+          if (startAt !== null && startAt <= Date.now()) return;
+          if (Number.isNaN(startAt)) return showError(t('err-schedule-invalid'));
+          if (row.source === 'local' && (selected?.error || (!selected?.file && !/[\\/]/.test(row.command)))) {
+            return chooseScriptFile(row, true);
+          }
           if (!row.command.trim()) return showError(scriptText('请输入脚本指令', 'Enter a script command'));
           if (!state.containers.some(c => c.id === runtimeId)) return showError(scriptText('请选择运行中的容器', 'Select a running runtime'));
-          if (!startAt || startAt <= Date.now()) return showError(scriptText('请选择未来的时间', 'Choose a future time'));
-          if (row.source === 'local' && !file) return chooseScriptFile(row, true);
         }
         busyScripts.add(id);
         renderScripts(true);
@@ -7324,12 +7454,22 @@
           let result;
           if (action === 'schedule') {
             const payload = { id, runtimeId, source: row.source, command: row.command, release: row.release, startAt };
-            if (file) {
-              payload.fileName = file.name;
-              payload.content = arrayBufferToBase64(await readFileAsArrayBuffer(file));
-              if (owner !== scriptOwner) return;
+            if (selected?.file) {
+              const bytes = await readFileAsArrayBuffer(selected.file).catch(() => null);
+              if (owner !== scriptOwner || !scriptDrafts.includes(row)) return;
+              if (!bytes?.byteLength) {
+                localSelections.delete(row);
+                return chooseScriptFile(row, true);
+              }
+              payload.fileName = selected.file.name;
+              payload.content = arrayBufferToBase64(bytes);
             }
             result = await orca.plugin.request('colab.scripts.schedule', payload);
+            if (owner !== scriptOwner || !scriptDrafts.includes(row) || result?.code === 'past_time') return;
+            if (row.source === 'local' && result?.code === 'needs_local_script') {
+              localSelections.delete(row);
+              return chooseScriptFile(row, true);
+            }
           } else if (job) {
             result = await orca.plugin.request('colab.scripts.cancel', { id });
           }
@@ -7339,7 +7479,6 @@
           }
           if (result?.scriptTasks) syncScriptJobs(result.scriptTasks);
           if (action === 'delete') {
-            scriptFiles.delete(id);
             scriptDrafts = scriptDrafts.filter(item => item.id !== id);
           }
           saveDrafts();
@@ -7360,17 +7499,16 @@
       function scriptCard(row, job, options) {
         const local = row.source === 'local';
         const scheduled = job?.phase === 'scheduled';
-        const running = job?.phase === 'running';
-        const busy = busyScripts.has(row.id);
-        const locked = scheduled || running || busy;
+        const running = job?.phase === 'running' || job?.hasRunning;
+        const busy = busyScripts.has(row.id) || scriptFileRequest?.row === row;
+        const locked = scheduled || busy;
         const card = createEl('div', 'container-card');
         card.dataset.scriptId = row.id;
         const heading = createEl('div', 'container-card-main');
         const icon = createEl(local ? 'button' : 'span', 'icon-btn script-source ' + row.source);
         if (local) {
-          const file = scriptFiles.get(row.id);
           icon.type = 'button';
-          icon.title = scriptText('本地脚本 · 选择文件', 'Local script · Choose file') + (file ? ' · ' + file.name : '');
+          icon.title = scriptText('本地脚本 · 选择文件', 'Local script · Choose file');
           icon.disabled = locked;
           icon.onclick = () => chooseScriptFile(row);
           icon.append(createSvgIcon(['M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z', 'M12 17v4m-5 0h10']));
@@ -7382,13 +7520,18 @@
         icon.setAttribute('aria-label', icon.title);
         const command = createEl('input', 'input script-command');
         command.type = 'text';
-        command.value = row.command;
+        command.value = command.title = row.command;
         command.placeholder = local ? 'python train.py' : 'python /content/test.py';
         command.maxLength = 2048;
         command.spellcheck = false;
         command.setAttribute('aria-label', scriptText('脚本指令', 'Script command'));
         command.disabled = locked;
-        command.oninput = () => { row.command = command.value; saveDrafts(); };
+        command.oninput = () => {
+          localSelections.delete(row);
+          card.querySelector('.script-file-status')?.remove();
+          row.command = command.title = command.value;
+          saveDrafts();
+        };
         heading.append(icon, command);
 
         const destination = createEl('label', 'auto-apply-field');
@@ -7416,7 +7559,7 @@
         time.value = row.time;
         time.disabled = locked;
         time.oninput = () => { row.time = time.value; saveDrafts(); };
-        field.append(createEl('span', 'auto-apply-label script-label', scriptText('定时运行', 'Schedule')), time);
+        field.append(createEl('span', 'auto-apply-label script-label', scriptText('运行', 'Schedule')), time);
         timer.append(field);
         if (!locked) {
           const clear = createEl('button', 'icon-btn auto-apply-clear-btn', '×');
@@ -7439,7 +7582,12 @@
         };
         releaseRow.append(createEl('span', 'switch-title', releaseTitle), toggle);
         card.append(timer, releaseRow);
-        if (job && !running) {
+        const selection = localSelections.get(row);
+        if (selection?.error) card.append(createEl('div', 'script-status failed script-file-status', selection.error));
+        else if (selection?.file) card.append(createEl('div', 'script-status script-file-status', scriptText(
+          '此选框只能获取文件名。手动输入绝对路径，重载后就不用重选。',
+          'Only the filename is available. Enter an absolute path to reuse this script after reload.')));
+        if (job) {
           const status = createEl('div', 'script-status ' + job.phase);
           if (scheduled) {
             const remaining = createEl('span');
@@ -7447,6 +7595,7 @@
             status.append(document.createTextNode(scriptText('距离运行 ', 'Starts in ')), remaining);
           } else {
             const labels = {
+              running: scriptText('运行中', 'Running'),
               done: scriptText('上次运行完成', 'Last run completed'),
               expired: scriptText('已错过运行时间', 'Schedule missed'),
               failed: scriptText('上次运行失败', 'Last run failed'),
@@ -7454,7 +7603,7 @@
             };
             status.textContent = labels[job.phase] || '';
             if (job.error) status.textContent += ' · ' + job.error;
-            else if (job.exitCode === -1) status.textContent += scriptText(' · 请检查终端和脚本路径', ' · Check terminal and script path');
+            else if (job.exitCode === -1) status.textContent += scriptText(' · 脚本未启动，请检查容器和脚本路径', ' · Check runtime and script path');
             else if (job.exitCode > 0) status.textContent += scriptText(' · 退出码 ', ' · Exit code ') + job.exitCode;
             if (job.releaseSkipped) status.textContent += scriptText(' · 另有任务，已跳过销毁', ' · Other tasks, release skipped');
           }
@@ -7463,10 +7612,14 @@
         const actions = createEl('div', 'container-actions');
         const schedule = createEl('button', scheduled ? 'btn btn-warn' : 'btn btn-colab',
           busy ? scriptText('处理中…', 'Saving…') : scheduled ? scriptText('取消定时', 'Cancel schedule')
-            : running ? scriptText('运行中', 'Running') : scriptText('定时运行', 'Schedule'));
-        schedule.disabled = busy || running;
-        schedule.onclick = () => void changeScript(row, scheduled ? 'cancel' : 'schedule');
-        const remove = createEl('button', 'btn btn-danger-solid', scriptText('删除脚本', 'Delete script'));
+            : scriptText('运行', 'Run'));
+        schedule.disabled = busy;
+        schedule.onclick = () => {
+          // A partially entered date can have an empty value. Only an empty field means Run now.
+          if (!scheduled && time.validity.badInput) return showError(t('err-schedule-invalid'));
+          void changeScript(row, scheduled ? 'cancel' : 'schedule');
+        };
+        const remove = createEl('button', 'btn btn-danger-solid', scriptText('删除', 'Delete script'));
         remove.title = scriptText('删除此任务，保留源文件', 'Remove this task and keep the source file');
         remove.disabled = busy || running;
         remove.onclick = () => void changeScript(row, 'delete');
@@ -7492,11 +7645,13 @@
         for (const [key, label] of Object.entries(labels)) {
           const btn = $('script-' + key);
           btn.title = label;
+          btn.disabled = !scriptStorageKey;
           btn.setAttribute('aria-label', label);
         }
         $('script-local').textContent = scriptText('本地脚本', 'Local script');
         $('script-remote').textContent = scriptText('远程脚本', 'Remote script');
         const list = $('script-list');
+        if (!scriptStorageKey) return;
         const focused = document.activeElement;
         const editing = list.contains(focused) && focused.matches('.script-command')
           ? { id: focused.closest('[data-script-id]').dataset.scriptId, start: focused.selectionStart, end: focused.selectionEnd }
@@ -7534,34 +7689,13 @@
       };
       $('script-local').onclick = () => addScript('local');
       $('script-remote').onclick = () => addScript('remote');
-      $('script-file').oncancel = () => { scriptFileRequest = null; };
-      $('script-file').onchange = event => {
-        const file = event.target.files[0];
-        event.target.value = '';
-        const request = scriptFileRequest;
-        scriptFileRequest = null;
-        if (!request || !file) return;
-        const { row, scheduleAfter, runtimeId } = request;
-        if (!scriptDrafts.includes(row) || busyScripts.has(row.id)
-          || scriptJobs.some(job => job.id === row.id && (job.phase === 'scheduled' || job.phase === 'running'))) return;
-        if (!/\.py$/i.test(file.name)) return showError(scriptText('请选择 .py 文件', 'Choose a .py file'));
-        if (file.size > FILE_UPLOAD_MAX_BYTES) return showError(t('files-err-too-large'));
-        const previous = scriptFiles.get(row.id);
-        if (!row.command.trim() || (previous && row.command === scriptFileArgument(previous.name))) {
-          row.command = scriptFileArgument(file.name);
-        }
-        scriptFiles.set(row.id, file);
-        saveDrafts();
-        renderScripts(true);
-        if (scheduleAfter) {
-          if (runtimeId !== row.runtimeId) return showError(scriptText('容器已变化，请重新定时', 'Runtime changed. Please schedule again.'));
-          void changeScript(row, 'schedule');
-        }
-      };
       $('script-save').onclick = async () => {
         const config = { version: 1, scripts: scriptDrafts.map(scriptConfig) };
         try {
-          await saveDownloadedBytes('colab-scripts.json', 'application/json', new TextEncoder().encode(JSON.stringify(config, null, 2)));
+          const result = await orca.files.saveAs({
+            suggestedName: 'colab-scripts.json', mimeType: 'application/json', data: JSON.stringify(config, null, 2),
+          });
+          if (result.status === 'saved') showToast(t('toast-files-downloaded'));
         } catch (err) { showError(err.message); }
       };
       $('script-import').onclick = () => $('script-json').click();
@@ -7662,6 +7796,7 @@
           orca.plugin.on('colab.drive.status', payload => {
             handleDriveStatusEvent(payload);
           });
+          orca.plugin.on('colab.scripts.picked', finishScriptSelection);
           orca.plugin.on('colab.files.progress', payload => {
             handleFilesProgressEvent(payload);
           });
