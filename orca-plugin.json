@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "colab-plugin",
   "name": "Colab Plugin",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "description": "This unofficial community plugin for Google Colab is not affiliated with or endorsed by Google. Choose a GPU or TPU, schedule Python scripts, monitor usage and manage remote files from Orca.",
   "author": {
     "name": "jecyxyf",
@@ -14,24 +14,24 @@
   "homepage": "https://github.com/jecyxyf/orca-colab-plugin#readme",
   "icon": "assets/icon.png",
   "cover": {
-    "path": "assets/0.0.4/cover.jpg",
-    "alt": "Colab Plugin v0.0.4 showing GPU selection, a running T4 and two Python scripts in the Orca sidebar"
+    "path": "assets/0.0.5/cover.jpg",
+    "alt": "Colab Plugin v0.0.5 showing GPU selection, a running T4 and two Python scripts in the Orca sidebar"
   },
   "screenshots": [
     {
-      "path": "assets/0.0.4/request.jpg",
+      "path": "assets/0.0.5/request.jpg",
       "alt": "Request a T4 GPU with a retry interval, a maximum number of attempts and an optional start time",
       "caption": "Request a runtime · Choose hardware and schedule a start",
       "theme": "dark"
     },
     {
-      "path": "assets/0.0.4/runtime.jpg",
+      "path": "assets/0.0.5/runtime.jpg",
       "alt": "An active T4 runtime with memory, disk and GPU meters, Drive mounted and a working directory for a coding agent",
       "caption": "Active runtimes · Monitor GPU use and connect a coding agent",
       "theme": "dark"
     },
     {
-      "path": "assets/0.0.4/scripts.jpg",
+      "path": "assets/0.0.5/scripts.jpg",
       "alt": "A remote training script runs while a local evaluation script waits for its scheduled start",
       "caption": "Python scripts · Run local or remote scripts on a schedule",
       "theme": "dark"

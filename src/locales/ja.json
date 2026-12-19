@@ -298,7 +298,6 @@
   "drive-busy": "Drive をマウント中です",
   "drive-cancelled": "Drive のマウントをキャンセルしました",
   "login-required": "ログインしていません",
-  "runtime-duplicate": "どちらのリクエストも同じランタイムを返しました",
   "runtime-invalid": "無効または信頼できないランタイムプロキシ URL です",
   "time-future": "現在より後の開始時刻を指定してください",
   "release-future": "現在より後の解放時刻を指定してください",

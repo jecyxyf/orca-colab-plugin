@@ -10,7 +10,7 @@ import { scheduleWriter } from './schedule-storage.ts';
 import { openPythonDialog } from './script-picker.ts';
 import {
   DEFAULT_RUNTIME, applyDueAt, autoApplySnapshot, restoreAutoApply, startAutoApply,
-  type AutoApplyBatch, type AutoApplyJob,
+  type AutoApplyTask,
 } from './auto-apply.ts';
 export type { AutoApplyPhase, AutoApplyState } from './auto-apply.ts';
 // @ts-expect-error -- the installer is also used directly by Node outside Orca.
@@ -48,7 +48,6 @@ import {
   buildColabUrl,
   deleteColabFile,
   cancellableFetch,
-  generateNotebookHash,
   ensureKernel,
   executeKernelCode,
   driveMountCode,
@@ -469,9 +468,9 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   const scriptKernelStarts = new Map<string, ReturnType<typeof ensureKernel>>();
   const retrySaves = new Set<(orca: OrcaWorkerApi) => Promise<void>>();
   let retrySavesAt: number | null = null;
-  let schedulingBatch: AutoApplyBatch | null = null;
+  let schedulingApply: AutoApplyTask | null = null;
   let scheduledReleasesCache: ScheduledReleasesMap = {};
-  let autoApply: AutoApplyBatch | null = null;
+  let autoApply: AutoApplyTask | null = null;
   let lastScheduleNotice: ScheduleNotice | null = null;
   let scheduleNoticeSeq = 0;
   let scheduleTimer: TimerHandle | null = null;
@@ -672,9 +671,8 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
 
   const saveScripts = scheduleWriter(STORAGE_SCRIPTS_KEY,
     () => scriptTasks.size ? Array.from(scriptTasks, task => ({ ...task })) : null, retrySave);
-  const saveAutoApplyState = scheduleWriter(STORAGE_SCHEDULED_AUTO_APPLY_KEY, () => autoApply ? {
-    jobs: autoApply.jobs.map(job => ({ ...job })), claimed: [...autoApply.claimed],
-  } : null, retrySave);
+  const saveAutoApplyState = scheduleWriter(STORAGE_SCHEDULED_AUTO_APPLY_KEY,
+    () => autoApply ? { ...autoApply.job } : null, retrySave);
   const releaseSnapshot = () => Object.keys(scheduledReleasesCache).length ? { ...scheduledReleasesCache } : null;
   const saveScheduledReleases = scheduleWriter(STORAGE_SCHEDULED_RELEASES_KEY, releaseSnapshot, retrySave);
 
@@ -1099,9 +1097,9 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   }
 
   function abortAutoApply(): void {
-    const batch = autoApply;
+    const task = autoApply;
     autoApply = null;
-    batch?.controller.abort();
+    task?.controller.abort();
   }
 
   async function clearAllSchedules(orca: OrcaWorkerApi): Promise<void> {
@@ -1217,7 +1215,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   }
 
   function revokeTerminalSessionsForRuntime(id: string): void {
-    autoApply?.confirmed.delete(id);
+    if (autoApply?.confirmed?.endpoint === id) autoApply.confirmed = null;
     scriptKernelStarts.delete(id);
     let changed = false;
     for (const task of scriptTasks.values()) {
@@ -1458,8 +1456,8 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       if (releasingScheduledIds.has(id)) continue;
       if (earliest === null || ts < earliest) earliest = ts;
     }
-    for (const job of autoApply === schedulingBatch ? [] : autoApply?.jobs ?? []) {
-      const due = applyDueAt(job);
+    if (autoApply && autoApply !== schedulingApply) {
+      const due = applyDueAt(autoApply.job);
       if (Number.isFinite(due) && (earliest === null || due < earliest)) earliest = due;
     }
     for (const [id, proxy] of proxyCache.entries()) {
@@ -1560,9 +1558,9 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   type AutoApplyResult = ProvisionResult | { ok: false; outcome: 'error'; error: string; fatal?: boolean };
 
   function finishAutoApplyAttempt(
-    orca: OrcaWorkerApi, batch: AutoApplyBatch, job: AutoApplyJob,
-    result: AutoApplyResult
+    orca: OrcaWorkerApi, task: AutoApplyTask, result: AutoApplyResult
   ): void {
+    const { job } = task;
     const { attempt, maxAttempts } = job;
     let notice: ScheduleNotice | undefined;
     const fatal = !result.ok && (AUTO_APPLY_STOP_OUTCOMES.has(result.outcome)
@@ -1572,18 +1570,17 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       job.nextAttemptAt = Math.round(nowFn() + job.intervalSec * 1000);
       job.attemptDeadlineAt = null;
     } else {
-      batch.jobs = batch.jobs.filter(other => other !== job);
-      if (!batch.jobs.length) autoApply = null;
+      autoApply = null;
       if (result.ok) {
         notice = makeScheduleNotice('auto-apply-ok', { attempt, maxAttempts, runtimeId: result.runtime.id });
-      } else if (!batch.jobs.length) {
+      } else {
         notice = makeScheduleNotice(fatal ? 'auto-apply-fatal' : 'auto-apply-exhausted', {
           attempt, maxAttempts, outcome: result.outcome, message: result.error,
           ...('released' in result ? { released: result.released } : {}),
         });
       }
     }
-    void saveAutoApplyState(orca).catch(() => stopUnsavedBatch(orca, batch));
+    void saveAutoApplyState(orca).catch(() => stopUnsavedApply(orca, task));
     broadcastScheduleChanged(orca, {
       ...('runtimes' in result && result.runtimes ? { runtimes: lastRuntimes ?? result.runtimes } : {}),
       ...('account' in result && result.account ? { account: result.account } : {}),
@@ -1593,9 +1590,10 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     armScheduleTimer(orca);
   }
 
-  async function executeAutoApplyAttempt(orca: OrcaWorkerApi, batch: AutoApplyBatch, job: AutoApplyJob): Promise<void> {
+  async function executeAutoApplyAttempt(orca: OrcaWorkerApi, task: AutoApplyTask): Promise<void> {
+    const { job } = task;
     const gen = authGeneration;
-    const current = () => !disposed && gen === authGeneration && autoApply === batch && batch.jobs.includes(job);
+    const current = () => !disposed && gen === authGeneration && autoApply === task;
     let result: AutoApplyResult;
     try {
       if (!current()) return;
@@ -1607,49 +1605,46 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         result = await provisionRuntime({
           orca, source: 'start', accessToken: auth.tokens.accessToken,
           requestedHw: job.hw, requestedHighRam: job.highRam, usedSettingsDefaultHighRam: false,
-          allowSpecMismatch: job.allowSpecMismatch, accountInfo: lastAccountInfo, batch, job,
+          allowSpecMismatch: job.allowSpecMismatch, accountInfo: lastAccountInfo, task,
         });
       }
     } catch (err) {
-      result = { ok: false, outcome: 'error', error: err instanceof Error ? err.message : String(err) };
+      // A refresh failure after allocation must never trigger a second allocation.
+      result = { ok: false, outcome: 'error', fatal: task.confirmed !== undefined,
+        error: err instanceof Error ? err.message : String(err) };
     }
-    if (current()) finishAutoApplyAttempt(orca, batch, job, result);
+    if (current()) finishAutoApplyAttempt(orca, task, result);
   }
 
-  function stopUnsavedBatch(orca: OrcaWorkerApi, batch: AutoApplyBatch) {
-    if (autoApply !== batch || disposed) return;
+  function stopUnsavedApply(orca: OrcaWorkerApi, task: AutoApplyTask) {
+    if (autoApply !== task || disposed) return;
     abortAutoApply();
     armScheduleTimer(orca);
     const notice = makeScheduleNotice('auto-apply-fatal', { outcome: 'error', message: saveFailure(true).error });
     broadcastScheduleChanged(orca, { notice });
   }
 
-  async function startDueAutoApplyJobs(orca: OrcaWorkerApi, batch: AutoApplyBatch, now: number): Promise<void> {
-    const ready: AutoApplyJob[] = [];
-    for (const job of batch.jobs) {
-      const due = applyDueAt(job);
-      if (due > now) continue;
-      if (now - due > AUTO_APPLY_LATE_GRACE_MS) {
-        emitLog(orca, 'warn', 'autoApply.expired', { missedMs: now - due });
-        job.active = false;
-        continue;
-      }
-      job.phase = 'requesting';
-      job.attempt += 1;
-      job.startAt = null;
-      job.nextAttemptAt = null;
-      job.attemptDeadlineAt = Math.round(now + ASSIGN_RUNTIME_TIMEOUT_MS);
-      ready.push(job);
+  async function startDueAutoApply(orca: OrcaWorkerApi, task: AutoApplyTask, now: number): Promise<void> {
+    const { job } = task;
+    const due = applyDueAt(job);
+    if (due > now) return;
+    if (now - due > AUTO_APPLY_LATE_GRACE_MS) {
+      emitLog(orca, 'warn', 'autoApply.expired', { missedMs: now - due });
+      autoApply = null;
+      await saveAutoApplyState(orca);
+      if (!disposed && !autoApply) broadcastScheduleChanged(orca, { notice: makeScheduleNotice('auto-apply-expired') });
+      return;
     }
-    batch.jobs = batch.jobs.filter(job => job.active);
-    if (!batch.jobs.length) autoApply = null;
+    job.phase = 'requesting';
+    job.attempt += 1;
+    job.startAt = null;
+    job.nextAttemptAt = null;
+    job.attemptDeadlineAt = Math.round(now + ASSIGN_RUNTIME_TIMEOUT_MS);
     // Do not issue a POST unless its in-flight state survived the write.
     await saveAutoApplyState(orca);
-    if (disposed || (autoApply !== batch && batch.jobs.length)) return;
-    broadcastScheduleChanged(orca, {
-      notice: batch.jobs.length ? undefined : makeScheduleNotice('auto-apply-expired'),
-    });
-    for (const job of ready) void executeAutoApplyAttempt(orca, batch, job);
+    if (disposed || autoApply !== task) return;
+    broadcastScheduleChanged(orca);
+    void executeAutoApplyAttempt(orca, task);
   }
 
   function runScheduleTick(orca: OrcaWorkerApi): void {
@@ -1683,9 +1678,9 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       }
     }
 
-    const batch = autoApply;
-    if (batch && batch !== schedulingBatch && batch.jobs.some(job => applyDueAt(job) <= now)) {
-      void startDueAutoApplyJobs(orca, batch, now).catch(() => stopUnsavedBatch(orca, batch));
+    const task = autoApply;
+    if (task && task !== schedulingApply && applyDueAt(task.job) <= now) {
+      void startDueAutoApply(orca, task, now).catch(() => stopUnsavedApply(orca, task));
     }
 
     for (const [id, proxy] of proxyCache.entries()) {
@@ -2118,10 +2113,10 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   async function loadRuntimesSafe(
     accessToken: string,
     orca: OrcaWorkerApi,
-    batch?: AutoApplyBatch
+    task?: AutoApplyTask
   ): Promise<{ ok: boolean; runtimes: RuntimeSummary[]; error: string | null }> {
     const gen = authGeneration, request = ++runtimeRequest;
-    const signal = batch?.controller.signal;
+    const signal = task?.controller.signal;
     const res = await listAssignments({ fetchFn: cancellableFetch(fetchFn, signal), accessToken, nowFn });
     signal?.throwIfAborted();
     if (disposed || gen !== authGeneration) return { ok: false, runtimes: [], error: null };
@@ -2141,10 +2136,9 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     if (disposed || gen !== authGeneration) return { ok: false, runtimes: [], error: null };
     if (request < runtimeRevision) return latest();
     runtimeRevision = request;
-    if (batch) {
-      for (const [id, assignment] of batch.confirmed) {
-        if (!res.assignments.some(item => item.endpoint === id)) res.assignments.push(assignment);
-      }
+    const confirmed = task?.confirmed;
+    if (confirmed && !res.assignments.some(item => item.endpoint === confirmed.endpoint)) {
+      res.assignments.push(confirmed);
     }
     const summaries = syncAssignmentsIntoCaches(res.assignments, nowFn());
     setLastRuntimes(summaries);
@@ -2165,13 +2159,13 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     return latest();
   }
 
-  async function loadRuntimeView(orca: OrcaWorkerApi, accessToken: string, batch?: AutoApplyBatch) {
+  async function loadRuntimeView(orca: OrcaWorkerApi, accessToken: string, task?: AutoApplyTask) {
     const gen = authGeneration;
     const [runtimeRes, account] = await Promise.all([
-      loadRuntimesSafe(accessToken, orca, batch),
-      loadAccountInfoSafe(accessToken, batch?.controller.signal),
+      loadRuntimesSafe(accessToken, orca, task),
+      loadAccountInfoSafe(accessToken, task?.controller.signal),
     ]);
-    batch?.controller.signal.throwIfAborted();
+    task?.controller.signal.throwIfAborted();
     const hardwareProfiles = runtimeRes.ok && runtimeRes.runtimes === lastRuntimes
       ? await recordBurnRateObservation(orca, gen, runtimeRes.runtimes, account)
       : cloneHardwareProfiles(await loadHardwareProfiles(orca));
@@ -2273,8 +2267,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     usedSettingsDefaultHighRam: boolean;
     allowSpecMismatch: boolean;
     accountInfo: ColabAccountInfo | null;
-    batch?: AutoApplyBatch;
-    job?: AutoApplyJob;
+    task?: AutoApplyTask;
   };
 
   type ProvisionResult =
@@ -2304,8 +2297,8 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
 
   async function provisionRuntime(params: ProvisionParams): Promise<ProvisionResult> {
     const gen = authGeneration;
-    const { batch, job } = params;
-    const signal = sessionSignal(batch?.controller.signal);
+    const { task } = params;
+    const signal = sessionSignal(task?.controller.signal);
     const request = cancellableFetch(fetchFn, signal);
     const knownBeforeRequest = new Set([...firstSeenAtMap.keys(), ...proxyCache.keys()]);
     function checkSession() {
@@ -2329,7 +2322,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
 
     async function failed(details: Omit<Extract<ProvisionResult, { ok: false }>,
       'ok' | 'account' | 'hardwareProfiles' | 'runtimeAliases' | 'runtimes'>): Promise<ProvisionResult> {
-      const { runtimeRes, ...view } = await loadRuntimeView(params.orca, params.accessToken, batch);
+      const { runtimeRes, ...view } = await loadRuntimeView(params.orca, params.accessToken, task);
       checkSession();
       const spec = details.actualSpec;
       emitLog(params.orca, 'warn', spec ? 'runtimes.provision.mismatch' : 'runtimes.provision.failed', {
@@ -2346,7 +2339,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     const assignRes = await assignRuntime({
       fetchFn,
       signal,
-      nbh: job?.nbh,
+      nbh: task?.job.nbh,
       accessToken: params.accessToken,
       accelerator,
       variant,
@@ -2364,15 +2357,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     }
 
     const endpoint = assignRes.assignment.endpoint;
-    // Reserve the endpoint before any asynchronous verification or mismatch release.
-    if (batch && job) {
-      if (batch.claimed.has(endpoint)) {
-        job.nbh = generateNotebookHash();
-        throw new Error(t('runtime-duplicate'));
-      }
-      batch.claimed.add(endpoint);
-    }
-
+    if (task) task.confirmed = null;
     // An ambiguous assignment can refer to a runtime the user already owns.
     // Recheck at every release attempt and after its XSRF preflight.
     const canRelease = () => !assignRes.reused && !disposed && gen === authGeneration
@@ -2393,10 +2378,6 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     });
     checkSession();
     if (!verifyRes.matched && !params.allowSpecMismatch) {
-      if (batch && job) {
-        batch.claimed.delete(endpoint);
-        job.nbh = generateNotebookHash();
-      }
       return failed({
         outcome: 'mismatch', released: verifyRes.released, actualSpec: verifyRes.actual,
         mismatchReason: verifyRes.reason, error: verifyRes.reason,
@@ -2409,18 +2390,18 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       variant: verifyRes.actual.variant ?? assignRes.assignment.variant,
       highRam: verifyRes.actual.highRam ?? assignRes.assignment.highRam,
     };
-    batch?.confirmed.set(endpoint, confirmed);
+    if (task) task.confirmed = confirmed;
     runtimeRevision = ++runtimeRequest;
     const assignedAt = nowFn();
     const [runtimeRes, account] = await Promise.all([
-      loadRuntimesSafe(params.accessToken, params.orca, batch),
+      loadRuntimesSafe(params.accessToken, params.orca, task),
       loadAccountInfoSafe(params.accessToken, signal),
     ]);
     checkSession();
     let runtimes = lastRuntimes ?? runtimeRes.runtimes;
     let runtime = runtimes.find(item => item.id === endpoint);
     if (!runtime) {
-      if (batch && !batch.confirmed.has(endpoint)) throw new Error(t('runtime-gone'));
+      if (task && !task.confirmed) throw new Error(t('runtime-gone'));
       const firstSeenAt = firstSeenAtMap.get(endpoint) ?? assignedAt;
       firstSeenAtMap.set(endpoint, firstSeenAt);
       runtime = {
@@ -3289,25 +3270,25 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         }
         startAt = Math.round(parsed);
       }
-      const batch = startAutoApply(obj, settings, startAt ?? nowFn());
-      const { hw, highRam, intervalSec, maxAttempts } = batch.jobs[0];
-      autoApply = batch;
+      const task = startAutoApply(obj, settings, startAt ?? nowFn());
+      const { hw, highRam, intervalSec, maxAttempts } = task.job;
+      autoApply = task;
       try {
         if (startAt !== null) {
-          schedulingBatch = batch;
+          schedulingApply = task;
           await saveAutoApplyState(orca);
-          if (autoApply !== batch) return { ok: false, error: t('request-cancelled') };
-          schedulingBatch = null;
+          if (autoApply !== task) return { ok: false, error: t('request-cancelled') };
+          schedulingApply = null;
           armScheduleTimer(orca);
           broadcastScheduleChanged(orca);
         } else {
-          await startDueAutoApplyJobs(orca, batch, nowFn());
+          await startDueAutoApply(orca, task, nowFn());
         }
       } catch {
-        stopUnsavedBatch(orca, batch);
+        stopUnsavedApply(orca, task);
         return saveFailure();
       } finally {
-        if (schedulingBatch === batch) schedulingBatch = null;
+        if (schedulingApply === task) schedulingApply = null;
       }
       emitLog(orca, 'info', startAt === null ? 'schedule.autoApply.started' : 'schedule.autoApply.scheduled',
         { hw, highRam, intervalSec, maxAttempts, startAt });

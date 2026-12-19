@@ -298,7 +298,6 @@
   "drive-busy": "Drive mount already in progress",
   "drive-cancelled": "Drive mount cancelled",
   "login-required": "Not signed in",
-  "runtime-duplicate": "Both requests returned the same runtime",
   "runtime-invalid": "Invalid or untrusted runtime proxy URL",
   "time-future": "Start time must be in the future",
   "release-future": "Release time must be in the future",
