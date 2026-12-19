@@ -8,6 +8,8 @@
 
 ## 1. 项目描述
 
+**Colab Plugin 是由社区独立开发的非官方 Google Colab 插件。** 本项目与 Google 无隶属关系，也未获 Google 官方认可。
+
 在 [Orca](https://github.com/stablyai/orca) 右侧栏里申请 Google Colab 容器，把本地 Python 脚本交给云端 GPU 运行，直接在 Orca 终端看输出。训练结束后，打开文件目录就能下载模型和图表。
 
 如果容器已在运行，可以直接使用。想让 AI 编程助手（Harness）接手时，选好远端工作目录，复制连接提示词发给它即可。
@@ -106,13 +108,18 @@
 2. 在 **Orca → 设置 → 插件 → 开发目录** 中添加该目录，核对权限并启用。开发目录会跟随本地文件变化重新加载，请使用可信源码。
 3. 打开本地工作区，在右侧栏选择 **Colab Plugin**，点击 **登录 Google**，在浏览器中完成授权。返回面板，确认能看到算力余额和容器列表。
 
-也可以用 Orca 命令行从 GitHub 直接安装 [v0.0.3](https://github.com/jecyxyf/orca-colab-plugin/releases/tag/v0.0.3)。核对所需权限后，按终端给出的授权命令继续。
+也可以用 Orca 命令行从 GitHub 直接安装 [v0.0.4](https://github.com/jecyxyf/orca-colab-plugin/releases/tag/v0.0.4)。核对所需权限后，按终端给出的授权命令继续。
 
 ```sh
-orca plugin install jecyxyf/orca-colab-plugin@v0.0.3
+orca plugin install jecyxyf/orca-colab-plugin@v0.0.4
 ```
 
 ## 7. 版本更新
+
+### v0.0.4
+
+- 侧栏、面板和商店配图换用原创的云朵终端图标。插件介绍和安装文档已注明这是社区开发的非官方插件。
+- 终端列表不完整时，插件不再尝试读取终端输出。找不到匹配的标签页时会打开新标签页。
 
 ### v0.0.3
 

@@ -1,7 +1,7 @@
 {
   "name": "orca-colab-plugin",
-  "version": "0.0.3",
-  "description": "Run Python on Google Colab from Orca. Choose a GPU or TPU, schedule scripts, monitor usage and manage remote files in a sidebar with 17 languages.",
+  "version": "0.0.4",
+  "description": "This unofficial community plugin for Google Colab is not affiliated with or endorsed by Google. Choose a GPU or TPU, schedule Python scripts, monitor usage and manage remote files from Orca.",
   "private": true,
   "type": "module",
   "author": {

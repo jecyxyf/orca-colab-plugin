@@ -3,8 +3,8 @@
   "manifestVersion": 2,
   "id": "colab-plugin",
   "name": "Colab Plugin",
-  "version": "0.0.3",
-  "description": "Run Python on Google Colab from Orca. Choose a GPU or TPU, schedule scripts, monitor usage and manage remote files in a sidebar with 17 languages.",
+  "version": "0.0.4",
+  "description": "This unofficial community plugin for Google Colab is not affiliated with or endorsed by Google. Choose a GPU or TPU, schedule Python scripts, monitor usage and manage remote files from Orca.",
   "author": {
     "name": "jecyxyf",
     "url": "https://github.com/jecyxyf"
@@ -14,24 +14,24 @@
   "homepage": "https://github.com/jecyxyf/orca-colab-plugin#readme",
   "icon": "assets/icon.png",
   "cover": {
-    "path": "assets/0.0.3/cover.jpg",
-    "alt": "Colab Plugin v0.0.3 showing GPU selection, a running T4 and two Python scripts in the Orca sidebar"
+    "path": "assets/0.0.4/cover.jpg",
+    "alt": "Colab Plugin v0.0.4 showing GPU selection, a running T4 and two Python scripts in the Orca sidebar"
   },
   "screenshots": [
     {
-      "path": "assets/0.0.3/request.jpg",
+      "path": "assets/0.0.4/request.jpg",
       "alt": "Request a T4 GPU with a retry interval, a maximum number of attempts and an optional start time",
       "caption": "Request a runtime · Choose hardware and schedule a start",
       "theme": "dark"
     },
     {
-      "path": "assets/0.0.3/runtime.jpg",
+      "path": "assets/0.0.4/runtime.jpg",
       "alt": "An active T4 runtime with memory, disk and GPU meters, Drive mounted and a working directory for a coding agent",
       "caption": "Active runtimes · Monitor GPU use and connect a coding agent",
       "theme": "dark"
     },
     {
-      "path": "assets/0.0.3/scripts.jpg",
+      "path": "assets/0.0.4/scripts.jpg",
       "alt": "A remote training script runs while a local evaluation script waits for its scheduled start",
       "caption": "Python scripts · Run local or remote scripts on a schedule",
       "theme": "dark"
@@ -49,7 +49,7 @@
         "id": "colab",
         "title": "Colab Plugin",
         "icon": {
-          "path": "M16.9414 4.9757a7.033 7.033 0 0 0-4.9308 2.0646 7.033 7.033 0 0 0-.1232 9.8068l2.395-2.395a3.6455 3.6455 0 0 1 5.1497-5.1478l2.397-2.3989a7.033 7.033 0 0 0-4.8877-1.9297zM7.07 4.9855a7.033 7.033 0 0 0-4.8878 1.9316l2.3911 2.3911a3.6434 3.6434 0 0 1 5.0227.1271l1.7341-2.9737-.0997-.0802A7.033 7.033 0 0 0 7.07 4.9855zm15.0093 2.1721l-2.3892 2.3911a3.6455 3.6455 0 0 1-5.1497 5.1497l-2.4067 2.4068a7.0362 7.0362 0 0 0 9.9456-9.9476zM1.932 7.1674a7.033 7.033 0 0 0-.002 9.6816l2.397-2.397a3.6434 3.6434 0 0 1-.004-4.8916zm7.664 7.4235c-1.38 1.3816-3.5863 1.411-5.0168.1134l-2.397 2.395c2.4693 2.3328 6.263 2.5753 9.0072.5455l.1368-.1115z",
+          "path": "M6 20.5a5.9 5.9 0 0 1-1.63-11.57A7.67 7.67 0 0 1 18.96 9.5a5.52 5.52 0 0 1-.48 11H6ZM7.53 9.17a1.1 1.1 0 0 0-1.56 1.56L8.74 13.5l-2.77 2.77a1.1 1.1 0 0 0 1.56 1.56l3.55-3.55a1.1 1.1 0 0 0 0-1.56ZM13.4 15.95a1.1 1.1 0 0 0 0 2.2h4a1.1 1.1 0 0 0 0-2.2Z",
           "viewBox": "0 0 24 24",
           "mode": "fill"
         },

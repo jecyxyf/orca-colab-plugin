@@ -8,6 +8,8 @@
 
 ## 1. Project description
 
+**Colab Plugin is an unofficial community plugin for Google Colab.** It is not affiliated with or endorsed by Google.
+
 Request a Google Colab runtime from the [Orca](https://github.com/stablyai/orca) sidebar, run a local Python script on a cloud GPU, and watch the output in an Orca terminal. When training finishes, download the model and charts from the file browser.
 
 Already have a running Colab session? Select it in the sidebar. To let a coding agent work in the same session, choose a remote directory and paste the connection instructions into the agent’s chat.
@@ -106,13 +108,18 @@ The prompt includes the runtime ID, working directory and local skill path. It c
 2. Add that folder in **Orca → Settings → Plugins → Development folders**. Review the requested permissions and enable the plugin. Use a trusted copy of the source because Orca reloads the folder when its files change.
 3. Open a local workspace, select **Colab Plugin** in the right sidebar and click **Sign in**. Authorize access in your browser, then check the sidebar for your CU balance and runtime list.
 
-Alternatively, install [v0.0.3](https://github.com/jecyxyf/orca-colab-plugin/releases/tag/v0.0.3) directly from GitHub with the Orca CLI. Review the requested permissions and follow the approval command Orca prints.
+Alternatively, install [v0.0.4](https://github.com/jecyxyf/orca-colab-plugin/releases/tag/v0.0.4) directly from GitHub with the Orca CLI. Review the requested permissions and follow the approval command Orca prints.
 
 ```sh
-orca plugin install jecyxyf/orca-colab-plugin@v0.0.3
+orca plugin install jecyxyf/orca-colab-plugin@v0.0.4
 ```
 
 ## 7. Version history
+
+### v0.0.4
+
+- Added an original cloud and terminal icon to the sidebar, panel and directory images. The listing and guides now identify the plugin as an unofficial community project.
+- When the terminal list is incomplete, the plugin no longer tries to read terminal output to find a previous session. If it cannot find a matching tab, it opens a new one.
 
 ### v0.0.3
 

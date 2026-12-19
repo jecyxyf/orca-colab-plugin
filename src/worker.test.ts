@@ -5031,7 +5031,7 @@ describe('colab worker handlers', () => {
       return { base, ticket, socket, argv, events, output, wsUrl: socket.url, report, finish, closeDisplay: () => response.body!.cancel() };
     };
     const remote = { id: 'one', runtimeId: 'm-python', source: 'remote', command: 'python /content/train.py', startAt: now + 10_000, release: true };
-    return { mount, advance, now, ticketFor, waitForKernel, claim, remote, uploads, deleted, copies, released, starts, terminals, commands, live, sent, lists, focused, controls };
+    return { host, mount, advance, now, ticketFor, waitForKernel, claim, remote, uploads, deleted, copies, released, starts, terminals, commands, live, sent, lists, focused, controls };
   }
 
   test('explicit local paths are checked on each run and timers use only the uploaded copy', async () => {
@@ -5973,6 +5973,24 @@ describe('colab worker handlers', () => {
       f.live.clear();
       assert.notEqual((await open()).terminalId, one.terminalId);
       assert.equal(f.terminals.length, 2);
+    } finally { await worker.deactivate(); }
+  });
+
+  test('a truncated terminal list never triggers an output read or reuse of an unverified tab', async () => {
+    const f = scriptFixture();
+    const worker = await f.mount();
+    const open = () => worker.request('colab.runtimes.openTerminal', { id: 'm-python' });
+    try {
+      await worker.request('colab.bootstrap');
+      await open();
+      f.host.respond('terminal.list', {
+        terminals: Array.from({ length: 50 }, (_, i) => ({ id: 'other-' + i })),
+        truncated: true,
+      });
+      await open();
+      assert.deepEqual(f.host.callsOf('terminal.read'), []);
+      assert.deepEqual(f.focused, ['tty-1', 'tty-2']);
+      assert.equal(f.sent.length, 0);
     } finally { await worker.deactivate(); }
   });
 
