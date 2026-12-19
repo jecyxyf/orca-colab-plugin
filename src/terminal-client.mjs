@@ -106,6 +106,47 @@ export async function runTerminalClient(options) {
   let runtimeGone = false;
   let reconnectAttempts = 0;
   const pendingMessages = [];
+  let script = null;
+  let markerTail = '';
+  let reporting = null;
+
+  // Only a real shell exit record can authorize cleanup. A lost TTY is inconclusive.
+  const reportScript = exitCode => {
+    if (!script) return reporting;
+    script = null;
+    reporting = fetchFn(baseUrl + '/script-result', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + refreshSecret, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ exitCode }),
+      signal: AbortSignal.timeout(10000),
+    }).then(res => {
+      if (!res.ok) throw new Error('Result rejected');
+    }).catch(() => writeLine(ANSI_WARN, '\r\n[Colab] 无法确认任务结果，请检查容器状态。'));
+    return reporting;
+  };
+
+  function displayOutput(data) {
+    if (!script) return stdout.write(data);
+    const prefix = '\x1e' + script.marker + ':';
+    const chunk = markerTail + data;
+    const start = chunk.lastIndexOf('\x1e');
+    markerTail = '';
+    if (start < 0) return stdout.write(chunk);
+    const tail = chunk.slice(start);
+    const end = tail.indexOf('\x1f');
+    if (end < 0 && tail.length < prefix.length + 5 && (prefix.startsWith(tail) || tail.startsWith(prefix))) {
+      markerTail = tail;
+      return stdout.write(chunk.slice(0, start));
+    }
+    const value = tail.slice(prefix.length, end);
+    if (!tail.startsWith(prefix) || end < 0 || !/^(?:-1|\d{1,3})$/.test(value)) return stdout.write(chunk);
+    const code = Number(value);
+    stdout.write(chunk.slice(0, start));
+    writeLine(code === 0 ? ANSI_INFO : ANSI_ERR, code === -1
+      ? '\r\n[Colab] 请检查 Python、脚本路径和读取权限。' : '\r\n[Colab] Python exit code: ' + code);
+    stdout.write(tail.slice(end + 1));
+    void reportScript(code);
+  }
 
   const secrets = () => [ticket, proxyToken, refreshSecret];
 
@@ -149,7 +190,9 @@ export async function runTerminalClient(options) {
       } catch {}
       ws = null;
     }
-    onExit(exitCode);
+    const pending = reportScript(null);
+    if (pending) void pending.finally(() => onExit(exitCode));
+    else onExit(exitCode);
   };
 
   const sendJson = obj => {
@@ -317,8 +360,11 @@ export async function runTerminalClient(options) {
       connected = true;
       reconnectAttempts = 0;
       writeLine(ANSI_INFO, hasConnectedOnce ? `[Colab 终端] 已重新连接到 ${label}。` : `[Colab 终端] 已连接到 ${label}。`);
-      hasConnectedOnce = true;
       sendCurrentSize();
+      if (script && !hasConnectedOnce) {
+        sendJson({ data: script.command + '\r' });
+      }
+      hasConnectedOnce = true;
       while (pendingMessages.length > 0 && socket.readyState === 1) {
         const msg = pendingMessages.shift();
         try { socket.send(msg); } catch {}
@@ -331,7 +377,7 @@ export async function runTerminalClient(options) {
         const raw = await decodeWsData(ev.data);
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === 'object' && typeof parsed.data === 'string') {
-          stdout.write(parsed.data);
+          displayOutput(parsed.data);
         }
       } catch {
         // Ignore malformed frames matching colab-vscode behavior.
@@ -351,6 +397,11 @@ export async function runTerminalClient(options) {
       connected = false;
       if (closing) return;
       const code = typeof ev?.code === 'number' ? ev.code : 1006;
+      if (script) {
+        writeLine(ANSI_WARN, '\r\n[Colab] 脚本终端断开，运行结果未知，不会重跑或自动销毁容器。');
+        cleanup(1);
+        return;
+      }
       if (code === 1000) {
         writeLine(ANSI_INFO, '\r\n[Colab 终端] 会话已结束。');
         cleanup(0);
@@ -373,6 +424,7 @@ export async function runTerminalClient(options) {
       return;
     }
     const info = await res.json();
+    script = info.script ?? null;
     wsUrl = String(info?.wsUrl ?? '');
     proxyToken = String(info?.proxyToken ?? '');
     expiresAt = Number(info?.expiresAt ?? 0);

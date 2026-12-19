@@ -4132,6 +4132,318 @@ describe('colab worker handlers', () => {
     }
   });
 
+  function scriptFixture() {
+    const now = 1_700_000_000_000;
+    const clock = makeFakeClock(now);
+    const host = makeSignedInHost({ expiresAt: now + 3600_000 });
+    const terminals: string[] = [];
+    const uploads: Array<{ path: string; content: string }> = [];
+    const released: string[] = [];
+    const starts: string[] = [];
+    host.respond('workspace.list', {
+      workspaces: [{ id: 'local-ws', kind: 'folder', name: 'Project', path: '/tmp', branch: null, hostId: 'local' }],
+      truncated: false,
+    });
+    host.respond('terminal.create', (p: { command: string }) => {
+      terminals.push(p.command);
+      return { terminalId: 'tty-' + terminals.length };
+    });
+    const fetchFn = async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const path = decodeURIComponent(url.pathname);
+      if (path.endsWith('/assignments')) {
+        return xssiJson({ assignments: ['m-python', 'm-other'].filter(id => !released.includes(id)).map(endpoint => ({
+          endpoint, accelerator: 'NONE', variant: 0, machineShape: 0,
+          runtimeProxyInfo: { url: 'https://8080-' + endpoint + '.prod.colab.dev', token: 'script-proxy-secret', tokenExpiresInSeconds: 3600 },
+        })) });
+      }
+      if (path.includes('/unassign/')) {
+        if (init?.method !== 'POST') return xssiJson({ token: 'xsrf' });
+        released.push(path.split('/').pop()!);
+        return new Response('ok');
+      }
+      if (path.includes('/api/contents/')) {
+        if (init?.method === 'PUT') {
+          uploads.push(JSON.parse(String(init.body)));
+          return new Response('{}');
+        }
+        return Response.json({ type: 'directory', content: [{ name: 'train.py', type: 'file', path: 'content/train.py' }] });
+      }
+      if (path.includes('/assign')) starts.push(path);
+      if (path.endsWith('/ccu-info')) return xssiJson({ currentBalance: 50, assignmentsCount: 2 });
+      return new Response('ok');
+    };
+    const mount = () => mountWorker({
+      default: createWorkerRuntime({ fetchFn, nowFn: clock.nowFn, setTimeoutFn: clock.setTimeoutFn, clearTimeoutFn: clock.clearTimeoutFn }),
+      deactivate,
+    }, { host });
+    const advance = async (delta: number) => {
+      clock.setNow(now + delta);
+      await clock.flushDue();
+    };
+    const claim = async (index: number) => {
+      const match = /--port\s+(\d+)\s+--ticket\s+([\w-]+)/.exec(terminals[index]);
+      assert.ok(match);
+      const base = 'http://127.0.0.1:' + match[1];
+      const response = await fetch(base + '/claim', { method: 'POST', body: JSON.stringify({ ticket: match[2] }) });
+      assert.equal(response.status, 200);
+      const info = await response.json() as { wsUrl: string; script: { marker: string; command: string }; refreshSecret: string };
+      const report = async (exitCode: number | null, secret = info.refreshSecret) => {
+        const res = await fetch(base + '/script-result', {
+          method: 'POST', headers: { Authorization: 'Bearer ' + secret }, body: JSON.stringify({ exitCode }),
+        });
+        await res.text();
+        await new Promise(r => setImmediate(r));
+        return res.status;
+      };
+      return { ...info, report };
+    };
+    const remote = { id: 'one', runtimeId: 'm-python', source: 'remote', command: 'python /content/train.py', startAt: now + 10_000, release: true };
+    return { mount, advance, now, claim, remote, uploads, released, starts, terminals };
+  }
+
+  test('Python scheduling validates the command and target, cancels without running, and never allocates a runtime', async () => {
+    const f = scriptFixture();
+    const worker = await f.mount();
+    try {
+      await worker.request('colab.bootstrap');
+      const invalidInputs: Array<Record<string, string | number>> = [
+        { command: '' }, { command: '  ' }, { command: 'train.py && echo unsafe' },
+        { command: 'train.py --name="unclosed' }, { command: 'train.py\npwd' },
+        { startAt: f.now }, { runtimeId: 'missing' }, { command: 'python /content/missing.py' },
+        { command: 'python ../train.py' }, { command: 'python train.py; echo unsafe' },
+        { command: 'python -c "print(1)"' }, { command: 'python train.py\npwd' },
+        { source: 'local', fileName: 'different.py', content: 'YWJj' },
+      ];
+      for (const bad of invalidInputs) {
+        const res = await worker.request('colab.scripts.schedule', { ...f.remote, ...bad }) as { ok: boolean };
+        assert.equal(res.ok, false, JSON.stringify(bad));
+      }
+      const first = await worker.request('colab.scripts.schedule', f.remote) as { ok: boolean };
+      assert.equal(first.ok, true, JSON.stringify(first));
+      const duplicate = await worker.request('colab.scripts.schedule', f.remote) as { ok: boolean };
+      assert.equal(duplicate.ok, false);
+      await worker.request('colab.scripts.cancel', { id: f.remote.id });
+      await f.advance(20_000);
+      assert.deepEqual(f.terminals, []);
+      assert.deepEqual(f.uploads, []);
+      assert.deepEqual(f.starts, []);
+      assert.deepEqual(f.released, []);
+    } finally { await worker.deactivate(); }
+  });
+
+  test('local Python uploads one uniquely named copy, survives restart, and releases only its pinned target on a verified exit', async () => {
+    const f = scriptFixture();
+    let worker = await f.mount();
+    try {
+      await worker.request('colab.bootstrap');
+      const content = Buffer.from('print("training")').toString('base64');
+      const res = await worker.request('colab.scripts.schedule', {
+        ...f.remote, source: 'local', fileName: 'my job.py', command: '"my job.py" "x; echo $HOME"', content,
+      }) as { ok: boolean };
+      assert.equal(res.ok, true, JSON.stringify(res));
+      assert.equal(f.uploads.length, 1);
+      assert.match(f.uploads[0].path, /^content\/orca-[a-f0-9]{16}-my job\.py$/);
+      assert.equal(f.uploads[0].content, content);
+      assert.equal(JSON.stringify(res).includes(content), false);
+      assert.equal(JSON.stringify(res).includes('script-proxy-secret'), false);
+      await worker.deactivate();
+      worker = await f.mount();
+      await worker.request('colab.bootstrap', { fast: true });
+      await f.advance(9_999);
+      assert.equal(f.terminals.length, 0);
+      await f.advance(10_000);
+      assert.equal(f.terminals.length, 1);
+      assert.equal(f.terminals[0].includes('my job.py'), false);
+      const { script, report } = await f.claim(0);
+      assert.ok(script.command.includes("python -u '/" + f.uploads[0].path + "' 'x; echo $HOME'"));
+      assert.ok(script.command.includes(script.marker));
+      assert.equal((await worker.request('colab.scripts.cancel', { id: 'one' }) as { ok: boolean }).ok, false);
+      assert.equal(await report(0, 'invalid'), 401);
+      assert.equal(await report(888), 400);
+      assert.deepEqual(f.released, []);
+      assert.equal(await report(0), 200);
+      assert.deepEqual(f.released, ['m-python']);
+      assert.notEqual(await report(0), 200);
+      await f.advance(60_000);
+      assert.equal(f.terminals.length, 1);
+      assert.equal(f.uploads.length, 1);
+      assert.deepEqual(f.starts, []);
+      const state = await worker.request('colab.bootstrap', { fast: true }) as { scriptTasks: Array<{ phase: string }> };
+      assert.equal(state.scriptTasks[0].phase, 'done');
+    } finally { await worker.deactivate(); }
+  });
+
+  test('independent remote Python jobs protect shared runtimes, skip missed jobs and never release on disconnect or missing file', async () => {
+    const f = scriptFixture();
+    const worker = await f.mount();
+    try {
+      await worker.request('colab.bootstrap');
+      for (const [index, id] of ['one', 'two', 'three', 'four', 'five'].entries()) {
+        const result = await worker.request('colab.scripts.schedule', {
+          ...f.remote, id, startAt: f.remote.startAt + index * 1000,
+          runtimeId: index === 2 ? 'm-other' : 'm-python',
+        }) as { ok: boolean };
+        assert.equal(result.ok, true, JSON.stringify(result));
+      }
+      await f.advance(10_000);
+      const first = await f.claim(0);
+      assert.match(first.script.command, /python -u '\/content\/train\.py'/);
+      assert.equal(await first.report(0), 200);
+      assert.deepEqual(f.released, []);
+      await f.advance(11_000);
+      assert.equal(await (await f.claim(1)).report(null), 200);
+      await f.advance(12_000);
+      assert.equal(await (await f.claim(2)).report(-1), 200);
+      await f.advance(13_000);
+      await f.advance(400_000);
+      const state = await worker.request('colab.bootstrap', { fast: true }) as {
+        scriptTasks: Array<{ phase: string; releaseSkipped?: boolean }>;
+      };
+      assert.equal(state.scriptTasks[0].releaseSkipped, true);
+      assert.deepEqual(state.scriptTasks.map(job => job.phase), ['done', 'unknown', 'failed', 'failed', 'expired']);
+      assert.equal(f.terminals.length, 4);
+      assert.deepEqual(f.uploads, []);
+      assert.deepEqual(f.released, []);
+      assert.deepEqual(f.starts, []);
+      await worker.request('colab.auth.signout');
+      const out = await worker.request('colab.bootstrap', { fast: true }) as { scriptTasks: unknown[] };
+      assert.deepEqual(out.scriptTasks, []);
+    } finally { await worker.deactivate(); }
+  });
+
+  test('prefix-free local and remote commands keep independent targets through restart, launch and release', async () => {
+    const f = scriptFixture();
+    let worker = await f.mount();
+    try {
+      await worker.request('colab.bootstrap');
+      const jobs = [
+        { ...f.remote, id: 'local', source: 'local', fileName: 'train.py',
+          content: Buffer.from('print(42)').toString('base64'), command: 'train.py --epochs 100', release: false },
+        { ...f.remote, id: 'remote', runtimeId: 'm-other', command: '/content/train.py --name="run 2"', startAt: f.now + 20_000 },
+      ];
+      for (const job of jobs) {
+        const result = await worker.request('colab.scripts.schedule', job) as { ok: boolean };
+        assert.equal(result.ok, true, JSON.stringify(result));
+      }
+      assert.equal(f.uploads.length, 1);
+      await worker.deactivate();
+      worker = await f.mount();
+      const boot = await worker.request('colab.bootstrap', { fast: true }) as {
+        scriptTasks: Array<{ runtimeId: string; command: string }>;
+      };
+      assert.deepEqual(boot.scriptTasks.map(t => [t.runtimeId, t.command]), jobs.map(t => [t.runtimeId, t.command]));
+      await f.advance(10_000);
+      assert.equal(f.terminals.length, 1);
+      const first = await f.claim(0);
+      assert.match(first.wsUrl, /^wss:\/\/8080-m-python\./);
+      assert.ok(first.script.command.includes("python -u '/" + f.uploads[0].path + "' '--epochs' '100'"));
+      await f.advance(20_000);
+      const second = await f.claim(1);
+      assert.match(second.wsUrl, /^wss:\/\/8080-m-other\./);
+      assert.ok(second.script.command.includes("python -u '/content/train.py' '--name=''run 2'"));
+      assert.equal(await second.report(0), 200);
+      assert.deepEqual(f.released, ['m-other']);
+      assert.equal(await first.report(0), 200);
+      assert.deepEqual(f.released, ['m-other']);
+      assert.deepEqual(f.starts, []);
+    } finally { await worker.deactivate(); }
+  });
+
+  test('Python 3 uses the selected interpreter and release is opt-in even on normal exit', async () => {
+    const f = scriptFixture();
+    const worker = await f.mount();
+    try {
+      await worker.request('colab.bootstrap');
+      await worker.request('colab.scripts.schedule', {
+        ...f.remote, command: 'python3 -u train.py', release: false,
+      });
+      await f.advance(10_000);
+      const session = await f.claim(0);
+      assert.ok(session.script.command.includes("python3 -u '/content/train.py'"));
+      assert.equal(await session.report(0), 200);
+      const listed = await worker.request('colab.runtimes.list') as { scriptTasks: Array<{ phase: string }> };
+      assert.equal(listed.scriptTasks[0].phase, 'done');
+      assert.deepEqual(f.released, []);
+      assert.deepEqual(f.starts, []);
+    } finally { await worker.deactivate(); }
+  });
+
+  test('Python terminal sends a single command, streams output and only accepts the complete exit record', async () => {
+    for (const connected of [true, false]) {
+      const clock = makeFakeClock(1_700_000_000_000);
+      const reports: Array<number | null> = [];
+      const sent: string[] = [];
+      const sockets: Socket[] = [];
+      let output = '';
+      class Socket extends EventEmitter {
+        readyState = 1;
+        constructor() { super(); sockets.push(this); }
+        addEventListener = this.on;
+        send(raw: string) { sent.push(raw); }
+        close(code: number) { this.readyState = 3; this.emit('close', { code }); }
+        async frame(data: string) {
+          this.emit('message', { data: JSON.stringify({ data }) });
+          await new Promise(r => setImmediate(r));
+        }
+      }
+      await runTerminalClient({
+        port: 12345, ticket: 'ticket', stdin: new EventEmitter(),
+        stdout: Object.assign(new EventEmitter(), { write(data: string) { output += data; } }),
+        WebSocketImpl: Socket, registerSignals: false, onExit() {},
+        nowFn: clock.nowFn, setTimeoutFn: clock.setTimeoutFn, clearTimeoutFn: clock.clearTimeoutFn,
+        fetchFn: async (url: string, init: RequestInit) => {
+          if (url.endsWith('/claim')) return Response.json({
+            wsUrl: 'wss://8080-m-python.prod.colab.dev/colab/tty', proxyToken: 'token',
+            expiresAt: clock.nowFn() + 3600_000, refreshSecret: 'script-session',
+            script: { command: 'python -u train.py', marker: 'random-id' },
+          });
+          assert.ok(url.endsWith('/script-result'));
+          assert.equal((init.headers as Record<string, string>).Authorization, 'Bearer script-session');
+          reports.push(JSON.parse(String(init.body)).exitCode);
+          return Response.json({ ok: true });
+        },
+      });
+      const socket = sockets[0];
+      socket.emit('open');
+      assert.deepEqual(sent.map(line => JSON.parse(line).data).filter(Boolean), ['python -u train.py\r']);
+      await socket.frame("printf '\\036random-id:0\\037'\r\nEpoch 1\r\n");
+      assert.ok(output.includes('Epoch 1'));
+      assert.deepEqual(reports, []);
+      await socket.frame('\x1erandom-');
+      if (connected) {
+        await socket.frame('id:7');
+        assert.deepEqual(reports, []);
+        await socket.frame('\x1f\r\n');
+        assert.ok(output.includes('Python exit code: 7'));
+        assert.equal(output.includes('\x1erandom-id'), false);
+      }
+      socket.close(connected ? 1000 : 1006);
+      await new Promise(r => setImmediate(r));
+      assert.deepEqual(reports, [connected ? 7 : null]);
+      assert.equal(sockets.length, 1);
+      assert.deepEqual(clock.activeDelays(), []);
+    }
+  });
+
+  test('a worker restart does not replay an interrupted Python script or release its runtime', async () => {
+    const f = scriptFixture();
+    let worker = await f.mount();
+    try {
+      await worker.request('colab.bootstrap');
+      await worker.request('colab.scripts.schedule', f.remote);
+      await f.advance(10_000);
+      await f.claim(0);
+      await worker.deactivate();
+      worker = await f.mount();
+      const state = await worker.request('colab.bootstrap', { fast: true }) as { scriptTasks: Array<{ phase: string }> };
+      assert.equal(state.scriptTasks[0].phase, 'unknown');
+      await f.advance(20_000);
+      assert.equal(f.terminals.length, 1);
+      assert.deepEqual(f.released, []);
+    } finally { await worker.deactivate(); }
+  });
+
   test('openTerminal picks local workspace, reuses terminal, hides secrets from CLI, and handles /claim & /refresh', async () => {
     const baseNow = 1_700_000_000_000;
     const clock = makeFakeClock(baseNow);

@@ -1697,6 +1697,47 @@ export function sanitizeColabFilePath(raw: unknown): string | null {
   return segments.join('/');
 }
 
+type PythonInvocation = { interpreter: 'python' | 'python3'; path: string; suffix: string };
+
+function quoteShellText(value: string): string {
+  return "'" + value.replaceAll("'", "'\\''") + "'";
+}
+
+// Only the script path is needed for upload or existence checks. The remaining
+// text stays in one field. Quote it for the TTY without interpreting flags.
+export function parsePythonCommand(command: unknown): PythonInvocation | null {
+  if (typeof command !== 'string' || command.length > 2048 || /[\x00-\x1f\x7f]/.test(command)) return null;
+  const line = command.trim();
+  // Older configurations include the interpreter. New cards start at the filename.
+  const match = /^(?:(python3?) +(?:-u +)?)?(?:"([^"]+)"|'([^']+)'|([^ "';&|<>]+))(?= |$)/.exec(line);
+  if (!match) return null;
+  const file = match[2] ?? match[3] ?? match[4];
+  if (!/\.py$/i.test(file) || file.startsWith('-')) return null;
+  const path = sanitizeColabFilePath(file.startsWith('/') ? file : 'content/' + file);
+  if (!path) return null;
+
+  const fragment = / +|"([^"]*)"|'([^']*)'|([^ "';&|<>]+)/y;
+  fragment.lastIndex = match[0].length;
+  let suffix = '';
+  while (fragment.lastIndex < line.length) {
+    const part = fragment.exec(line);
+    if (!part) return null;
+    suffix += part[0][0] === ' ' ? part[0] : quoteShellText(part[1] ?? part[2] ?? part[3]);
+  }
+  return { interpreter: match[1] === 'python3' ? 'python3' : 'python', path, suffix };
+}
+
+export function pythonTerminalCommand(path: string, invocation: PythonInvocation, marker: string): string {
+  const { interpreter, suffix } = invocation;
+  const file = '/' + path;
+  const cwd = quoteShellText(file.slice(0, file.lastIndexOf('/')) || '/');
+  const script = quoteShellText(file);
+  // The prompt echoes printable input. Only printf emits the actual record separators.
+  return "if command -v " + interpreter + " >/dev/null && [ -f " + script + " ] && [ -r " + script +
+    " ] && cd -- " + cwd + "; then " + interpreter + " -u " + script + suffix + "; rc=$?; else rc=-1; fi; " +
+    "printf '\\036" + marker + ":%s\\037\\n' \"$rc\"";
+}
+
 function buildContentsUrl(base: string, encodedPath: string, query?: Record<string, string>): string {
   const params = new URLSearchParams({ authuser: '0', ...(query ?? {}) });
   return `${base}/api/contents/${encodedPath}?${params.toString()}`;

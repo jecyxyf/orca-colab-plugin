@@ -884,6 +884,21 @@
       min-width: 0;
     }
 
+    #card-scripts .card-head-right { gap: 4px; }
+    #card-scripts .switch-row { padding: 2px 0; }
+    #card-scripts .switch-title { font-size: 12px; font-weight: 500; }
+    #card-scripts .container-actions .btn { white-space: normal; overflow-wrap: anywhere; height: auto; min-height: 30px; }
+    #card-scripts .script-command { width: 0; font-family: var(--font-mono, monospace); }
+    #card-scripts .script-source { flex: none; padding: 0; color: var(--colab-ink); }
+    #card-scripts .script-source svg { width: 18px; height: 18px; }
+    #card-scripts .script-label { min-width: 4em; }
+    #card-scripts .script-target { width: 0; text-overflow: ellipsis; }
+    #card-scripts .script-status { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+    #card-scripts .script-status.failed { color: var(--danger); }
+    #card-scripts .script-time { min-width: 0; width: 0; }
+    #card-scripts .script-time::-webkit-datetime-edit { overflow: hidden; }
+
+
     .container-card {
       padding: 10px;
       border-radius: 9px;
@@ -1922,11 +1937,16 @@
         <!-- Active Containers Card (shown when signed in) -->
         <article class="card card-highlight" id="card-active-containers" hidden>
           <div class="card-head">
-            <div class="card-title-group">
-              <h2 class="card-title" data-i18n="containers-active">正在运行容器</h2>
-            </div>
+            <button class="card-head-toggle" id="btn-toggle-active-containers" type="button" aria-expanded="true" aria-controls="active-containers-body">
+              <span class="card-title-group">
+                <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m6 9 6 6 6-6"/>
+                </svg>
+                <span class="card-title" data-i18n="containers-active">正在运行容器</span>
+                <span class="badge ok ping-badge" id="active-container-count"></span>
+              </span>
+            </button>
             <div class="card-head-right">
-              <span class="badge ping-badge" id="active-container-count"></span>
               <button class="icon-btn" id="btn-refresh-runtimes" type="button" title="刷新容器列表" aria-label="刷新容器列表">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/>
@@ -1934,11 +1954,41 @@
               </button>
             </div>
           </div>
-          <div class="active-summary-row" id="active-summary-row" hidden>
-            <span class="hw-rate" id="active-burn-rate"></span>
-            <span class="session-stat-val cu" id="active-total-cost"></span>
+          <div class="group-divider" id="active-containers-body">
+            <div class="active-summary-row" id="active-summary-row" hidden>
+              <span class="hw-rate" id="active-burn-rate"></span>
+              <span class="session-stat-val cu" id="active-total-cost"></span>
+            </div>
+            <div class="container-card-list" id="active-container-list"></div>
           </div>
-          <div class="container-card-list" id="active-container-list"></div>
+        </article>
+
+        <article class="card card-highlight" id="card-scripts" hidden>
+          <div class="card-head">
+            <button class="card-head-toggle" id="btn-toggle-scripts" type="button" aria-expanded="true" aria-controls="scripts-body">
+              <span class="card-title-group">
+                <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m6 9 6 6 6-6"/>
+                </svg>
+                <span class="card-title" id="script-title">Python 脚本</span>
+                <span class="badge ok ping-badge" id="script-count"></span>
+              </span>
+            </button>
+            <div class="card-head-right">
+              <button class="icon-btn" id="script-import" type="button"></button>
+              <button class="icon-btn" id="script-save" type="button"></button>
+              <button class="icon-btn" id="script-add" type="button" aria-expanded="false" aria-controls="script-sources"></button>
+            </div>
+          </div>
+          <div class="group-divider" id="scripts-body">
+            <div class="container-actions" id="script-sources" hidden>
+              <button class="btn btn-secondary" type="button" id="script-local">本地脚本</button>
+              <button class="btn btn-secondary" type="button" id="script-remote">远程脚本</button>
+            </div>
+            <input type="file" id="script-file" accept=".py" hidden>
+            <input type="file" id="script-json" accept=".json,application/json" hidden>
+            <div class="container-card-list" id="script-list"></div>
+          </div>
         </article>
       </section>
 
@@ -2651,20 +2701,10 @@
         V6E1: 'V6E1'
       };
 
-      let initialContainersExpanded = true;
-      try {
-        if (localStorage.getItem('colab.containersExpanded') === 'false') {
-          initialContainersExpanded = false;
-        }
-      } catch {
-        // Ignore storage restrictions.
-      }
-
       const state = {
         lang: String(orca?.locale || navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en',
         preview: 'signed-out', // 'signed-out' | 'idle' | 'running'
         bootstrapLoaded: !hasWorkerBridge,
-        containersExpanded: initialContainersExpanded,
         eligibleModels: hasWorkerBridge ? null : ['NONE', 'T4', 'L4', 'A100', 'V5E1'],
         userEmail: hasWorkerBridge ? '' : 'jecy.demo@gmail.com',
         authPending: false,
@@ -2946,10 +2986,24 @@
         }
       }
 
-      function renderContainersExpand() {
-        const expanded = Boolean(state.containersExpanded);
-        $('btn-toggle-containers').setAttribute('aria-expanded', String(expanded));
-        $('containers-body').hidden = !expanded;
+      function bindCardToggle(buttonId, storageKey, onCollapse) {
+        const button = $(buttonId);
+        const body = $(button.getAttribute('aria-controls'));
+        let initial = true;
+        try { initial = localStorage.getItem(storageKey) !== 'false'; } catch {}
+
+        function setExpanded(expanded, remember = true) {
+          button.setAttribute('aria-expanded', String(expanded));
+          body.hidden = !expanded;
+          if (!expanded) onCollapse?.();
+          if (remember) {
+            try { localStorage.setItem(storageKey, String(expanded)); } catch {}
+          }
+        }
+
+        setExpanded(initial, false);
+        button.addEventListener('click', () => setExpanded(body.hidden));
+        return setExpanded;
       }
 
       // Repeated polling failures should only notify on change or a manual retry.
@@ -2969,7 +3023,7 @@
         $('ws-auth-in').hidden = authLoading || isOut;
         $('card-containers').hidden = isOut;
         $('card-active-containers').hidden = isOut;
-        renderContainersExpand();
+        $('card-scripts').hidden = isOut;
         renderAuthControls();
         renderPanelTabs();
       }
@@ -3566,6 +3620,7 @@
 
       function applyScheduleState(src) {
         if (!src || typeof src !== 'object') return;
+        if (Array.isArray(src.scriptTasks)) syncScriptJobs(src.scriptTasks);
         if (src.scheduledReleases && typeof src.scheduledReleases === 'object' && !Array.isArray(src.scheduledReleases)) {
           const next = Object.create(null);
           for (const [id, ts] of Object.entries(src.scheduledReleases)) {
@@ -3987,6 +4042,7 @@
 
       function renderContainers(options = {}) {
         renderPanelTabs();
+        renderScripts();
         const cuBadge = $('containers-cu-badge');
         if (typeof state.cuRemaining === 'number') {
           cuBadge.className = state.cuRemaining > 0 ? 'badge amber ping-badge' : 'badge ping-badge';
@@ -4004,9 +4060,7 @@
         const nowMs = Date.now();
         renderActiveSummary(nowMs);
 
-        const countBadge = $('active-container-count');
-        countBadge.className = state.containers.length ? 'badge ok ping-badge' : 'badge ping-badge';
-        countBadge.textContent = state.lang === 'zh'
+        $('active-container-count').textContent = state.lang === 'zh'
           ? `${state.containers.length}个`
           : String(state.containers.length);
 
@@ -5073,6 +5127,7 @@
       }
 
       function updateSessionStats() {
+        updateScriptCountdowns();
         if (state.preview === 'signed-out' || !state.containers.length) return;
         if (hasWorkerBridge && !isVisible()) return;
         const nowMs = Date.now();
@@ -5284,6 +5339,7 @@
       }
 
       function resetSignedOutState() {
+        loadScriptOwner(null);
         manualHarnessPrompt = null;
         harnessDirs.clear();
         authSessionEpoch += 1;
@@ -7229,12 +7285,11 @@
         renderAutoApplyControls(getDisplayHardware());
       });
 
+      bindCardToggle('btn-toggle-containers', 'colab.containersExpanded');
+      bindCardToggle('btn-toggle-active-containers', 'colab.activeContainersExpanded');
+      const setScriptsExpanded = bindCardToggle('btn-toggle-scripts', 'colab.scriptsExpanded', () => setScriptMenu(false));
+
       // Switches
-      $('btn-toggle-containers').addEventListener('click', () => {
-        state.containersExpanded = !state.containersExpanded;
-        try { localStorage.setItem('colab.containersExpanded', String(state.containersExpanded)); } catch {}
-        renderContainersExpand();
-      });
 
       $('sw-highram').addEventListener('click', () => {
         const hwObj = getDisplayHardware();
@@ -7395,6 +7450,385 @@
         clearAutoApplyTickTimer();
         stopLaunchCountdown();
       });
+
+      // Only the configuration is saved. File handles remain local to this panel.
+      const scriptText = (zh, en) => state.lang === 'zh' ? zh : en;
+      const scriptFiles = new Map();
+      const busyScripts = new Set();
+      let scriptDrafts = [];
+      let scriptJobs = [];
+      let scriptOwner = null;
+      let scriptSignature = '';
+      let scriptFileRequest = null;
+
+      // Old drafts and running jobs can still carry the interpreter prefix.
+      function scriptConfig(row) {
+        return {
+          source: row.source, command: row.command.replace(/^ *python3? +(?:-u +)?/, ''),
+          runtimeId: row.runtimeId || '', time: row.time || '', release: row.release === true,
+        };
+      }
+
+      function readScriptRows(rows, fromStorage) {
+        if (!Array.isArray(rows)) throw new Error('Invalid scripts');
+        return rows.map(row => {
+          if (!row || !['local', 'remote'].includes(row.source) || typeof row.command !== 'string'
+            || row.command.length > 2048 || /[\x00-\x1f]/.test(row.command)
+            || (row.runtimeId !== undefined && typeof row.runtimeId !== 'string')
+            || (row.time && (typeof row.time !== 'string' || !Number.isFinite(parseDateTimeLocalValue(row.time))))
+            || (fromStorage && (typeof row.id !== 'string' || !/^[\w-]{1,64}$/.test(row.id)))) {
+            throw new Error('Invalid script');
+          }
+          return { ...scriptConfig(row), id: fromStorage ? row.id : crypto.randomUUID() };
+        });
+      }
+
+      function saveDrafts() {
+        if (!scriptOwner) return;
+        try {
+          localStorage.setItem('colab.scriptDrafts.v1.' + scriptOwner, JSON.stringify(scriptDrafts));
+        } catch {
+          showError(scriptText('本地保存失败，请用保存按钮导出 JSON', 'Local save failed. Export a JSON copy.'));
+        }
+      }
+
+      function setScriptMenu(open) {
+        $('script-sources').hidden = !open;
+        $('script-add').setAttribute('aria-expanded', String(open));
+      }
+
+      function loadScriptOwner(email) {
+        if (scriptOwner === email) return;
+        scriptOwner = email;
+        setScriptMenu(false);
+        scriptFiles.clear();
+        busyScripts.clear();
+        scriptFileRequest = null;
+        scriptJobs = [];
+        scriptDrafts = [];
+        scriptSignature = '';
+        $('script-list').replaceChildren();
+        if (email) {
+          try {
+            const raw = localStorage.getItem('colab.scriptDrafts.v1.' + email);
+            if (raw) scriptDrafts = readScriptRows(JSON.parse(raw), true);
+          } catch { showError(scriptText('脚本配置读取失败', 'Could not load script settings')); }
+        }
+      }
+
+      function syncScriptJobs(jobs) {
+        loadScriptOwner(state.userEmail);
+        if (JSON.stringify(scriptJobs) === JSON.stringify(jobs)) return;
+        scriptJobs = jobs;
+        for (const job of jobs) {
+          let row = scriptDrafts.find(item => item.id === job.id);
+          if (!row) {
+            row = { id: job.id };
+            scriptDrafts.push(row);
+          } else if (job.phase !== 'scheduled' && job.phase !== 'running') continue;
+          Object.assign(row, scriptConfig(job), { time: toDateTimeLocalValue(job.startAt) });
+        }
+        saveDrafts();
+      }
+
+      function addScript(source) {
+        scriptDrafts.push({
+          id: crypto.randomUUID(), source, command: '', runtimeId: state.containers[0]?.id || '',
+          time: '', release: false,
+        });
+        setScriptMenu(false);
+        saveDrafts();
+        renderScripts(true);
+        $('script-list').lastElementChild.querySelector('.script-command').focus();
+      }
+
+      function chooseScriptFile(row, scheduleAfter = false) {
+        scriptFileRequest = { row, scheduleAfter, runtimeId: row.runtimeId };
+        $('script-file').click();
+      }
+
+      function scriptFileArgument(name) {
+        return /[\s"';&|<>]/.test(name) ? '"' + name + '"' : name;
+      }
+
+      async function changeScript(row, action) {
+        const id = row.id;
+        if (busyScripts.has(id)) return;
+        const owner = scriptOwner;
+        const job = scriptJobs.find(item => item.id === id);
+        const runtimeId = row.runtimeId;
+        const startAt = parseDateTimeLocalValue(row.time);
+        const file = scriptFiles.get(id);
+        if (action === 'schedule') {
+          if (!row.command.trim()) return showError(scriptText('请输入脚本指令', 'Enter a script command'));
+          if (!state.containers.some(c => c.id === runtimeId)) return showError(scriptText('请选择运行中的容器', 'Select a running runtime'));
+          if (!startAt || startAt <= Date.now()) return showError(scriptText('请选择未来的时间', 'Choose a future time'));
+          if (row.source === 'local' && !file) return chooseScriptFile(row, true);
+        }
+        busyScripts.add(id);
+        renderScripts(true);
+        try {
+          let result;
+          if (action === 'schedule') {
+            const payload = { id, runtimeId, source: row.source, command: row.command, release: row.release, startAt };
+            if (file) {
+              payload.fileName = file.name;
+              payload.content = arrayBufferToBase64(await readFileAsArrayBuffer(file));
+              if (owner !== scriptOwner) return;
+            }
+            result = await orca.plugin.request('colab.scripts.schedule', payload);
+          } else if (job) {
+            result = await orca.plugin.request('colab.scripts.cancel', { id });
+          }
+          if (owner !== scriptOwner) return;
+          if (action === 'schedule' || job) {
+            if (!result?.ok) throw new Error(result?.error || scriptText('任务操作失败', 'Task update failed'));
+          }
+          if (result?.scriptTasks) syncScriptJobs(result.scriptTasks);
+          if (action === 'delete') {
+            scriptFiles.delete(id);
+            scriptDrafts = scriptDrafts.filter(item => item.id !== id);
+          }
+          saveDrafts();
+        } catch (err) {
+          if (owner === scriptOwner) showError(err.message);
+        } finally {
+          busyScripts.delete(id);
+          renderScripts(true);
+        }
+      }
+
+      function updateScriptCountdowns() {
+        for (const el of $('script-list').querySelectorAll('[data-script-due]')) {
+          el.textContent = formatCountdown(Number(el.dataset.scriptDue) - Date.now());
+        }
+      }
+
+      function scriptCard(row, job, options) {
+        const local = row.source === 'local';
+        const scheduled = job?.phase === 'scheduled';
+        const running = job?.phase === 'running';
+        const busy = busyScripts.has(row.id);
+        const locked = scheduled || running || busy;
+        const card = createEl('div', 'container-card');
+        card.dataset.scriptId = row.id;
+        const heading = createEl('div', 'container-card-main');
+        const icon = createEl(local ? 'button' : 'span', 'icon-btn script-source ' + row.source);
+        if (local) {
+          const file = scriptFiles.get(row.id);
+          icon.type = 'button';
+          icon.title = scriptText('本地脚本 · 选择文件', 'Local script · Choose file') + (file ? ' · ' + file.name : '');
+          icon.disabled = locked;
+          icon.onclick = () => chooseScriptFile(row);
+          icon.append(createSvgIcon(['M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z', 'M12 17v4m-5 0h10']));
+        } else {
+          icon.title = scriptText('远程脚本', 'Remote script');
+          icon.setAttribute('role', 'img');
+          icon.append(createSvgIcon(['M6 19a5 5 0 0 1-.9-9.9A7 7 0 0 1 18.6 8 5.5 5.5 0 0 1 18 19Z']));
+        }
+        icon.setAttribute('aria-label', icon.title);
+        const command = createEl('input', 'input script-command');
+        command.type = 'text';
+        command.value = row.command;
+        command.placeholder = local ? 'python train.py' : 'python /content/test.py';
+        command.maxLength = 2048;
+        command.spellcheck = false;
+        command.setAttribute('aria-label', scriptText('脚本指令', 'Script command'));
+        command.disabled = locked;
+        command.oninput = () => { row.command = command.value; saveDrafts(); };
+        heading.append(icon, command);
+
+        const destination = createEl('label', 'auto-apply-field');
+        const target = createEl('select', 'input auto-apply-input script-target');
+        for (const [id, label] of options) target.add(new Option(label, id));
+        if (locked && row.runtimeId && !options.some(([id]) => id === row.runtimeId)) {
+          target.add(new Option(getRuntimeDisplayName(row.runtimeId), row.runtimeId));
+        } else if (!options.length) {
+          target.add(new Option(scriptText('暂无运行中的容器', 'No running runtimes'), ''));
+        }
+        target.disabled = locked || !options.length;
+        target.value = options.length || locked ? row.runtimeId : '';
+        target.title = target.selectedOptions[0]?.textContent || '';
+        target.onchange = () => {
+          row.runtimeId = target.value;
+          target.title = target.selectedOptions[0]?.textContent || '';
+          saveDrafts();
+        };
+        destination.append(createEl('span', 'auto-apply-label script-label', scriptText('指向', 'Target')), target);
+        card.append(heading, destination);
+        const timer = createEl('div', 'auto-apply-schedule-row');
+        const field = createEl('label', 'auto-apply-field auto-apply-field-full');
+        const time = createEl('input', 'input auto-apply-input script-time');
+        time.type = 'datetime-local';
+        time.value = row.time;
+        time.disabled = locked;
+        time.oninput = () => { row.time = time.value; saveDrafts(); };
+        field.append(createEl('span', 'auto-apply-label script-label', scriptText('定时运行', 'Schedule')), time);
+        timer.append(field);
+        if (!locked) {
+          const clear = createEl('button', 'icon-btn auto-apply-clear-btn', '×');
+          clear.title = scriptText('清除时间', 'Clear time');
+          clear.setAttribute('aria-label', clear.title);
+          clear.onclick = () => { row.time = time.value = ''; saveDrafts(); };
+          timer.append(clear);
+        }
+        const releaseRow = createEl('div', 'switch-row');
+        const releaseTitle = scriptText('运行完毕后销毁容器', 'Release runtime on exit');
+        const toggle = createEl('button', 'switch');
+        toggle.setAttribute('role', 'switch');
+        toggle.setAttribute('aria-label', releaseTitle);
+        toggle.setAttribute('aria-checked', String(row.release));
+        toggle.disabled = locked;
+        toggle.onclick = () => {
+          row.release = !row.release;
+          toggle.setAttribute('aria-checked', String(row.release));
+          saveDrafts();
+        };
+        releaseRow.append(createEl('span', 'switch-title', releaseTitle), toggle);
+        card.append(timer, releaseRow);
+        if (job && !running) {
+          const status = createEl('div', 'script-status ' + job.phase);
+          if (scheduled) {
+            const remaining = createEl('span');
+            remaining.dataset.scriptDue = String(job.startAt);
+            status.append(document.createTextNode(scriptText('距离运行 ', 'Starts in ')), remaining);
+          } else {
+            const labels = {
+              done: scriptText('上次运行完成', 'Last run completed'),
+              expired: scriptText('已错过运行时间', 'Schedule missed'),
+              failed: scriptText('上次运行失败', 'Last run failed'),
+              unknown: scriptText('结果未知，已保留容器', 'Result unknown. Runtime kept.'),
+            };
+            status.textContent = labels[job.phase] || '';
+            if (job.error) status.textContent += ' · ' + job.error;
+            else if (job.exitCode === -1) status.textContent += scriptText(' · 请检查终端和脚本路径', ' · Check terminal and script path');
+            else if (job.exitCode > 0) status.textContent += scriptText(' · 退出码 ', ' · Exit code ') + job.exitCode;
+            if (job.releaseSkipped) status.textContent += scriptText(' · 另有任务，已跳过销毁', ' · Other tasks, release skipped');
+          }
+          card.append(status);
+        }
+        const actions = createEl('div', 'container-actions');
+        const schedule = createEl('button', scheduled ? 'btn btn-warn' : 'btn btn-colab',
+          busy ? scriptText('处理中…', 'Saving…') : scheduled ? scriptText('取消定时', 'Cancel schedule')
+            : running ? scriptText('运行中', 'Running') : scriptText('定时运行', 'Schedule'));
+        schedule.disabled = busy || running;
+        schedule.onclick = () => void changeScript(row, scheduled ? 'cancel' : 'schedule');
+        const remove = createEl('button', 'btn btn-danger-solid', scriptText('删除脚本', 'Delete script'));
+        remove.title = scriptText('删除此任务，保留源文件', 'Remove this task and keep the source file');
+        remove.disabled = busy || running;
+        remove.onclick = () => void changeScript(row, 'delete');
+        actions.append(schedule, remove);
+        card.append(actions);
+        return card;
+      }
+
+      function renderScripts(force = false) {
+        if (!isSignedIn()) return;
+        loadScriptOwner(state.userEmail);
+        const options = state.containers.map(c => [c.id, c.hwName + ' · ' + getRuntimeDisplayName(c.id)]);
+        const signature = JSON.stringify([state.lang, options, scriptJobs]);
+        if (!force && scriptSignature === signature) return;
+        scriptSignature = signature;
+        $('script-title').textContent = scriptText('Python 脚本', 'Python scripts');
+        $('script-count').textContent = scriptDrafts.length + scriptText('个', '');
+        const labels = {
+          import: scriptText('导入 JSON 配置', 'Import JSON settings'),
+          save: scriptText('导出 JSON 配置', 'Export JSON settings'),
+          add: scriptText('添加脚本', 'Add script'),
+        };
+        for (const [key, label] of Object.entries(labels)) {
+          const btn = $('script-' + key);
+          btn.title = label;
+          btn.setAttribute('aria-label', label);
+        }
+        $('script-local').textContent = scriptText('本地脚本', 'Local script');
+        $('script-remote').textContent = scriptText('远程脚本', 'Remote script');
+        const list = $('script-list');
+        const focused = document.activeElement;
+        const editing = list.contains(focused) && focused.matches('.script-command')
+          ? { id: focused.closest('[data-script-id]').dataset.scriptId, start: focused.selectionStart, end: focused.selectionEnd }
+          : null;
+        list.replaceChildren();
+        if (!scriptDrafts.length) list.append(createEl('div', 'container-empty', scriptText('点击 + 添加本地或远程脚本', 'Use + to add a local or remote script')));
+        const jobs = new Map(scriptJobs.map(job => [job.id, job]));
+        const available = new Set(options.map(([id]) => id));
+        let changed = false;
+        for (const row of scriptDrafts) {
+          const job = jobs.get(row.id);
+          if (job?.phase !== 'scheduled' && job?.phase !== 'running' && !busyScripts.has(row.id)
+            && options.length && !available.has(row.runtimeId)) {
+            row.runtimeId = options[0][0];
+            changed = true;
+          }
+          const card = scriptCard(row, job, options);
+          list.append(card);
+          if (editing?.id === row.id) {
+            const input = card.querySelector('.script-command');
+            input.focus({ preventScroll: true });
+            input.setSelectionRange(editing.start, editing.end);
+          }
+        }
+        if (changed) saveDrafts();
+        updateScriptCountdowns();
+      }
+
+      $('script-import').append(createSvgIcon(['M12 3v12m-5-5 5 5 5-5', 'M4 15v5h16v-5']));
+      $('script-save').append(createSvgIcon(['M12 15V3m-5 5 5-5 5 5', 'M4 15v5h16v-5']));
+      $('script-add').append(createSvgIcon(['M12 4v16M4 12h16']));
+      $('script-add').onclick = () => {
+        if ($('scripts-body').hidden) setScriptsExpanded(true);
+        setScriptMenu($('script-sources').hidden);
+      };
+      $('script-local').onclick = () => addScript('local');
+      $('script-remote').onclick = () => addScript('remote');
+      $('script-file').oncancel = () => { scriptFileRequest = null; };
+      $('script-file').onchange = event => {
+        const file = event.target.files[0];
+        event.target.value = '';
+        const request = scriptFileRequest;
+        scriptFileRequest = null;
+        if (!request || !file) return;
+        const { row, scheduleAfter, runtimeId } = request;
+        if (!scriptDrafts.includes(row) || busyScripts.has(row.id)
+          || scriptJobs.some(job => job.id === row.id && (job.phase === 'scheduled' || job.phase === 'running'))) return;
+        if (!/\.py$/i.test(file.name)) return showError(scriptText('请选择 .py 文件', 'Choose a .py file'));
+        if (file.size > FILE_UPLOAD_MAX_BYTES) return showError(t('files-err-too-large'));
+        const previous = scriptFiles.get(row.id);
+        if (!row.command.trim() || (previous && row.command === scriptFileArgument(previous.name))) {
+          row.command = scriptFileArgument(file.name);
+        }
+        scriptFiles.set(row.id, file);
+        saveDrafts();
+        renderScripts(true);
+        if (scheduleAfter) {
+          if (runtimeId !== row.runtimeId) return showError(scriptText('容器已变化，请重新定时', 'Runtime changed. Please schedule again.'));
+          void changeScript(row, 'schedule');
+        }
+      };
+      $('script-save').onclick = async () => {
+        const config = { version: 1, scripts: scriptDrafts.map(scriptConfig) };
+        try {
+          await saveDownloadedBytes('colab-scripts.json', 'application/json', new TextEncoder().encode(JSON.stringify(config, null, 2)));
+        } catch (err) { showError(err.message); }
+      };
+      $('script-import').onclick = () => $('script-json').click();
+      $('script-json').onchange = async event => {
+        const file = event.target.files[0];
+        event.target.value = '';
+        if (!file) return;
+        const owner = scriptOwner;
+        try {
+          if (file.size > FILE_UPLOAD_MAX_BYTES) throw new Error('File too large');
+          const config = JSON.parse(await file.text());
+          if (owner !== scriptOwner) return;
+          if (config?.version !== 1) throw new Error('Invalid version');
+          const rows = readScriptRows(config.scripts, false);
+          scriptDrafts = scriptDrafts.concat(rows);
+          saveDrafts();
+          renderScripts(true);
+          showToast(scriptText('已导入配置，未启动定时', 'Settings imported. No jobs scheduled.'));
+        } catch { showError(scriptText('无法导入，请检查脚本 JSON 配置', 'Invalid script settings file')); }
+      };
 
       const hydratedFromCache = hydratePanelSnapshot();
 

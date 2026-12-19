@@ -40,6 +40,8 @@ import {
   isValidEndpoint,
   listAssignments,
   listColabFiles,
+  parsePythonCommand,
+  pythonTerminalCommand,
   mkdirColab,
   parseAccelerator,
   parseVariant,
@@ -72,6 +74,22 @@ const STORAGE_PROFILE_KEY = 'colab.auth.profile';
 const STORAGE_HARDWARE_PROFILES_KEY = 'colab.hardwareProfiles.v1';
 const STORAGE_RUNTIME_ALIASES_KEY = 'colab.runtimeAliases.v1';
 const STORAGE_RUNTIME_TRACKING_KEY = 'colab.runtimeTracking.v1';
+const STORAGE_SCRIPTS_KEY = 'colab.scriptTasks.v1';
+const SCRIPT_ID = /^[\w-]{1,64}$/;
+type ScriptTask = {
+  id: string;
+  source: 'local' | 'remote';
+  runtimeId: string;
+  command: string;
+  path: string;
+  startAt: number;
+  release: boolean;
+  phase: 'scheduled' | 'running' | 'done' | 'failed' | 'unknown' | 'expired';
+  exitCode?: number;
+  error?: string;
+  releaseSkipped?: boolean;
+};
+
 const STORAGE_SCHEDULED_RELEASES_KEY = 'colab.scheduledReleases.v1';
 const STORAGE_SCHEDULED_AUTO_APPLY_KEY = 'colab.scheduledAutoApply.v1';
 const SECRET_TOKENS_KEY = 'colab.oauth.tokens';
@@ -542,6 +560,9 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   let runtimeTrackingLoaded = false;
   let lastSavedTrackingJson = '';
   let schedulesLoaded = false;
+  const scriptTasks = new Map<string, ScriptTask>();
+  const preparingScripts = new Map<string, string>();
+  let savingScripts = Promise.resolve();
   let scheduledReleasesCache: ScheduledReleasesMap = {};
   let autoApplyState: AutoApplyState = createIdleAutoApply();
   let lastScheduleNotice: ScheduleNotice | null = null;
@@ -558,6 +579,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   let terminalBridgePort = 0;
   let terminalBridgeStartPromise: Promise<number> | null = null;
   type TerminalTicket = {
+    script?: { command: string; marker: string };
     runtimeId: string;
     wsUrl: string;
     proxyToken: string;
@@ -567,6 +589,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     ticketExpiresAt: number;
   };
   type TerminalSession = {
+    task?: ScriptTask;
     runtimeId: string;
     workspaceId: string;
     terminalId: string | null;
@@ -723,13 +746,194 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     }
   }
 
+  function scriptSnapshot() {
+    return Array.from(scriptTasks.values(), task => ({ ...task }));
+  }
+
+  // Serialize writes so cancellation or sign-out cannot be undone by an older snapshot.
+  function saveScripts(orca: OrcaWorkerApi): Promise<void> {
+    const tasks = scriptSnapshot();
+    const write = savingScripts.then(async () => {
+      if (tasks.length) await orca.storage.set(STORAGE_SCRIPTS_KEY, tasks as unknown as JsonValue);
+      else await orca.storage.delete(STORAGE_SCRIPTS_KEY);
+    });
+    savingScripts = write.catch(() => {});
+    return write;
+  }
+
+  function publishScriptState(orca: OrcaWorkerApi): void {
+    broadcastScheduleChanged(orca);
+    void saveScripts(orca).catch(() => orca.log('Colab: could not persist script result'));
+  }
+
+  function restoreScripts(raw: unknown): void {
+    if (!Array.isArray(raw)) return;
+    for (const row of raw) {
+      const { id, runtimeId, source, command, path, startAt, release, phase, exitCode, releaseSkipped } = asRecord(row);
+      const parsed = parsePythonCommand(command);
+      if (typeof id !== 'string' || !SCRIPT_ID.test(id) || typeof runtimeId !== 'string' || !isValidEndpoint(runtimeId)
+        || (source !== 'local' && source !== 'remote') || typeof command !== 'string' || !parsed
+        || typeof path !== 'string' || !validScriptPath(source, parsed.path, path)
+        || typeof startAt !== 'number' || !Number.isSafeInteger(startAt)
+        || (phase !== 'scheduled' && phase !== 'running' && phase !== 'done' && phase !== 'failed'
+          && phase !== 'expired' && phase !== 'unknown')) continue;
+      // The old terminal cannot report to a new worker. Never launch a second copy.
+      scriptTasks.set(id, {
+        id, runtimeId, source, command, path, startAt, release: release === true,
+        phase: phase === 'running' ? 'unknown' : phase,
+        ...(typeof exitCode === 'number' ? { exitCode } : {}),
+        ...(releaseSkipped === true ? { releaseSkipped: true } : {}),
+      });
+    }
+  }
+
+  function validScriptPath(source: 'local' | 'remote', requested: string, path: string): boolean {
+    if (source === 'remote') return path === requested;
+    return /^content\/orca-[a-f0-9]{16}-[^/]+\.py$/i.test(path)
+      && requested === path.replace(/orca-[a-f0-9]{16}-/, '');
+  }
+
+  async function scheduleScript(orca: OrcaWorkerApi, input: unknown) {
+    const gen = authGeneration;
+    await ensureSchedulesLoaded(orca);
+    const { id, runtimeId, source, command, startAt, release, fileName, content } = asRecord(input);
+    const parsed = parsePythonCommand(command);
+    if (typeof id !== 'string' || !SCRIPT_ID.test(id) || (source !== 'local' && source !== 'remote')) {
+      return { ok: false, error: '无效的脚本任务' };
+    }
+    if (typeof runtimeId !== 'string' || !isValidEndpoint(runtimeId)) {
+      return { ok: false, error: '请为这个脚本选择运行中的容器' };
+    }
+    if (typeof command !== 'string' || !parsed) {
+      return { ok: false, error: '请输入脚本文件名或路径，例如 train.py 或 /content/test.py' };
+    }
+    if (typeof startAt !== 'number' || !Number.isSafeInteger(startAt) || startAt <= nowFn()) {
+      return { ok: false, error: '请选择未来的时间' };
+    }
+    const previous = scriptTasks.get(id);
+    if (previous?.phase === 'running' || previous?.phase === 'scheduled' || preparingScripts.has(id)
+      || releasingScheduledIds.has(runtimeId)) return { ok: false, error: '任务或容器正在使用中' };
+    if (!orca.host?.has('terminal.create') || !orca.host.has('workspace.list')) {
+      return { ok: false, error: '当前 Orca 不支持打开终端' };
+    }
+    preparingScripts.set(id, runtimeId);
+    try {
+      let path = parsed.path;
+      if (source === 'local') {
+        if (typeof fileName !== 'string' || fileName.includes('/') || path !== 'content/' + fileName || typeof content !== 'string') {
+          return { ok: false, error: '请重新选择与指令同名的本地脚本' };
+        }
+        path = 'content/orca-' + randomBytes(8).toString('hex') + '-' + fileName;
+        if (!validScriptPath(source, parsed.path, path)) return { ok: false, error: '无效的脚本文件名' };
+      }
+      if (Buffer.byteLength(pythonTerminalCommand(path, parsed, 'x'.repeat(32))) >= 4095) {
+        return { ok: false, error: '指令太长，请缩短路径或参数' };
+      }
+      if (source === 'local' && typeof content === 'string') {
+        const uploaded = await runWithRuntimeProxy(orca, runtimeId, proxy => writeColabFile({
+          fetchFn, proxyUrl: proxy.url, proxyToken: proxy.token, path, format: 'base64', content,
+        }));
+        if (!uploaded.ok) return uploaded;
+      } else {
+        const listing = await runWithRuntimeProxy(orca, runtimeId, proxy => listColabFiles({
+          fetchFn, proxyUrl: proxy.url, proxyToken: proxy.token, path: path.split('/').slice(0, -1).join('/'),
+        }));
+        if (!listing.ok) return listing;
+        if (!listing.items.some(item => item.type === 'file' && item.path === path)) {
+          return { ok: false, error: '目标容器中找不到该脚本' };
+        }
+      }
+      if (disposed || gen !== authGeneration || releasingScheduledIds.has(runtimeId) || !proxyCache.has(runtimeId)) {
+        return { ok: false, error: '容器或账户已变化，请重新选择' };
+      }
+      if (startAt <= nowFn()) return { ok: false, error: '设定时间已过，请重新选择' };
+      const task: ScriptTask = { id, runtimeId, source, command, path, startAt, release: release === true, phase: 'scheduled' };
+      scriptTasks.set(id, task);
+      try {
+        await saveScripts(orca);
+      } catch {
+        if (scriptTasks.get(id) === task) scriptTasks.delete(id);
+        return { ok: false, error: '定时任务保存失败' };
+      }
+      if (scriptTasks.get(id) !== task) return { ok: false, error: '定时任务已取消' };
+      broadcastScheduleChanged(orca);
+      return { ok: true, scriptTasks: scriptSnapshot() };
+    } finally {
+      preparingScripts.delete(id);
+      armScheduleTimer(orca);
+    }
+  }
+
+  async function cancelScript(orca: OrcaWorkerApi, input: unknown) {
+    const gen = authGeneration;
+    await ensureSchedulesLoaded(orca);
+    const { id } = asRecord(input);
+    if (typeof id !== 'string' || !SCRIPT_ID.test(id)) return { ok: false, error: '无效的任务' };
+    const task = scriptTasks.get(id);
+    if (task?.phase === 'running' || preparingScripts.has(id)) return { ok: false, error: '脚本正在运行或上传' };
+    if (task) {
+      scriptTasks.delete(id);
+      try {
+        await saveScripts(orca);
+      } catch {
+        if (!disposed && gen === authGeneration && !scriptTasks.has(id)) {
+          scriptTasks.set(id, task);
+          armScheduleTimer(orca);
+        }
+        return { ok: false, error: '取消失败，请重试' };
+      }
+      armScheduleTimer(orca);
+      broadcastScheduleChanged(orca);
+    }
+    return { ok: true, scriptTasks: scriptSnapshot() };
+  }
+
+  async function launchScript(orca: OrcaWorkerApi, task: ScriptTask, gen: number): Promise<void> {
+    task.phase = 'running';
+    broadcastScheduleChanged(orca);
+    try {
+      // Persist the transition before handing a launch ticket to another process.
+      await saveScripts(orca);
+      if (disposed || gen !== authGeneration || scriptTasks.get(task.id) !== task || task.phase !== 'running') return;
+      const result = await openRuntimeTerminal(orca, { id: task.runtimeId }, task);
+      if (result.ok) return;
+      task.error = result.error;
+    } catch (err) {
+      task.error = redactSensitiveText(err instanceof Error ? err.message : String(err));
+    }
+    if (task.phase === 'running' && scriptTasks.get(task.id) === task) {
+      task.phase = 'failed';
+      publishScriptState(orca);
+    }
+  }
+
+  function finishScript(orca: OrcaWorkerApi, task: ScriptTask, code: number | null): void {
+    if (task.phase !== 'running' || scriptTasks.get(task.id) !== task || disposed) return;
+    task.phase = code === null ? 'unknown' : code === 0 ? 'done' : 'failed';
+    if (code !== null) task.exitCode = code;
+    if (task.release && code !== null && code >= 0) {
+      const id = task.runtimeId;
+      if (releasingScheduledIds.has(id) || [...preparingScripts.values()].includes(id)
+        || [...scriptTasks.values()].some(other => other.runtimeId === id
+          && (other.phase === 'running' || other.phase === 'scheduled' || other.phase === 'unknown'))) {
+        task.releaseSkipped = true;
+      } else {
+        releasingScheduledIds.add(id);
+        void executeScheduledRelease(orca, id, authGeneration, true);
+      }
+    }
+    publishScriptState(orca);
+  }
+
   async function ensureSchedulesLoaded(orca: OrcaWorkerApi | null | undefined): Promise<void> {
     if (schedulesLoaded || !orca) return;
-    const [rawReleases, rawAutoApply] = await Promise.all([
+    const [rawReleases, rawAutoApply, rawScripts] = await Promise.all([
       orca.storage.get(STORAGE_SCHEDULED_RELEASES_KEY).catch(() => null),
       orca.storage.get(STORAGE_SCHEDULED_AUTO_APPLY_KEY).catch(() => null),
+      orca.storage.get(STORAGE_SCRIPTS_KEY).catch(() => null),
     ]);
     if (schedulesLoaded) return;
+    restoreScripts(rawScripts);
     scheduledReleasesCache = sanitizeScheduledReleases(rawReleases);
     autoApplyState = sanitizeStoredAutoApply(rawAutoApply);
     schedulesLoaded = true;
@@ -772,7 +976,10 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     autoApplyState = createIdleAutoApply();
     lastScheduleNotice = null;
     releasingScheduledIds.clear();
+    scriptTasks.clear();
+    preparingScripts.clear();
     await Promise.all([
+      saveScripts(orca).catch(() => {}),
       orca.storage.delete(STORAGE_SCHEDULED_RELEASES_KEY).catch(() => {}),
       orca.storage.delete(STORAGE_SCHEDULED_AUTO_APPLY_KEY).catch(() => {}),
     ]);
@@ -838,6 +1045,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     if (disposed) return;
     const payload: Record<string, unknown> = {
       scheduledReleases: cloneScheduledReleases(scheduledReleasesCache),
+      scriptTasks: scriptSnapshot(),
       autoApply: cloneAutoApply(autoApplyState),
     };
     if (extra?.runtimes !== undefined) payload.runtimes = extra.runtimes;
@@ -868,6 +1076,14 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   }
 
   function revokeTerminalSessionsForRuntime(id: string): void {
+    let changed = false;
+    for (const task of scriptTasks.values()) {
+      if (task.runtimeId !== id || (task.phase !== 'scheduled' && task.phase !== 'running')) continue;
+      task.phase = task.phase === 'running' ? 'unknown' : 'failed';
+      task.error = '目标容器已不可用';
+      changed = true;
+    }
+    if (changed && activeOrca) publishScriptState(activeOrca);
     proxyRefreshRetryAt.delete(id);
     runtimeTerminalMap.delete(id);
     mountedDriveIds.delete(id);
@@ -932,7 +1148,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
             const ticket = typeof body.ticket === 'string' ? body.ticket.trim() : '';
             const now = nowFn();
             for (const [k, v] of Array.from(terminalTickets.entries())) {
-              if (v.ticketExpiresAt <= now) terminalTickets.delete(k);
+              if (v.ticketExpiresAt <= now) expireTerminalTicket(orca, k, v);
             }
             const info = ticket ? terminalTickets.get(ticket) : undefined;
             if (!info) {
@@ -947,10 +1163,11 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
               refreshSecret: info.refreshSecret,
               clientAgent: COLAB_TERMINAL_CLIENT_AGENT,
               label: info.label,
+              ...(info.script ? { script: info.script } : {}),
             });
             return;
           }
-          if (reqPath === '/refresh') {
+          if (reqPath === '/refresh' || reqPath === '/script-result') {
             const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
             const secret = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
             const session = secret ? terminalSessions.get(secret) : undefined;
@@ -959,6 +1176,19 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
               return;
             }
             const body = await readLoopbackJsonBody(req);
+            if (reqPath === '/script-result') {
+              const code = body.exitCode;
+              if (!session.task || session.task.phase !== 'running' || terminalSessions.get(secret) !== session
+                || !(code === null || (typeof code === 'number' && Number.isInteger(code) && code >= -1 && code <= 255))) {
+                sendJson(res, 400, { ok: false, error: 'Invalid script result' });
+                return;
+              }
+              const task = session.task;
+              delete session.task;
+              finishScript(orca, task, code);
+              sendJson(res, 200, { ok: true });
+              return;
+            }
             const force = body.force === true;
             const id = session.runtimeId;
             let proxy = proxyCache.get(id);
@@ -1079,10 +1309,25 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     }
   }
 
+  function expireTerminalTicket(orca: OrcaWorkerApi, key: string, ticket: TerminalTicket): void {
+    terminalTickets.delete(key);
+    const session = terminalSessions.get(ticket.refreshSecret);
+    terminalSessions.delete(ticket.refreshSecret);
+    if (session?.task) finishScript(orca, session.task, -1);
+  }
+
   function armScheduleTimer(orca: OrcaWorkerApi): void {
     clearScheduleTimer();
     if (disposed || activeOrca !== orca) return;
     let earliest: number | null = null;
+    for (const task of scriptTasks.values()) {
+      if (task.phase === 'scheduled' && !preparingScripts.has(task.id) && (earliest === null || task.startAt < earliest)) {
+        earliest = task.startAt;
+      }
+    }
+    for (const ticket of terminalTickets.values()) {
+      if (ticket.script && (earliest === null || ticket.ticketExpiresAt < earliest)) earliest = ticket.ticketExpiresAt;
+    }
     for (const [id, ts] of Object.entries(scheduledReleasesCache)) {
       if (releasingScheduledIds.has(id)) continue;
       if (earliest === null || ts < earliest) earliest = ts;
@@ -1108,13 +1353,15 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     }, delay);
   }
 
-  async function executeScheduledRelease(orca: OrcaWorkerApi, id: string, gen: number): Promise<void> {
+  async function executeScheduledRelease(orca: OrcaWorkerApi, id: string, gen: number, afterScript = false): Promise<void> {
     try {
       await ensureSchedulesLoaded(orca);
       if (disposed || gen !== authGeneration) return;
-      if (!Object.prototype.hasOwnProperty.call(scheduledReleasesCache, id)) return;
-      delete scheduledReleasesCache[id];
-      await saveScheduledReleases(orca);
+      if (!afterScript) {
+        if (!Object.prototype.hasOwnProperty.call(scheduledReleasesCache, id)) return;
+        delete scheduledReleasesCache[id];
+        await saveScheduledReleases(orca);
+      }
 
       const aliases = await loadRuntimeAliases(orca);
       const runtimeName = aliases[id] || id;
@@ -1135,6 +1382,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       if (res.ok || res.status === 404 || res.notFound === true) {
         proxyCache.delete(id);
         revokeTerminalSessionsForRuntime(id);
+        if (afterScript) await removeScheduledRelease(orca, id);
         firstSeenAtMap.delete(id);
         runtimeMetaCache.delete(id);
         lastResources.delete(id);
@@ -1351,6 +1599,19 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       }
     }
 
+    for (const [key, ticket] of terminalTickets) {
+      if (ticket.ticketExpiresAt <= now) expireTerminalTicket(orca, key, ticket);
+    }
+    for (const task of scriptTasks.values()) {
+      if (task.phase !== 'scheduled' || preparingScripts.has(task.id) || task.startAt > now) continue;
+      if (now - task.startAt > AUTO_APPLY_LATE_GRACE_MS || releasingScheduledIds.has(task.runtimeId)) {
+        task.phase = 'expired';
+        publishScriptState(orca);
+      } else {
+        void launchScript(orca, task, gen);
+      }
+    }
+
     if (autoApplyState.active && !autoApplyAttemptRunning) {
       if (autoApplyState.phase === 'scheduled' && autoApplyState.startAt !== null && autoApplyState.startAt <= now) {
         const missedMs = now - autoApplyState.startAt;
@@ -1414,7 +1675,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   async function restoreSchedulesIfSignedIn(orca: OrcaWorkerApi): Promise<void> {
     await ensureSchedulesLoaded(orca);
     if (disposed || activeOrca !== orca) return;
-    if (Object.keys(scheduledReleasesCache).length === 0 && !autoApplyState.active) return;
+    if (scriptTasks.size === 0 && Object.keys(scheduledReleasesCache).length === 0 && !autoApplyState.active) return;
     const [tokens, profile] = await Promise.all([
       loadTokens(orca),
       loadProfile(orca),
@@ -2399,6 +2660,111 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     return res;
   }
 
+  async function openRuntimeTerminal(orca: OrcaWorkerApi, input: unknown, task?: ScriptTask) {
+    const obj = asRecord(input);
+    const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+    if (!id || !isValidEndpoint(id)) {
+      return { ok: false, error: 'Invalid runtime ID' };
+    }
+    if (!orca.host || !orca.host.has('terminal.create') || !orca.host.has('workspace.list')) {
+      return { ok: false, error: 'Current Orca version does not support creating terminals from plugins' };
+    }
+
+    const settings = await loadSettings(orca);
+    const auth = await ensureValidTokens(orca, settings);
+    if (!auth.tokens) {
+      return { ok: false, error: auth.error ?? 'Not signed in' };
+    }
+
+    const proxyRes = await ensureProxyCredentials(id, auth.tokens.accessToken);
+    if ('error' in proxyRes) {
+      return { ok: false, error: proxyRes.error };
+    }
+    const wsUrl = buildTerminalWsUrl(proxyRes.proxy.url);
+    if (!wsUrl) {
+      return { ok: false, error: 'Untrusted or invalid Colab proxy URL' };
+    }
+
+    // Reuse already-open terminal for this runtime if it still exists.
+    const existing = !task && runtimeTerminalMap.get(id);
+    if (existing && orca.host.has('terminal.list') && orca.host.has('terminal.focus')) {
+      const listed = await orca.host.call('terminal.list', { workspaceId: existing.workspaceId }).catch(() => null);
+      if (listed && listed.terminals.some(t => t.id === existing.terminalId)) {
+        await orca.host.call('terminal.focus', { terminalId: existing.terminalId }).catch(() => {});
+        return { ok: true, reused: true, terminalId: existing.terminalId, workspaceId: existing.workspaceId };
+      }
+      runtimeTerminalMap.delete(id);
+    }
+
+    // Always pick a local workspace so the Node client runs on this machine (never on an SSH host).
+    const wsList = await orca.host.call('workspace.list');
+    const localWorkspaces = wsList.workspaces.filter(w => w.hostId === 'local');
+    if (localWorkspaces.length === 0) {
+      return { ok: false, code: 'no_local_workspace', error: 'No local workspace is open in Orca' };
+    }
+    let targetWorkspaceId = localWorkspaces[0].id;
+    if (orca.host.has('workspace.readContext')) {
+      const ctx = await orca.host.call('workspace.readContext').catch(() => null);
+      if (ctx?.workspaceId && localWorkspaces.some(w => w.id === ctx.workspaceId)) {
+        targetWorkspaceId = ctx.workspaceId;
+      }
+    }
+
+    const aliases = await loadRuntimeAliases(orca);
+    const label = aliases[id] || id;
+    const port = await ensureTerminalBridgeServer(orca);
+    const ticket = randomBytes(24).toString('base64url');
+    const refreshSecret = randomBytes(32).toString('base64url');
+    let script: TerminalTicket['script'];
+    if (task) {
+      const parsed = parsePythonCommand(task.command);
+      if (!parsed || disposed || scriptTasks.get(task.id) !== task || task.phase !== 'running' || releasingScheduledIds.has(id)) {
+        return { ok: false, error: '任务已失效或容器正在销毁' };
+      }
+      const marker = randomBytes(16).toString('hex');
+      script = { marker, command: pythonTerminalCommand(task.path, parsed, marker) };
+    }
+    terminalTickets.set(ticket, {
+      script,
+      runtimeId: id,
+      wsUrl,
+      proxyToken: proxyRes.proxy.token,
+      expiresAt: proxyRes.proxy.expiresAt,
+      refreshSecret,
+      label,
+      ticketExpiresAt: nowFn() + TERMINAL_TICKET_TTL_MS,
+    });
+    const session: TerminalSession = { runtimeId: id, workspaceId: targetWorkspaceId, terminalId: null, task };
+    terminalSessions.set(refreshSecret, session);
+
+    const scriptPath = deps.terminalClientPath ?? fileURLToPath(new URL('./terminal-client.mjs', import.meta.url));
+    const escapedPath = scriptPath.replace(/"/g, '\\"');
+    const command = `node "${escapedPath}" --port ${port} --ticket ${ticket}`;
+    const title = task ? `Python · ${task.path.split('/').pop()} · ${label}` : `Colab · ${label}`;
+
+    try {
+      const created = await orca.host.call('terminal.create', {
+        workspaceId: targetWorkspaceId,
+        title,
+        command,
+      });
+      session.terminalId = created.terminalId;
+      if (!task) runtimeTerminalMap.set(id, { workspaceId: targetWorkspaceId, terminalId: created.terminalId });
+      if (orca.host.has('terminal.focus')) {
+        await orca.host.call('terminal.focus', { terminalId: created.terminalId }).catch(() => {});
+      }
+      armScheduleTimer(orca);
+      emitLog(orca, 'info', 'runtimes.terminal.open', { id, workspaceId: targetWorkspaceId, terminalId: created.terminalId });
+      return { ok: true, reused: false, terminalId: created.terminalId, workspaceId: targetWorkspaceId };
+    } catch (err) {
+      terminalTickets.delete(ticket);
+      terminalSessions.delete(refreshSecret);
+      const error = err instanceof Error ? err.message : String(err);
+      emitLog(orca, 'warn', 'runtimes.terminal.failed', { id, error });
+      return { ok: false, error };
+    }
+  }
+
   return function activate(orca: OrcaWorkerApi) {
     disposed = false;
     activeOrca = orca;
@@ -2446,6 +2812,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
           hardwareProfiles: cloneHardwareProfiles(hardwareProfilesRaw),
           runtimeAliases: cloneRuntimeAliases(runtimeAliasesRaw),
           scheduledReleases: hasSession ? cloneScheduledReleases(scheduledReleasesCache) : {},
+          scriptTasks: hasSession ? scriptSnapshot() : [],
           autoApply: hasSession ? cloneAutoApply(autoApplyState) : createIdleAutoApply(),
           scheduleNotice: hasSession ? lastScheduleNotice : null,
           authError: null,
@@ -2498,6 +2865,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         hardwareProfiles,
         runtimeAliases,
         scheduledReleases: auth.signedIn ? cloneScheduledReleases(scheduledReleasesCache) : {},
+        scriptTasks: auth.signedIn ? scriptSnapshot() : [],
         autoApply: auth.signedIn ? cloneAutoApply(autoApplyState) : createIdleAutoApply(),
         scheduleNotice: auth.signedIn ? lastScheduleNotice : null,
         authError: auth.error ?? null,
@@ -2542,6 +2910,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         hardwareProfiles,
         runtimeAliases,
         scheduledReleases: cloneScheduledReleases(scheduledReleasesCache),
+        scriptTasks: scriptSnapshot(),
         autoApply: cloneAutoApply(autoApplyState),
         fetchedAt,
         ...(runtimeRes.error ? { error: runtimeRes.error } : {}),
@@ -3047,100 +3416,9 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       return { ok: true, prompt };
     });
 
-    orca.panels.handle('colab.runtimes.openTerminal', async input => {
-      const obj = asRecord(input);
-      const id = typeof obj.id === 'string' ? obj.id.trim() : '';
-      if (!id || !isValidEndpoint(id)) {
-        return { ok: false, error: 'Invalid runtime ID' };
-      }
-      if (!orca.host || !orca.host.has('terminal.create') || !orca.host.has('workspace.list')) {
-        return { ok: false, error: 'Current Orca version does not support creating terminals from plugins' };
-      }
-
-      const settings = await loadSettings(orca);
-      const auth = await ensureValidTokens(orca, settings);
-      if (!auth.tokens) {
-        return { ok: false, error: auth.error ?? 'Not signed in' };
-      }
-
-      const proxyRes = await ensureProxyCredentials(id, auth.tokens.accessToken);
-      if ('error' in proxyRes) {
-        return { ok: false, error: proxyRes.error };
-      }
-      const wsUrl = buildTerminalWsUrl(proxyRes.proxy.url);
-      if (!wsUrl) {
-        return { ok: false, error: 'Untrusted or invalid Colab proxy URL' };
-      }
-
-      // Reuse already-open terminal for this runtime if it still exists.
-      const existing = runtimeTerminalMap.get(id);
-      if (existing && orca.host.has('terminal.list') && orca.host.has('terminal.focus')) {
-        const listed = await orca.host.call('terminal.list', { workspaceId: existing.workspaceId }).catch(() => null);
-        if (listed && listed.terminals.some(t => t.id === existing.terminalId)) {
-          await orca.host.call('terminal.focus', { terminalId: existing.terminalId }).catch(() => {});
-          return { ok: true, reused: true, terminalId: existing.terminalId, workspaceId: existing.workspaceId };
-        }
-        runtimeTerminalMap.delete(id);
-      }
-
-      // Always pick a local workspace so the Node client runs on this machine (never on an SSH host).
-      const wsList = await orca.host.call('workspace.list');
-      const localWorkspaces = wsList.workspaces.filter(w => w.hostId === 'local');
-      if (localWorkspaces.length === 0) {
-        return { ok: false, code: 'no_local_workspace', error: 'No local workspace is open in Orca' };
-      }
-      let targetWorkspaceId = localWorkspaces[0].id;
-      if (orca.host.has('workspace.readContext')) {
-        const ctx = await orca.host.call('workspace.readContext').catch(() => null);
-        if (ctx?.workspaceId && localWorkspaces.some(w => w.id === ctx.workspaceId)) {
-          targetWorkspaceId = ctx.workspaceId;
-        }
-      }
-
-      const aliases = await loadRuntimeAliases(orca);
-      const label = aliases[id] || id;
-      const port = await ensureTerminalBridgeServer(orca);
-      const ticket = randomBytes(24).toString('base64url');
-      const refreshSecret = randomBytes(32).toString('base64url');
-      terminalTickets.set(ticket, {
-        runtimeId: id,
-        wsUrl,
-        proxyToken: proxyRes.proxy.token,
-        expiresAt: proxyRes.proxy.expiresAt,
-        refreshSecret,
-        label,
-        ticketExpiresAt: nowFn() + TERMINAL_TICKET_TTL_MS,
-      });
-      const session: TerminalSession = { runtimeId: id, workspaceId: targetWorkspaceId, terminalId: null };
-      terminalSessions.set(refreshSecret, session);
-
-      const scriptPath = deps.terminalClientPath ?? fileURLToPath(new URL('./terminal-client.mjs', import.meta.url));
-      const escapedPath = scriptPath.replace(/"/g, '\\"');
-      const command = `node "${escapedPath}" --port ${port} --ticket ${ticket}`;
-      const title = `Colab · ${label}`;
-
-      try {
-        const created = await orca.host.call('terminal.create', {
-          workspaceId: targetWorkspaceId,
-          title,
-          command,
-        });
-        session.terminalId = created.terminalId;
-        runtimeTerminalMap.set(id, { workspaceId: targetWorkspaceId, terminalId: created.terminalId });
-        if (orca.host.has('terminal.focus')) {
-          await orca.host.call('terminal.focus', { terminalId: created.terminalId }).catch(() => {});
-        }
-        armScheduleTimer(orca);
-        emitLog(orca, 'info', 'runtimes.terminal.open', { id, workspaceId: targetWorkspaceId, terminalId: created.terminalId });
-        return { ok: true, reused: false, terminalId: created.terminalId, workspaceId: targetWorkspaceId };
-      } catch (err) {
-        terminalTickets.delete(ticket);
-        terminalSessions.delete(refreshSecret);
-        const error = err instanceof Error ? err.message : String(err);
-        emitLog(orca, 'warn', 'runtimes.terminal.failed', { id, error });
-        return { ok: false, error };
-      }
-    });
+    orca.panels.handle('colab.runtimes.openTerminal', input => openRuntimeTerminal(orca, input));
+    orca.panels.handle('colab.scripts.schedule', input => scheduleScript(orca, input));
+    orca.panels.handle('colab.scripts.cancel', input => cancelScript(orca, input));
 
     orca.panels.handle('colab.schedule.release.set', async input => {
       const obj = asRecord(input);
