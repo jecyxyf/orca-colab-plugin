@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import type { JsonValue, OrcaWorkerApi } from 'orca/worker';
 import { listenLoopback } from './loopback.ts';
 import { scheduleWriter } from './schedule-storage.ts';
+import { openPythonDialog } from './script-picker.ts';
 import {
   DEFAULT_RUNTIME, applyDueAt, autoApplySnapshot, restoreAutoApply, startAutoApply,
   type AutoApplyBatch, type AutoApplyJob,
@@ -210,15 +211,6 @@ export type WorkerDeps = {
   installSkill?: (previous: Record<string, unknown>) => Promise<Record<string, string>>;
   WebSocketImpl?: KernelWebSocketCtor;
 };
-
-// Lazy-load the platform binding so unsupported hosts can still run typed paths.
-async function openPythonDialog(title: string, directory?: string): Promise<string | null> {
-  const { AsyncFileDialog } = await import('../vendor/rfd/index.js');
-  let dialog = new AsyncFileDialog().setTitle(title).addFilter('Python', ['py']);
-  if (directory && isAbsolute(directory)) dialog = dialog.setDirectory(directory);
-  const handle = await dialog.pickFile();
-  return handle?.path() ?? null;
-}
 
 function roundRateHourly(value: number): number {
   return Math.round(value * 10_000) / 10_000;
@@ -757,7 +749,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     const existing = previousPath && localPath(previousPath);
     const directory = existing ? dirname(existing) : (await localWorkspaces(orca).catch(() => []))[0]?.path;
     const select = deps.pickLocalScript ?? openPythonDialog;
-    const selected = await select(title, directory);
+    const selected = await select(title, directory ? localPath(directory) ?? undefined : undefined);
     if (!selected) return { status: 'cancelled' };
     // Only accept the actual absolute path returned by the native chooser. Never
     // concatenate a basename with a workspace path or store a browser fakepath.

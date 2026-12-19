@@ -1,7 +1,7 @@
 {
   "name": "orca-colab-plugin",
-  "version": "0.0.2",
-  "description": "Google Colab sidebar panel for Orca.",
+  "version": "0.0.3",
+  "description": "Run Python on Google Colab from Orca. Choose a GPU or TPU, schedule scripts, monitor usage and manage remote files in a sidebar with 17 languages.",
   "private": true,
   "type": "module",
   "author": {

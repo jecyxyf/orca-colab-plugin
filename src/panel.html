@@ -1741,7 +1741,7 @@
               <a class="repo-link" href="https://github.com/jecyxyf/orca-colab-plugin"
                  target="_blank" rel="noopener noreferrer" title="GitHub · orca-colab-plugin">orca-colab-plugin</a>
             </h1>
-            <span class="version-chip">v0.0.2</span>
+            <span class="version-chip">v0.0.3</span>
           </div>
         </div>
       </div>
@@ -6264,7 +6264,7 @@
         if (!request || result?.requestId !== request.requestId) return;
         const { row, runAfter, runtimeId } = request;
         if (result.status === 'unavailable') {
-          // Keep the legacy file input available on platforms without a native binding.
+          // The browser can provide the file itself when no system picker is available.
           request.commandParts = result.commandParts;
           const input = $('script-file');
           input.value = '';
