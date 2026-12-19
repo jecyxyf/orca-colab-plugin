@@ -7,9 +7,12 @@ description: 准备或发布 orca-colab-plugin。核对版本、双语 README、
 
 按项目 AGENTS.md 确认写入范围。区分检查、改版、提交、推送、合并和发布，只执行获准的步骤。
 
-## 插件版本与验证
+## 每次先核对版本
 
-- 对照用户指定版本、分支名、`orca-plugin.json` 和 `package.json`。分支名仅作线索。改版时同步两处 `version` 和 `src/panel.html` 的 `.version-chip`，再核对面板显示。
+- 先运行 `git branch --show-current`。版本分支 `X.Y.Z` 或 `vX.Y.Z` 决定目标版本。其他分支按已确认的目标版本核对。目标不明或冲突时停止。未经明确要求，不建分支、不切分支。
+- 核对 `orca-plugin.json`、`package.json` 的 `version` 和 `src/panel.html` 的 `.version-chip`。改版时同步为 `X.Y.Z`、`X.Y.Z`、`vX.Y.Z`。
+- 运行 `orca plugin list --environment local --json` 查本机版本、来源和状态。已安装时，获准后按来源同步。当前目录安装用 `orca plugin update <plugin-key>`，开发目录用 `orca plugin dev reload <dir>`，均指定 `--environment local`。再查列表并用 `orca plugin shot <plugin-key> --panel colab --environment local` 查看真实面板版本。
+- 发布前复核以上版本和精简包内三处版本。任一不符或无法核实，停止发布。未安装则注明。
 - 若改动影响 Colab 技能打包内容，按 `skills/colab-skill/src/cli.mjs` 文件头的 esbuild 命令重建 `scripts/colab.mjs`。
 - 在完整源码目录运行 `orca plugin test .` 和 `orca plugin validate . --json`。按提交号复用已通过的 CI，等待必需检查，失败则停止发布。无工作流时如实说明。
 
@@ -40,5 +43,5 @@ description: 准备或发布 orca-colab-plugin。核对版本、双语 README、
 ## 正式发布与核对
 
 1. 核对远端提交、标签和已有发布。用 GitHub Releases API 或 `gh release create` 创建正式版，指定精简提交完整 SHA，由 GitHub 创建 `vX.Y.Z` 标签。不要移动或重建已有版本。
-2. 核对标签指向，下载并解压 Source code (zip)，比对文件清单。列出新旧正式版链接、实测字节数、KiB、差值和变化率。首发或下载失败时说明缺项，不估算。
+2. 核对 Release 标签 `vX.Y.Z` 和提交，下载并解压 Source code (zip)，比对文件清单及包内三处版本。与目标不符或未核实，不能报完成。列出新旧正式版链接、实测字节数、KiB、差值和变化率。首发或下载失败时说明缺项，不估算。
 3. 分别报告 GitHub 和 [Orca 社区目录](https://github.com/stablyai/orca-community-plugins) 的版本与收录状态，未收录时核对仓库主题 `orca-plugin` 和目录的 `status.json`。
