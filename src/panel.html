@@ -539,47 +539,6 @@
       flex: none;
     }
 
-    .auth-drive-check {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      font-size: 12.5px;
-      font-weight: 600;
-      color: var(--fg);
-      cursor: pointer;
-      user-select: none;
-      min-width: 0;
-    }
-
-    .auth-drive-check input[type="checkbox"] {
-      width: 15px;
-      height: 15px;
-      margin: 0;
-      accent-color: var(--colab-orange);
-      cursor: pointer;
-      flex: none;
-    }
-
-    .auth-drive-check.is-disabled {
-      opacity: .62;
-      cursor: not-allowed;
-    }
-
-    .auth-drive-check input[type="checkbox"]:disabled {
-      cursor: not-allowed;
-    }
-
-    .auth-in-drive-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      margin-top: 8px;
-      padding-top: 8px;
-      border-top: 1px solid var(--border);
-      min-width: 0;
-    }
-
     .group-divider {
       border-top: 1px solid var(--border);
       padding-top: 8px;
@@ -859,19 +818,6 @@
     }
 
     /* Containers group */
-    .sub-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      min-width: 0;
-    }
-
-    .sub-title {
-      font-size: 13px;
-      font-weight: 700;
-    }
-
     .container-card-list {
       display: flex;
       flex-direction: column;
@@ -1008,17 +954,6 @@
       outline: none;
     }
 
-    .container-action-warn {
-      padding: 6px 8px;
-      border-radius: 7px;
-      border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
-      background: var(--warn-soft);
-      color: var(--warn);
-      font-size: 12px;
-      line-height: 1.35;
-      overflow-wrap: anywhere;
-    }
-
     .container-actions {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1047,14 +982,6 @@
       line-height: 1.5;
       resize: vertical;
       user-select: text;
-    }
-
-    .session-cost {
-      display: inline-flex;
-      align-items: center;
-      flex: none;
-      margin-left: auto;
-      gap: 4px;
     }
 
     .session-stat {
@@ -1681,6 +1608,16 @@
       tab-size: 2;
     }
 
+    .files-question {
+      max-width: min(360px, calc(100% - 24px));
+      margin: auto;
+      overflow-wrap: anywhere;
+    }
+    .files-question:not([open]) { display: none; }
+    .files-question::backdrop { background: rgb(0 0 0 / 48%); }
+    .files-question .files-editor-head { flex-wrap: wrap; justify-content: flex-end; }
+    .files-loading-meta.is-error, #files-editor-notice { color: var(--danger); }
+
     .files-loading-view {
       justify-content: center;
       align-items: center;
@@ -1744,6 +1681,7 @@
       color: var(--muted);
       font-variant-numeric: tabular-nums;
       text-align: center;
+      overflow-wrap: anywhere;
     }
 
     .files-image-size {
@@ -1999,6 +1937,7 @@
             <span class="files-editor-name files-mono" id="files-editor-name"></span>
             <button class="btn btn-colab btn-xs" id="btn-files-save" type="button" data-i18n="files-save">保存</button>
           </div>
+          <div id="files-editor-notice" role="status" data-i18n="files-disconnected" hidden></div>
           <textarea class="files-editor-textarea files-mono" id="files-editor-textarea" spellcheck="false"></textarea>
         </div>
 
@@ -2008,8 +1947,11 @@
             <div class="files-progress-track" id="files-progress-track">
               <div class="files-progress-fill" id="files-progress-fill"></div>
             </div>
-            <div class="files-loading-meta" id="files-loading-meta"></div>
-            <button class="btn btn-secondary btn-xs" id="btn-files-loading-cancel" type="button" data-i18n="btn-cancel">取消</button>
+            <div class="files-loading-meta" id="files-loading-meta" role="status"></div>
+            <div class="files-editor-head">
+              <button class="btn btn-secondary btn-xs" id="btn-files-loading-cancel" type="button" data-i18n="btn-cancel">取消</button>
+              <button class="btn btn-colab btn-xs" id="btn-files-save-as" type="button" hidden></button>
+            </div>
           </div>
         </div>
 
@@ -2110,7 +2052,6 @@
           'btn-signout': '退出',
           'containers-title': '申请容器',
           'containers-active': '运行中容器',
-          'stat-cpu': 'CPU',
           'stat-mem': '内存',
           'stat-disk-usage': '硬盘',
           'stat-gpu': 'GPU',
@@ -2118,12 +2059,8 @@
           'stat-vram': '显存',
           'stat-not-reported': 'Colab 未提供',
           'stat-runtime': '运行时间',
-          'stat-observed': '已发现时长',
-          'stat-session-cu': '已消耗',
-          'stat-kernels': '内核',
           'containers-empty': '暂无已开启容器，可从上方开启',
           'containers-empty-worker': '暂无运行中的 Colab 容器',
-          'rt-select-title': '选择云端硬件',
           'opt-highram': '高内存模式 (High-RAM)',
           'opt-highram-desc': '为大模型微调或数据预处理分配更大内存',
           'opt-highram-free': '当前无可用付费算力，暂不支持高内存模式',
@@ -2136,9 +2073,6 @@
           'hw-unmeasured': '待实测',
           'hw-spec-pending': '启动后自动读取',
           'opt-drive': '自动挂载 Google Drive',
-          'opt-drive-desc': '勾选后打开远程终端时会自动挂载 Google Drive 到 /content/drive（首次需在浏览器点一次同意）',
-          'drive-authorized': '已授权',
-          'drive-unauthorized': '未授权（需勾选重登）',
           'btn-mount-drive': '挂载Drive',
           'btn-mounting-drive': '挂载中...',
           'btn-mounted-drive': '已挂载Drive',
@@ -2156,7 +2090,6 @@
           'auto-apply-exhausted': '已达到最大尝试次数，仍未申请到容器',
           'auto-apply-expired': '已超过启动时间 5 分钟，申请已自动取消',
           'auto-apply-halted-prefix': '已停止自动申请：',
-          'err-schedule-past': '时间必须晚于当前本机时间',
           'err-schedule-invalid': '请选择有效的本机时间',
           'label-release-at': '释放时间',
           'btn-clear-release-at': '清空释放时间',
@@ -2172,10 +2105,6 @@
           'err-no-local-workspace': '请先在 Orca 中打开一个本地工作区后再连接远程终端',
           'btn-restart': '重启内核',
           'btn-restarting': '重启中...',
-          'btn-restart-container': '重置',
-          'btn-confirm-restart-container': '确认重置',
-          'btn-restarting-container': '重置中...',
-          'warn-restart-container': '重置容器将销毁当前实例并重建，/content 文件及已安装包将被清空。',
           'btn-rename': '修改名称',
           'rename-placeholder': '输入名称（留空恢复默认）',
           'toast-rename-fail': '修改名称失败',
@@ -2203,6 +2132,15 @@
           'files-back': '返回',
           'files-download': '下载',
           'files-downloading': '下载中...',
+          'files-save-as': '另存为',
+          'files-save-retry': '重新保存',
+          'files-save-ready': '文件已就绪，点击“另存为”保存到本机。',
+          'files-unsaved': '文件有未保存的更改',
+          'files-discard': '放弃更改',
+          'files-disconnected': '容器已断开，无法保存。请先复制需要保留的内容。',
+          'files-err-exists': '同名文件或文件夹已存在，请换个名称。',
+          'files-conflict': '同名文件已存在，要覆盖原文件吗？',
+          'files-overwrite': '覆盖文件',
           'files-rename': '重命名',
           'files-delete': '删除',
           'files-confirm-delete': '确认删除',
@@ -2263,8 +2201,6 @@
           'toast-start-fail': '启动容器失败',
           'toast-restarted': '内核重启完成',
           'toast-restart-fail': '重启内核失败',
-          'toast-restarted-container': '容器重置完成',
-          'toast-restart-container-fail': '重置容器失败',
           'toast-release-fail': '释放容器失败',
           'toast-keyring-warn': 'Orca 凭据存储不可用，本次登录仅在当前会话有效',
           'err-outcome-quota': '当前账号算力额度不足或暂不支持所选配置，请更换机型或检查 CU 余额。',
@@ -2273,9 +2209,8 @@
           'err-outcome-captcha': '需要浏览器人机验证：请先在浏览器打开 Colab 网页并手动启动一次运行时，然后再回来重试。',
           'err-outcome-denylisted': '当前账号暂受 Colab 限制，无法分配运行时，请前往 Colab 网页端查看状态。',
           'err-outcome-mismatch': '规格不匹配，已自动释放容器',
-          'err-outcome-mismatch-release-failed': '规格不匹配，自动释放容器失败',
+          'err-outcome-mismatch-kept': '规格不匹配，未自动释放容器',
           'err-request-timeout': '请求超时，请稍后重试。',
-          'err-provision-timeout': '容器创建或重建响应超时，正在刷新容器列表以确认服务端状态。'
         },
         en: {
           'err-auth-title': 'Authentication error',
@@ -2292,7 +2227,6 @@
           'btn-signout': 'Sign out',
           'containers-title': 'Request Containers',
           'containers-active': 'Running Containers',
-          'stat-cpu': 'CPU',
           'stat-mem': 'RAM',
           'stat-disk-usage': 'Disk',
           'stat-gpu': 'GPU',
@@ -2300,12 +2234,8 @@
           'stat-vram': 'VRAM',
           'stat-not-reported': 'Not reported',
           'stat-runtime': 'Runtime',
-          'stat-observed': 'Observed',
-          'stat-session-cu': 'Used',
-          'stat-kernels': 'Kernels',
           'containers-empty': 'No running containers yet',
           'containers-empty-worker': 'No running Colab runtimes',
-          'rt-select-title': 'Select Hardware',
           'opt-highram': 'High-RAM Runtime',
           'opt-highram-desc': 'Allocate extra system memory for larger datasets and models',
           'opt-highram-free': 'High-RAM requires available compute units or paid accelerator access',
@@ -2318,9 +2248,6 @@
           'hw-unmeasured': 'Unmeasured',
           'hw-spec-pending': 'Detected on launch',
           'opt-drive': 'Auto-mount Google Drive',
-          'opt-drive-desc': 'Automatically mounts Google Drive to /content/drive when opening the remote terminal (first time requires browser consent)',
-          'drive-authorized': 'Granted',
-          'drive-unauthorized': 'Not granted · Re-sign in',
           'btn-mount-drive': 'Mount Drive',
           'btn-mounting-drive': 'Mounting...',
           'btn-mounted-drive': 'Drive Mounted',
@@ -2338,7 +2265,6 @@
           'auto-apply-exhausted': 'Reached max attempts without getting a runtime',
           'auto-apply-expired': 'Start cancelled because the scheduled time passed more than 5 minutes ago',
           'auto-apply-halted-prefix': 'Stopped auto apply: ',
-          'err-schedule-past': 'Time must be in the future',
           'err-schedule-invalid': 'Please select a valid local time',
           'label-release-at': 'Release time',
           'btn-clear-release-at': 'Clear release time',
@@ -2354,10 +2280,6 @@
           'err-no-local-workspace': 'Open a local workspace in Orca first to launch the remote terminal',
           'btn-restart': 'Restart kernel',
           'btn-restarting': 'Restarting...',
-          'btn-restart-container': 'Reset',
-          'btn-confirm-restart-container': 'Confirm reset',
-          'btn-restarting-container': 'Resetting...',
-          'warn-restart-container': 'Resetting the container deletes /content files and clears installed packages.',
           'btn-rename': 'Rename',
           'rename-placeholder': 'Custom name (empty to reset)',
           'toast-rename-fail': 'Failed to rename container',
@@ -2385,6 +2307,15 @@
           'files-back': 'Back',
           'files-download': 'Download',
           'files-downloading': 'Downloading...',
+          'files-save-as': 'Save as',
+          'files-save-retry': 'Retry save',
+          'files-save-ready': 'File ready. Click “Save as” to save it to your computer.',
+          'files-unsaved': 'This file has unsaved changes',
+          'files-discard': 'Discard changes',
+          'files-disconnected': 'Runtime disconnected. Copy any changes you want to keep before closing.',
+          'files-err-exists': 'A file or folder with this name already exists. Choose another name.',
+          'files-conflict': 'A file with this name already exists. Overwrite it?',
+          'files-overwrite': 'Overwrite',
           'files-rename': 'Rename',
           'files-delete': 'Delete',
           'files-confirm-delete': 'Confirm',
@@ -2445,8 +2376,6 @@
           'toast-start-fail': 'Failed to launch runtime',
           'toast-restarted': 'Kernel restart completed',
           'toast-restart-fail': 'Failed to restart kernel',
-          'toast-restarted-container': 'Container reset completed',
-          'toast-restart-container-fail': 'Failed to reset container',
           'toast-release-fail': 'Failed to release runtime',
           'toast-keyring-warn': 'Orca secret storage unavailable; sign-in stays active for this session only',
           'err-outcome-quota': 'Insufficient compute units or quota for this configuration. Try another accelerator or check your CU balance.',
@@ -2454,10 +2383,9 @@
           'err-outcome-tos': 'Colab unavailable (capacity full or Terms of Service required): open Colab web once in your browser, then retry.',
           'err-outcome-captcha': 'Browser verification required: open Colab web in your browser and start a runtime once, then retry.',
           'err-outcome-denylisted': 'This account is currently restricted from Colab allocation. Check your status in Colab web.',
-          'err-outcome-mismatch': 'Runtime spec mismatch; auto-released container',
-          'err-outcome-mismatch-release-failed': 'Runtime spec mismatch; auto-release failed',
+          'err-outcome-mismatch': 'The runtime did not match the request and was released.',
+          'err-outcome-mismatch-kept': 'The runtime did not match the request. It was not automatically released.',
           'err-request-timeout': 'Request timed out. Please try again.',
-          'err-provision-timeout': 'Container provisioning timed out; refreshing the container list to check server state.'
         }
       };
 
@@ -2621,13 +2549,11 @@
       ];
 
       const hasWorkerBridge = typeof orca?.plugin?.request === 'function';
-      const DRIVE_FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
       const PAID_ACCEL_IDS = new Set(['L4', 'A100', 'G4', 'H100', 'V6E1']);
       const BYTES_PER_GB = 1024 ** 3;
       const RESOURCE_POLL_MS = 3000;
       const RUNTIME_LIST_POLL_MS = 30000;
       const RUNTIME_ASSIGN_TIMEOUT_MS = 60_000;
-      const RUNTIME_PROVISION_IPC_TIMEOUT_MS = 95_000;
       const AUTO_APPLY_DEFAULT_INTERVAL_SEC = 180;
       const AUTO_APPLY_MIN_INTERVAL_SEC = 10;
       const AUTO_APPLY_MAX_INTERVAL_SEC = 3600;
@@ -2638,9 +2564,8 @@
       const PANEL_SNAPSHOT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
       const COLAB_URL_PREFIX = 'https://colab.research.google.com/';
       const FILE_MAX_BYTES = 30 * 1024 * 1024;
-      const FILE_TEXT_MAX_BYTES = FILE_MAX_BYTES;
-      const FILE_UPLOAD_MAX_BYTES = FILE_MAX_BYTES;
-      const FILE_TRANSFER_IPC_TIMEOUT_MS = 120_000;
+      // Orca's default is 30s. Kernel consent and file transfers may take longer.
+      const LONG_REQUEST_TIMEOUT_MS = 120_000;
       const IMAGE_PREVIEW_MIME_BY_EXT = {
         '.png': 'image/png',
         '.jpg': 'image/jpeg',
@@ -2671,7 +2596,6 @@
         userEmail: hasWorkerBridge ? '' : 'jecy.demo@gmail.com',
         authPending: false,
         pendingAuthUrl: null,
-        driveAuthorized: !hasWorkerBridge,
         connectivityOk: hasWorkerBridge ? null : true,
         connectivityChecking: false,
         accountError: null,
@@ -2706,13 +2630,10 @@
         editingRuntimeId: null,
         editingRuntimeDraft: '',
         renamingRuntimeIds: new Set(),
-        nextContainerSeq: 1,
         containers: [],
         resourcesById: Object.create(null),
         pendingReleaseIds: new Set(),
-        pendingRestartContainerIds: new Set(),
         restartingIds: new Set(),
-        restartingContainerIds: new Set(),
         releasingIds: new Set(),
         openingTerminalIds: new Set(),
         mountingDriveIds: new Set(),
@@ -2746,7 +2667,7 @@
       const filesTabs = new Map(); // containerId -> files tab state
       let activePanelTab = CONTAINERS_TAB_ID;
       let lastRenderedFilesTab = null;
-      let filesUploadTarget = null; // { containerId, dir }
+      let filesUploadTarget = null; // { tab, dir }
       let filesReadReqCounter = 0;
 
       function createFilesTab(containerId) {
@@ -2755,25 +2676,15 @@
           rootPath: '',
           expandedPaths: new Set(),
           childrenByPath: new Map(),
-          loadingPaths: new Set(),
+          loadingPaths: new Map(), // path -> current list request
           errorByPath: new Map(),
           selectedPath: null,
-          inlineCreate: null, // { mode: 'file' | 'directory', parent, draft }
-          creating: false,
-          renamingPath: null,
-          renameDraft: '',
-          renaming: false,
-          focusRename: false,
-          pendingDeletePath: null,
-          deleting: false,
-          downloadingPath: null,
-          openingPath: null,
+          action: null, // { kind, item, parent, draft, focus, busy }
+          question: null,
           uploading: false,
-          loading: null, // { requestId, path, name, kind, loaded, total, controller, cancelled }
-          editingFile: null, // { path, name, originalContent, content, isNotebook, saving, savedOnce }
-          viewingImage: null, // { path, name, mimeType, size, bytes, objectUrl, loadFailed }
-          reqSeq: 0,
-          reqSeqByPath: new Map(),
+          loading: null, // One read per tab. Keep downloaded bytes until saved or cancelled.
+          editingFile: null,
+          viewingImage: null,
           scrollTop: 0
         };
       }
@@ -2867,13 +2778,6 @@
           && d.getMonth() === now.getMonth()
           && d.getDate() === now.getDate();
         return sameDay ? hm : `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm}`;
-      }
-
-      function formatSessionCost(c, nowMs) {
-        if (c.freeTier) return formatCu(0);
-        const elapsedHours = Math.max(0, (nowMs - (c.startedAt ?? nowMs)) / 3600000);
-        const spent = (Number(c.rateHourly) || 0) * elapsedHours;
-        return formatCu(spent);
       }
 
       const t = key => (I18N[state.lang] && I18N[state.lang][key]) || I18N.zh[key] || key;
@@ -3000,10 +2904,6 @@
         $('btn-signin').textContent = state.authPending ? t('btn-signin-open') : t('btn-signin');
         $('btn-signout').title = t('signout-hint');
         $('btn-auth-cancel').hidden = !state.authPending;
-      }
-
-      function applyAuthScopes(scopes) {
-        state.driveAuthorized = Array.isArray(scopes) && scopes.includes(DRIVE_FILE_SCOPE);
       }
 
       function applyAccountInfo(account) {
@@ -3136,7 +3036,6 @@
         try {
           const safeResources = {};
           for (const c of state.containers) {
-            if (!c.isRemote) continue;
             const entry = state.resourcesById[c.id];
             if (!entry || typeof entry !== 'object' || typeof entry.error === 'string') continue;
             safeResources[c.id] = {
@@ -3159,7 +3058,6 @@
             savedAt: Date.now(),
             signedIn: true,
             userEmail: state.userEmail,
-            driveAuthorized: Boolean(state.driveAuthorized),
             settings: {
               authMode: state.authMode,
               customClientId: state.customClientId,
@@ -3176,7 +3074,7 @@
               consumptionRateHourly: state.consumptionRateHourly,
               assignmentsCount: state.assignmentsCount
             },
-            runtimes: state.containers.filter(c => c.isRemote).map(c => ({
+            runtimes: state.containers.map(c => ({
               id: c.id,
               accelerator: c.accelerator,
               variant: c.variant,
@@ -3212,7 +3110,6 @@
           if (typeof snap.userEmail !== 'string' || !snap.userEmail.trim()) return false;
           applySavedSettings(snap.settings);
           state.userEmail = snap.userEmail;
-          state.driveAuthorized = Boolean(snap.driveAuthorized);
           applyAccountInfo(snap.account);
           applyHardwareProfiles(snap.hardwareProfiles);
           applyRuntimeAliases(snap.runtimeAliases);
@@ -3270,11 +3167,6 @@
       }
 
       function computeContainerCost(c, hwObj, nowMs) {
-        if (!c.isRemote) {
-          if (c.freeTier) return 0;
-          const elapsedHours = Math.max(0, (nowMs - (c.startedAt ?? nowMs)) / 3600000);
-          return (Number(c.rateHourly) || 0) * elapsedHours;
-        }
         if (c.firstSeenAt == null) return null;
         const info = getEffectiveRemoteRate(c, hwObj);
         if (!info) return null;
@@ -3347,7 +3239,7 @@
           renderContainers();
           return;
         }
-        if (!hasWorkerBridge || !c.isRemote) {
+        if (!hasWorkerBridge) {
           if (trimmed) state.runtimeAliases[id] = trimmed;
           else delete state.runtimeAliases[id];
           renderContainers();
@@ -3601,9 +3493,7 @@
           showError(t('auto-apply-expired'));
         } else if (notice.kind === 'auto-apply-fatal') {
           if (notice.outcome === 'timeout' || isAbortOrTimeoutMessage(detail)) return;
-          const outcomeText = notice.outcome
-            ? formatRuntimeOutcomeError({ outcome: notice.outcome, error: detail }, 'toast-start-fail')
-            : detail;
+          const outcomeText = notice.outcome ? formatRuntimeOutcomeError(notice, detail) : detail;
           const msg = outcomeText ? `${t('auto-apply-halted-prefix')}${outcomeText}` : t('toast-auto-apply-stopped');
           showError(msg);
         } else if (notice.kind === 'auto-apply-exhausted') {
@@ -3767,44 +3657,6 @@
         renderAutoApplyControls(displayHw);
       }
 
-      const CONTAINER_METRICS = [
-        { key: 'cpu', labelKey: 'stat-cpu', fillCls: 'info' },
-        { key: 'mem', labelKey: 'stat-mem', fillCls: 'ok' },
-        { key: 'disk', labelKey: 'stat-disk-usage', fillCls: '' },
-        { key: 'accel', labelKey: 'stat-gpu', fillCls: '' }
-      ];
-
-      function formatMetricDetail(c, hwObj, key, pct) {
-        if (!hwObj) return '';
-        const hi = Boolean(c.highRam && hwObj.supportsHighRam);
-        if (key === 'cpu') {
-          const total = hi ? hwObj.vcpuHi : hwObj.vcpuStd;
-          if (total == null) return '';
-          const used = (total * pct) / 100;
-          const unit = state.lang === 'zh' ? '核' : 'vCPU';
-          return `${used.toFixed(1)} / ${total} ${unit}`;
-        }
-        if (key === 'mem') {
-          const total = hi ? hwObj.memHi : hwObj.memStd;
-          if (total == null) return '';
-          const used = (total * pct) / 100;
-          return `${used.toFixed(1)} / ${total.toFixed(1)} GB`;
-        }
-        if (key === 'disk') {
-          const total = hi ? hwObj.diskHi : hwObj.diskStd;
-          if (total == null) return '';
-          const used = Math.round((total * pct) / 100);
-          return `${used} / ${total} GB`;
-        }
-        if (key === 'accel') {
-          const total = hi ? hwObj.accelMemHi : hwObj.accelMemStd;
-          if (total == null) return '';
-          const used = (total * pct) / 100;
-          return `${used.toFixed(1)} / ${total.toFixed(1)} GB`;
-        }
-        return '';
-      }
-
       function normalizeAccelerator(raw) {
         const upper = String(raw ?? '').trim().toUpperCase();
         return Object.prototype.hasOwnProperty.call(KNOWN_ACCEL_MAP, upper) ? KNOWN_ACCEL_MAP[upper] : upper;
@@ -3840,8 +3692,12 @@
           firstSeenAt,
           colabUrl,
           memKind,
-          isRemote: true
         };
+      }
+
+      function runtimeActions() {
+        return [state.pendingReleaseIds, state.restartingIds, state.releasingIds, state.mountingDriveIds,
+          state.mountedDriveIds, state.renamingRuntimeIds, state.openingTerminalIds];
       }
 
       function syncRuntimes(runtimes) {
@@ -3861,26 +3717,8 @@
         for (const key of Object.keys(state.resourcesById)) {
           if (!seen.has(key)) delete state.resourcesById[key];
         }
-        for (const id of Array.from(state.pendingReleaseIds)) {
-          if (!seen.has(id)) state.pendingReleaseIds.delete(id);
-        }
-        for (const id of Array.from(state.pendingRestartContainerIds)) {
-          if (!seen.has(id)) state.pendingRestartContainerIds.delete(id);
-        }
-        for (const id of Array.from(state.restartingIds)) {
-          if (!seen.has(id)) state.restartingIds.delete(id);
-        }
-        for (const id of Array.from(state.restartingContainerIds)) {
-          if (!seen.has(id)) state.restartingContainerIds.delete(id);
-        }
-        for (const id of Array.from(state.releasingIds)) {
-          if (!seen.has(id)) state.releasingIds.delete(id);
-        }
-        for (const id of Array.from(state.mountingDriveIds)) {
-          if (!seen.has(id)) state.mountingDriveIds.delete(id);
-        }
-        for (const id of Array.from(state.mountedDriveIds)) {
-          if (!seen.has(id)) state.mountedDriveIds.delete(id);
+        for (const ids of runtimeActions()) {
+          for (const id of ids) if (!seen.has(id)) ids.delete(id);
         }
         if (state.pendingDriveConsent && !seen.has(state.pendingDriveConsent.runtimeId)) {
           state.pendingDriveConsent = null;
@@ -3921,6 +3759,59 @@
           btn.classList.toggle('is-spinning', loading);
           btn.setAttribute('aria-busy', String(loading));
         }
+      }
+
+      function runtimeDuration(c, now) {
+        return c.firstSeenAt == null ? '—' : formatDuration(now - c.firstSeenAt);
+      }
+
+      function renderMetrics(id, memKind) {
+        const metricsEl = createEl('div', 'container-metrics');
+        const entry = state.resourcesById[id];
+        const snap = entry && !entry.error ? entry : null;
+        function appendUsage(label, used, total, fillCls, title = '') {
+          const known = isFinitePos(total) && isFiniteNonNeg(used);
+          const pct = known ? clampPct(used / total * 100) : 0;
+          metricsEl.appendChild(buildMetricBox({
+            label: title ? label + ' (' + title + ')' : label,
+            valText: known ? pct + '%' : '—',
+            detailText: known ? formatGb(used) + ' / ' + formatGb(total) + ' GB' : '',
+            pct, fillCls, title
+          }));
+        }
+        const disk = typeof snap?.diskLabel === 'string' ? snap.diskLabel.trim() : '';
+        appendUsage(t('stat-mem'), snap?.memoryUsedBytes, snap?.memoryTotalBytes, 'ok');
+        appendUsage(t('stat-disk-usage'), snap?.diskUsedBytes, snap?.diskTotalBytes, '', disk);
+        if (snap && Array.isArray(snap.gpus) && snap.gpus.length > 0) {
+          for (const gpu of snap.gpus) {
+            if (!gpu || typeof gpu !== 'object') continue;
+            const gpuName = typeof gpu.name === 'string' && gpu.name.trim() ? gpu.name.trim() : t('stat-gpu');
+            const utilPct = formatUtilPct(gpu.gpuUtilization);
+            const hasVram = isFinitePos(gpu.memoryTotalBytes) && isFiniteNonNeg(gpu.memoryUsedBytes);
+            const vramPct = hasVram ? clampPct((gpu.memoryUsedBytes / gpu.memoryTotalBytes) * 100) : null;
+            const headlinePct = utilPct != null ? utilPct : vramPct;
+            const vramDetail = hasVram
+              ? `${formatGb(gpu.memoryUsedBytes)} / ${formatGb(gpu.memoryTotalBytes)} GB ${t('stat-vram')}`
+              : '';
+            metricsEl.appendChild(buildMetricBox({
+              label: gpuName,
+              valText: headlinePct != null ? `${headlinePct}%` : '—',
+              detailText: vramDetail,
+              pct: headlinePct != null ? headlinePct : 0,
+              fillCls: '',
+              title: gpuName
+            }));
+          }
+        } else if (memKind != null) {
+          metricsEl.appendChild(buildMetricBox({
+            label: memKind === 'hbm' ? t('stat-hbm') : t('stat-gpu'),
+            valText: '—',
+            detailText: memKind === 'hbm' ? t('stat-not-reported') : '',
+            pct: 0,
+            fillCls: ''
+          }));
+        }
+        return metricsEl;
       }
 
       function renderContainers(options = {}) {
@@ -3997,20 +3888,9 @@
           card.dataset.containerId = c.id;
 
           const hwObj = getCatalogHardware().find(h => h.id === c.hwId) || HARDWARE.find(h => h.id === c.hwId) || null;
-          let rateText = '';
-          let rateEstimated = false;
-          if (c.isRemote) {
-            const rateInfo = getEffectiveRemoteRate(c, hwObj);
-            if (rateInfo) {
-              rateText = formatRate(rateInfo.rate);
-              rateEstimated = !rateInfo.exact;
-            }
-          } else {
-            const rateNum = c.rateHourly ?? (hwObj ? (c.highRam && hwObj.supportsHighRam ? hwObj.rateHiNum : hwObj.rateStdNum) : null);
-            rateText = c.freeTier
-              ? formatRate(0)
-              : (rateNum != null ? formatRate(rateNum) : '');
-          }
+          const rateInfo = getEffectiveRemoteRate(c, hwObj);
+          const rateText = rateInfo ? formatRate(rateInfo.rate) : '';
+          const rateEstimated = rateInfo && !rateInfo.exact;
           const memKind = c.memKind ?? hwObj?.memKind ?? null;
 
           // Header: row 1 ([name] ... [type]), row 2 (rate ... cost)
@@ -4071,7 +3951,7 @@
             renameBtn.dataset.action = 'rename';
             renameBtn.title = t('btn-rename');
             renameBtn.setAttribute('aria-label', t('btn-rename'));
-            renameBtn.disabled = state.renamingRuntimeIds.has(c.id) || state.releasingIds.has(c.id) || state.restartingContainerIds.has(c.id);
+            renameBtn.disabled = state.renamingRuntimeIds.has(c.id) || state.releasingIds.has(c.id);
             renameBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>';
             renameBtn.addEventListener('click', () => {
               state.editingRuntimeId = c.id;
@@ -4099,9 +3979,7 @@
             if (rateEstimated) rateEl.title = state.lang === 'zh' ? '默认估算费率' : 'Estimated hourly rate';
             hardware.appendChild(rateEl);
           }
-          const costText = c.isRemote
-            ? formatRemoteSessionCost(c, hwObj, nowMs)
-            : formatSessionCost(c, nowMs);
+          const costText = formatRemoteSessionCost(c, hwObj, nowMs);
           const costVal = createEl('span', 'session-stat-val cu', costText);
           costVal.dataset.role = 'cost';
           costVal.title = state.lang === 'zh' ? '按运行时长和费率估算' : 'Estimated from runtime and hourly rate';
@@ -4113,120 +3991,19 @@
           // Session duration
           const rtBox = createEl('div', 'session-stat');
           rtBox.appendChild(createEl('span', 'session-stat-label', t('stat-runtime')));
-          const rtText = c.isRemote
-            ? (c.firstSeenAt != null ? formatDuration(nowMs - c.firstSeenAt) : '—')
-            : formatDuration(nowMs - (c.startedAt ?? nowMs));
+          const rtText = runtimeDuration(c, nowMs);
           const rtVal = createEl('span', 'session-stat-val', rtText);
           rtVal.dataset.role = 'runtime';
           rtBox.appendChild(rtVal);
           card.appendChild(rtBox);
 
-          // Metrics
-          const metricsEl = createEl('div', 'container-metrics');
-          if (c.isRemote) {
-            const resEntry = state.resourcesById[c.id];
-            const resErr = resEntry && typeof resEntry === 'object' && typeof resEntry.error === 'string' ? resEntry.error : null;
-            const snap = resEntry && typeof resEntry === 'object' && !resErr ? resEntry : null;
-
-            // RAM (CPU is not exposed by Colab /api/colab/resources, so omit it)
-            if (snap && isFinitePos(snap.memoryTotalBytes) && isFiniteNonNeg(snap.memoryUsedBytes)) {
-              const pct = clampPct((snap.memoryUsedBytes / snap.memoryTotalBytes) * 100);
-              metricsEl.appendChild(buildMetricBox({
-                label: t('stat-mem'),
-                valText: `${pct}%`,
-                detailText: `${formatGb(snap.memoryUsedBytes)} / ${formatGb(snap.memoryTotalBytes)} GB`,
-                pct,
-                fillCls: 'ok'
-              }));
-            } else {
-              metricsEl.appendChild(buildMetricBox({
-                label: t('stat-mem'),
-                valText: '—',
-                detailText: '',
-                pct: 0,
-                fillCls: 'ok'
-              }));
-            }
-
-            // Disk
-            const diskLabel = snap && typeof snap.diskLabel === 'string' && snap.diskLabel.trim()
-              ? snap.diskLabel.trim()
-              : '';
-            if (snap && isFinitePos(snap.diskTotalBytes) && isFiniteNonNeg(snap.diskUsedBytes)) {
-              const pct = clampPct((snap.diskUsedBytes / snap.diskTotalBytes) * 100);
-              metricsEl.appendChild(buildMetricBox({
-                label: diskLabel ? `${t('stat-disk-usage')} (${diskLabel})` : t('stat-disk-usage'),
-                valText: `${pct}%`,
-                detailText: `${formatGb(snap.diskUsedBytes)} / ${formatGb(snap.diskTotalBytes)} GB`,
-                pct,
-                fillCls: '',
-                title: diskLabel || undefined
-              }));
-            } else {
-              metricsEl.appendChild(buildMetricBox({
-                label: diskLabel ? `${t('stat-disk-usage')} (${diskLabel})` : t('stat-disk-usage'),
-                valText: '—',
-                detailText: '',
-                pct: 0,
-                fillCls: '',
-                title: diskLabel || undefined
-              }));
-            }
-
-            // GPUs / HBM
-            if (snap && Array.isArray(snap.gpus) && snap.gpus.length > 0) {
-              for (const gpu of snap.gpus) {
-                if (!gpu || typeof gpu !== 'object') continue;
-                const gpuName = typeof gpu.name === 'string' && gpu.name.trim() ? gpu.name.trim() : t('stat-gpu');
-                const utilPct = formatUtilPct(gpu.gpuUtilization);
-                const hasVram = isFinitePos(gpu.memoryTotalBytes) && isFiniteNonNeg(gpu.memoryUsedBytes);
-                const vramPct = hasVram ? clampPct((gpu.memoryUsedBytes / gpu.memoryTotalBytes) * 100) : null;
-                const headlinePct = utilPct != null ? utilPct : vramPct;
-                const vramDetail = hasVram
-                  ? `${formatGb(gpu.memoryUsedBytes)} / ${formatGb(gpu.memoryTotalBytes)} GB ${t('stat-vram')}`
-                  : '';
-                metricsEl.appendChild(buildMetricBox({
-                  label: gpuName,
-                  valText: headlinePct != null ? `${headlinePct}%` : '—',
-                  detailText: vramDetail,
-                  pct: headlinePct != null ? headlinePct : 0,
-                  fillCls: '',
-                  title: gpuName
-                }));
-              }
-            } else if (memKind != null) {
-              metricsEl.appendChild(buildMetricBox({
-                label: memKind === 'hbm' ? t('stat-hbm') : t('stat-gpu'),
-                valText: '—',
-                detailText: memKind === 'hbm' ? t('stat-not-reported') : '',
-                pct: 0,
-                fillCls: ''
-              }));
-            }
-          } else {
-            const metrics = CONTAINER_METRICS.filter(m => m.key !== 'accel' || (memKind != null && c.accel != null));
-            for (const m of metrics) {
-              const pct = clampPct(Number(c[m.key]) || 0);
-              const detail = formatMetricDetail(c, hwObj, m.key, pct);
-              const labelKey = m.key === 'accel' && memKind === 'hbm' ? 'stat-hbm' : m.labelKey;
-              metricsEl.appendChild(buildMetricBox({
-                label: t(labelKey),
-                valText: `${pct}%`,
-                detailText: detail,
-                pct,
-                fillCls: m.fillCls
-              }));
-            }
-          }
-          card.appendChild(metricsEl);
+          card.appendChild(renderMetrics(c.id, memKind));
 
           // Actions
           const isRestarting = state.restartingIds.has(c.id);
-          const isRestartingContainer = state.restartingContainerIds.has(c.id);
           const isReleasing = state.releasingIds.has(c.id);
-          const isBusy = isRestarting || isRestartingContainer || isReleasing;
+          const isBusy = isRestarting || isReleasing;
           const isPendingRelease = state.pendingReleaseIds.has(c.id);
-          const isPendingRestartContainer = state.pendingRestartContainerIds.has(c.id);
 
           const actions = createEl('div', 'container-actions');
           actions.setAttribute('role', 'group');
@@ -4238,7 +4015,7 @@
           driveBtn.dataset.action = 'mount-drive';
           driveBtn.disabled = isBusy || state.mountingDriveIds.has(c.id);
           driveBtn.addEventListener('click', () => {
-            if (!c.isRemote || !hasWorkerBridge) {
+            if (!hasWorkerBridge) {
               showToast(state.lang === 'zh' ? `界面预览：将挂载 Drive ${c.id}` : `UI preview: would mount Drive for ${c.id}`);
               return;
             }
@@ -4249,11 +4026,9 @@
           const openBtn = createEl('button', 'btn btn-colab', t('btn-open-colab'));
           openBtn.type = 'button';
           openBtn.dataset.action = 'open-colab';
-          if (isRestartingContainer || isReleasing || state.openingTerminalIds.has(c.id)) {
-            openBtn.disabled = true;
-          }
+          openBtn.disabled = isReleasing || state.openingTerminalIds.has(c.id);
           openBtn.addEventListener('click', () => {
-            if (!c.isRemote || !hasWorkerBridge) {
+            if (!hasWorkerBridge) {
               showToast(state.lang === 'zh' ? `界面预览：将打开远程终端 ${c.id}` : `UI preview: would open terminal for ${c.id}`);
               return;
             }
@@ -4284,9 +4059,9 @@
           const webBtn = createEl('button', 'btn btn-colab', t('btn-open-web'));
           webBtn.type = 'button';
           webBtn.dataset.action = 'open-web';
-          webBtn.disabled = isRestartingContainer || isReleasing || (c.isRemote && !isSafeColabUrl(c.colabUrl));
+          webBtn.disabled = isReleasing || !isSafeColabUrl(c.colabUrl);
           webBtn.addEventListener('click', () => {
-            if (!c.isRemote || !hasWorkerBridge) {
+            if (!hasWorkerBridge) {
               showToast(state.lang === 'zh' ? `界面预览：将在浏览器打开 ${c.id}` : `UI preview: would open ${c.id} in browser`);
               return;
             }
@@ -4317,9 +4092,9 @@
           filesBtn.type = 'button';
           filesBtn.dataset.action = 'open-files';
           filesBtn.setAttribute('aria-controls', 'view-files');
-          filesBtn.disabled = isRestartingContainer || isReleasing;
+          filesBtn.disabled = isReleasing;
           filesBtn.addEventListener('click', () => {
-            if (!c.isRemote || !hasWorkerBridge) {
+            if (!hasWorkerBridge) {
               showToast(state.lang === 'zh' ? `界面预览：将打开文件管理 ${c.id}` : `UI preview: would open files for ${c.id}`);
               return;
             }
@@ -4411,8 +4186,7 @@
             }
             toggleSchedBtn.disabled = true;
             try {
-              if (isScheduledRelease) await handleClearScheduledRelease(c.id);
-              else await handleSaveScheduledRelease(c.id, schedInput.value);
+              await editScheduledRelease(c.id, isScheduledRelease ? null : schedInput.value);
             } finally {
               if (toggleSchedBtn.isConnected) toggleSchedBtn.disabled = false;
             }
@@ -4438,7 +4212,7 @@
           dirInput.spellcheck = false;
           dirInput.placeholder = '/content';
           dirInput.value = harnessDirs.get(c.id) ?? '';
-          dirInput.disabled = isBusy || copyingHarnessId === c.id || !c.isRemote || !hasWorkerBridge;
+          dirInput.disabled = isBusy || copyingHarnessId === c.id || !hasWorkerBridge;
           dirInput.addEventListener('input', () => {
             harnessDirs.set(c.id, dirInput.value);
             if (manualHarnessPrompt?.id === c.id) {
@@ -4453,7 +4227,7 @@
           harnessBtn.type = 'button';
           harnessBtn.dataset.action = 'copy-harness';
           harnessBtn.prepend(createSvgIcon(FILE_ICON_PATHS.copy));
-          harnessBtn.disabled = isBusy || copyingHarnessId !== null || !c.isRemote || !hasWorkerBridge;
+          harnessBtn.disabled = isBusy || copyingHarnessId !== null || !hasWorkerBridge;
           harnessBtn.addEventListener('click', () => void copyHarnessPrompt(c.id));
           harnessActions.appendChild(harnessBtn);
 
@@ -4486,106 +4260,45 @@
         }
       }
 
-      function applyRuntimeActionSync(res, options = {}) {
-        const removeId = options.removeId || '';
-        const oldId = options.oldId || '';
-        let synced = false;
-        if (res?.account && typeof res.account === 'object') {
-          applyAccountInfo(res.account);
-          synced = true;
-        }
-        if (res?.hardwareProfiles && typeof res.hardwareProfiles === 'object') {
-          if (applyHardwareProfiles(res.hardwareProfiles)) {
-            synced = true;
-          }
-        }
-        if (res?.runtimeAliases && typeof res.runtimeAliases === 'object') {
-          applyRuntimeAliases(res.runtimeAliases);
-        }
+      function applyRuntimeActionSync(res, removeId) {
         applyScheduleState(res);
+        if (res?.account) applyAccountInfo(res.account);
+        if (res?.hardwareProfiles) applyHardwareProfiles(res.hardwareProfiles);
+        if (res?.runtimeAliases) applyRuntimeAliases(res.runtimeAliases);
         if (Array.isArray(res?.runtimes)) {
           syncRuntimes(res.runtimes);
-          synced = true;
-        } else if (res?.runtime && typeof res.runtime === 'object') {
-          const mappedNew = mapRuntimeSummary(res.runtime);
-          if (mappedNew.id) {
-            const base = state.containers.filter(item =>
-              item.id !== mappedNew.id && item.id !== removeId && item.id !== oldId
-            );
-            syncRuntimes([res.runtime, ...base]);
-            synced = true;
-          }
-        } else if (options.removeMissing) {
-          state.containers = state.containers.filter(item =>
-            item.id !== removeId && item.id !== oldId
-          );
-          if (isSignedIn()) {
-            state.preview = state.containers.length ? 'running' : 'idle';
-          }
-          synced = true;
-        }
-        if (synced) {
-          syncPollingTimers();
-          renderHardware();
-          renderStatusAndCards();
-          savePanelSnapshot();
-        }
-        return synced;
+        } else if (removeId) {
+          state.containers = state.containers.filter(c => c.id !== removeId);
+          state.preview = state.containers.length ? 'running' : 'idle';
+        } else if (!res?.account && !res?.hardwareProfiles && !res?.runtimeAliases) return;
+        syncPollingTimers();
+        renderHardware();
+        renderStatusAndCards();
+        savePanelSnapshot();
       }
 
-      function isTimeoutError(err) {
-        return isAbortOrTimeoutError(err);
-      }
-
-      function formatRequestError(err, timeoutKey = 'err-request-timeout') {
-        if (isTimeoutError(err)) {
-          return t(timeoutKey);
-        }
-        if (err instanceof Error && err.message) return err.message;
-        if (err && typeof err === 'object' && typeof err.message === 'string' && err.message.trim()) {
-          return err.message.trim();
-        }
-        return String(err);
+      function formatRequestError(err) {
+        if (isAbortOrTimeoutError(err)) return t('err-request-timeout');
+        return typeof err?.message === 'string' && err.message.trim() ? err.message.trim() : String(err);
       }
 
       function hasActiveRuntimeMutation() {
         return Boolean(
           state.autoApply.pending ||
           state.restartingIds.size > 0 ||
-          state.restartingContainerIds.size > 0 ||
           state.releasingIds.size > 0
         );
       }
 
-      function formatRuntimeOutcomeError(res, fallbackKey) {
-        const outcome = typeof res?.outcome === 'string' ? res.outcome : '';
-        if (outcome === 'mismatch' || res?.released === true) {
-          const detail = typeof res?.mismatchReason === 'string' && res.mismatchReason.trim()
-            ? res.mismatchReason.trim()
-            : (typeof res?.error === 'string' ? res.error.trim() : '');
-          const base = res?.released === false
-            ? t('err-outcome-mismatch-release-failed')
-            : t('err-outcome-mismatch');
+      function formatRuntimeOutcomeError({ outcome, released }, detail) {
+        if (outcome === 'mismatch') {
+          const base = t(released ? 'err-outcome-mismatch' : 'err-outcome-mismatch-kept');
           return detail ? `${base} (${detail})` : base;
         }
-        if (outcome === 'captcha' || res?.shouldPromptRecaptcha === true) {
-          return t('err-outcome-captcha');
+        if (['captcha', 'tos', 'too_many', 'quota', 'denylisted'].includes(outcome)) {
+          return t('err-outcome-' + outcome.replace('_', '-'));
         }
-        if (outcome === 'tos') {
-          return t('err-outcome-tos');
-        }
-        if (outcome === 'too_many') {
-          return t('err-outcome-too-many');
-        }
-        if (outcome === 'quota') {
-          return t('err-outcome-quota');
-        }
-        if (outcome === 'denylisted') {
-          return t('err-outcome-denylisted');
-        }
-        if (typeof res?.error === 'string' && res.error.trim()) return res.error.trim();
-        if (typeof res?.message === 'string' && res.message.trim()) return res.message.trim();
-        return t(fallbackKey);
+        return detail || t('toast-start-fail');
       }
 
       async function handleAutoApplyClick() {
@@ -4615,10 +4328,7 @@
             showError(t('err-schedule-invalid'));
             return;
           }
-          if (startAt !== null && startAt <= Date.now()) {
-            showError(t('err-schedule-past'));
-            return;
-          }
+          if (startAt !== null && startAt <= Date.now()) return;
           payload = {
             hw: hwObj.id,
             highRam: effectiveHighRam(hwObj),
@@ -4639,7 +4349,7 @@
           if (epoch !== authSessionEpoch) return;
           applyScheduleState(res);
           if (!res?.ok) {
-            showError(res?.code === 'past_time' ? t('err-schedule-past') : (res?.error || t('toast-start-fail')));
+            if (res?.code !== 'past_time') showError(res?.error || t('toast-start-fail'));
           } else if (stop) {
             showToast(t('toast-auto-apply-stopped'));
             // Google may already have accepted a POST before the local connection closed.
@@ -4658,17 +4368,11 @@
       }
 
       async function handleRestartRuntime(c) {
-        if (!c.isRemote || !hasWorkerBridge) {
+        if (!hasWorkerBridge) {
           showToast(state.lang === 'zh' ? `界面预览：已模拟重启内核 ${c.id}` : `UI preview: simulated kernel restart for ${c.id}`);
           return;
         }
-        if (
-          state.restartingIds.has(c.id) ||
-          state.restartingContainerIds.has(c.id) ||
-          state.releasingIds.has(c.id)
-        ) {
-          return;
-        }
+        if (state.restartingIds.has(c.id) || state.releasingIds.has(c.id)) return;
         const epoch = authSessionEpoch;
         runtimeMutationEpoch += 1;
         state.restartingIds.add(c.id);
@@ -4707,131 +4411,10 @@
         }
       }
 
-      async function handleRestartContainer(c) {
-        if (!c.isRemote || !hasWorkerBridge) {
-          state.pendingRestartContainerIds.delete(c.id);
-          delete state.resourcesById[c.id];
-          const hwObj = HARDWARE.find(h => h.id === c.hwId) || null;
-          const seq = String(state.nextContainerSeq++).padStart(2, '0');
-          const prefix = (hwObj?.id || c.hwId || 'none').toLowerCase();
-          const newId = `colab-${prefix}-${seq}`;
-          const nextItem = {
-            ...c,
-            id: newId,
-            startedAt: Date.now(),
-            cpu: c.hwId === 'NONE' ? 35 : 22,
-            mem: c.hwId === 'NONE' ? 36 : 31,
-            disk: 20,
-            accel: c.memKind ? 18 : null,
-            isRemote: false
-          };
-          const idx = state.containers.findIndex(item => item.id === c.id);
-          if (idx >= 0) {
-            state.containers[idx] = nextItem;
-          } else {
-            state.containers.unshift(nextItem);
-          }
-          renderContainers();
-          setPreview(state.containers.length ? 'running' : 'idle');
-          showToast(
-            state.lang === 'zh'
-              ? `界面预览：已模拟重启容器 ${c.id} → ${newId}`
-              : `UI preview: simulated container restart ${c.id} -> ${newId}`
-          );
-          return;
-        }
-        if (
-          state.restartingIds.has(c.id) ||
-          state.restartingContainerIds.has(c.id) ||
-          state.releasingIds.has(c.id)
-        ) {
-          return;
-        }
-        const epoch = authSessionEpoch;
-        runtimeMutationEpoch += 1;
-        state.restartingContainerIds.add(c.id);
-        renderContainers();
-        let succeeded = false;
-        let shouldRefreshAfterError = false;
-        try {
-          const targetHw = c.hwId || c.accelerator || getDisplayHardware().id;
-          const res = await orca.plugin.request('colab.runtimes.restartContainer', {
-            id: c.id,
-            hw: targetHw,
-            highRam: Boolean(c.highRam),
-            allowSpecMismatch: Boolean(state.allowSpecMismatch)
-          }, {
-            timeoutMs: RUNTIME_PROVISION_IPC_TIMEOUT_MS
-          });
-          if (epoch !== authSessionEpoch) return;
-
-          runtimeMutationEpoch += 1;
-          state.pendingRestartContainerIds.delete(c.id);
-          state.restartingContainerIds.delete(c.id);
-          const oldId = typeof res?.oldId === 'string' && res.oldId ? res.oldId : c.id;
-
-          if (res?.ok) {
-            succeeded = true;
-            delete state.resourcesById[c.id];
-            if (oldId !== c.id) delete state.resourcesById[oldId];
-            if (Array.isArray(res.runtimes) || res.runtime) {
-              state.runtimesError = null;
-            }
-            applyRuntimeActionSync(res, { removeId: c.id, oldId });
-            renderContainers();
-
-            const nextId = typeof res?.runtime?.id === 'string' && res.runtime.id ? res.runtime.id : '';
-            const notice = typeof res?.notice === 'string' && res.notice.trim() ? res.notice.trim() : '';
-            if (notice) showError(notice);
-            else showToast(nextId
-              ? (state.lang === 'zh' ? `容器重置完成（新容器 ${nextId}）` : `Container reset (${nextId})`)
-              : t('toast-restarted-container'));
-          } else {
-            if (res?.releasedOld || res?.released) {
-              delete state.resourcesById[c.id];
-              if (oldId !== c.id) delete state.resourcesById[oldId];
-            }
-            if (Array.isArray(res?.runtimes)) {
-              state.runtimesError = null;
-            }
-            applyRuntimeActionSync(res, {
-              removeId: c.id,
-              oldId,
-              removeMissing: Boolean(res?.releasedOld)
-            });
-            renderContainers();
-            const baseErr = formatRuntimeOutcomeError(res, 'toast-restart-container-fail');
-            const errMsg = res?.releasedOld
-              ? (state.lang === 'zh'
-                  ? `原容器 ${oldId} 已释放，但重建失败：${baseErr}`
-                  : `Old container ${oldId} was released, but relaunch failed: ${baseErr}`)
-              : baseErr;
-            showError(errMsg);
-          }
-        } catch (err) {
-          if (epoch !== authSessionEpoch) return;
-          runtimeMutationEpoch += 1;
-          shouldRefreshAfterError = true;
-          state.pendingRestartContainerIds.delete(c.id);
-          showError(formatRequestError(err, 'err-provision-timeout'));
-        } finally {
-          if (epoch === authSessionEpoch) {
-            state.restartingContainerIds.delete(c.id);
-            renderContainers();
-          }
-        }
-        if (shouldRefreshAfterError && epoch === authSessionEpoch && isSignedIn()) {
-          void refreshRuntimes({ includeResources: true, queueIfInFlight: true });
-        } else if (succeeded && epoch === authSessionEpoch && isSignedIn() && state.containers.length > 0 && isVisible()) {
-          void refreshResources();
-        }
-      }
-
       async function handleConfirmRelease(c) {
         if (!state.pendingReleaseIds.has(c.id) || state.scheduledReleases[c.id] != null) return;
-        if (!c.isRemote || !hasWorkerBridge) {
+        if (!hasWorkerBridge) {
           state.pendingReleaseIds.delete(c.id);
-          state.pendingRestartContainerIds.delete(c.id);
           delete state.resourcesById[c.id];
           state.containers = state.containers.filter(item => item.id !== c.id);
           closeFilesTab(c.id, { render: false });
@@ -4840,13 +4423,7 @@
           showToast(state.lang === 'zh' ? `界面预览：已释放 ${c.id}` : `UI preview: released ${c.id}`);
           return;
         }
-        if (
-          state.restartingIds.has(c.id) ||
-          state.restartingContainerIds.has(c.id) ||
-          state.releasingIds.has(c.id)
-        ) {
-          return;
-        }
+        if (state.restartingIds.has(c.id) || state.releasingIds.has(c.id)) return;
         const epoch = authSessionEpoch;
         runtimeMutationEpoch += 1;
         state.releasingIds.add(c.id);
@@ -4856,12 +4433,11 @@
           if (epoch !== authSessionEpoch) return;
           runtimeMutationEpoch += 1;
           state.pendingReleaseIds.delete(c.id);
-          state.pendingRestartContainerIds.delete(c.id);
           state.releasingIds.delete(c.id);
           if (res?.ok) {
             delete state.resourcesById[c.id];
             closeFilesTab(c.id, { render: false });
-            applyRuntimeActionSync(res, { removeId: c.id, removeMissing: true });
+            applyRuntimeActionSync(res, c.id);
             renderContainers();
             showToast(state.lang === 'zh' ? `已释放 ${c.id}` : `Released ${c.id}`);
           } else {
@@ -4897,21 +4473,11 @@
           const card = cardsById.get(c.id);
           if (!card) continue;
           const rtEl = card.querySelector('[data-role="runtime"]');
-          if (rtEl) {
-            if (c.isRemote) {
-              rtEl.textContent = c.firstSeenAt != null ? formatDuration(nowMs - c.firstSeenAt) : '—';
-            } else {
-              rtEl.textContent = formatDuration(nowMs - (c.startedAt ?? nowMs));
-            }
-          }
+          if (rtEl) rtEl.textContent = runtimeDuration(c, nowMs);
           const costEl = card.querySelector('[data-role="cost"]');
           if (costEl) {
-            if (c.isRemote) {
-              const hwObj = getCatalogHardware().find(h => h.id === c.hwId) || HARDWARE.find(h => h.id === c.hwId) || null;
-              costEl.textContent = formatRemoteSessionCost(c, hwObj, nowMs);
-            } else {
-              costEl.textContent = formatSessionCost(c, nowMs);
-            }
+            const hw = getCatalogHardware().find(h => h.id === c.hwId) || HARDWARE.find(h => h.id === c.hwId);
+            costEl.textContent = formatRemoteSessionCost(c, hw, nowMs);
           }
           const schedBtn = card.querySelector('[data-action="toggle-schedule-release"]');
           if (schedBtn) {
@@ -5097,41 +4663,36 @@
         }
       }
 
-      function resetSignedOutState() {
-        loadScriptOwner(null);
+      function resetRuntimeState() {
         manualHarnessPrompt = null;
         harnessDirs.clear();
         authSessionEpoch += 1;
         runtimeMutationEpoch += 1;
         pendingRuntimesRefresh = null;
-        clearPanelSnapshot();
         stopPolling();
         stopAutoApply();
         state.scheduledReleases = Object.create(null);
         state.releaseAtDraftById = Object.create(null);
         pendingContainersRender = false;
         lastSeenScheduleNoticeKey = '';
-        state.userEmail = hasWorkerBridge ? '' : 'jecy.demo@gmail.com';
         state.authPending = false;
         state.pendingAuthUrl = null;
-        state.driveAuthorized = !hasWorkerBridge;
         state.containers = [];
         state.runtimesError = null;
         state.runtimesLoading = false;
         state.editingRuntimeId = null;
         state.editingRuntimeDraft = '';
-        state.renamingRuntimeIds.clear();
         state.resourcesById = Object.create(null);
-        state.pendingReleaseIds.clear();
-        state.pendingRestartContainerIds.clear();
-        state.restartingIds.clear();
-        state.restartingContainerIds.clear();
-        state.releasingIds.clear();
-        state.openingTerminalIds.clear();
-        state.mountingDriveIds.clear();
-        state.mountedDriveIds.clear();
+        for (const ids of runtimeActions()) ids.clear();
         state.pendingDriveConsent = null;
         closeAllFilesTabs();
+      }
+
+      function resetSignedOutState() {
+        loadScriptOwner(null);
+        resetRuntimeState();
+        clearPanelSnapshot();
+        state.userEmail = hasWorkerBridge ? '' : 'jecy.demo@gmail.com';
         applyAccountInfo(null);
       }
 
@@ -5257,47 +4818,19 @@
         if (e.target === $('settings-dialog')) closeSettings();
       });
       window.addEventListener('keydown', e => {
-        if (e.key !== 'Escape') return;
+        if (e.key !== 'Escape' || e.target.closest?.('dialog')) return;
         if (!$('settings-dialog').hidden) {
           closeSettings();
           return;
         }
         const tab = getActiveFilesTab();
         if (!tab) return;
-        if (tab.loading) {
-          e.preventDefault();
-          cancelFilesLoading(tab);
-          return;
-        }
-        if (tab.viewingImage) {
-          e.preventDefault();
-          closeFilesImage(tab);
-          return;
-        }
-        if (tab.inlineCreate && !tab.creating) {
-          e.preventDefault();
-          tab.inlineCreate = null;
-          renderFilesView(tab);
-          return;
-        }
-        if (tab.renamingPath && !tab.renaming) {
-          e.preventDefault();
-          tab.renamingPath = null;
-          tab.renameDraft = '';
-          renderFilesView(tab);
-          return;
-        }
-        if (tab.pendingDeletePath && !tab.deleting) {
-          e.preventDefault();
-          tab.pendingDeletePath = null;
-          renderFilesView(tab);
-          return;
-        }
-        const ed = tab.editingFile;
-        if (ed && !ed.saving && ed.content === ed.originalContent) {
-          e.preventDefault();
-          closeFilesEditor(tab);
-        }
+        if (tab.loading) cancelFilesLoading(tab);
+        else if (tab.viewingImage) closeFilesImage(tab);
+        else if (tab.editingFile) void leaveFilesView(tab);
+        else if (tab.action) cancelFileAction(tab);
+        else return;
+        e.preventDefault();
       });
 
       // ===== File Manager: panel tabs + lazy-loaded directory tree =====
@@ -5382,50 +4915,69 @@
 
       function arrayBufferToBase64(buffer) {
         const bytes = new Uint8Array(buffer);
-        const chunkSize = 0x8000;
+        if (bytes.toBase64) return bytes.toBase64();
         const parts = [];
-        for (let i = 0; i < bytes.length; i += chunkSize) {
-          const sub = bytes.subarray(i, i + chunkSize);
-          let chunk = '';
-          for (let j = 0; j < sub.length; j += 1) {
-            chunk += String.fromCharCode(sub[j]);
-          }
-          parts.push(chunk);
+        for (let i = 0; i < bytes.length; i += 0x8000) {
+          parts.push(String.fromCharCode(...bytes.subarray(i, i + 0x8000)));
         }
         return btoa(parts.join(''));
       }
 
-      function base64ToUint8Array(b64) {
-        const clean = String(b64 ?? '').replace(/\s+/g, '');
-        const binary = atob(clean);
+      function base64ToUint8Array(content) {
+        if (Uint8Array.fromBase64) return Uint8Array.fromBase64(content);
+        const binary = atob(content);
         const bytes = new Uint8Array(binary.length);
-        for (let i = 0; i < binary.length; i += 1) {
-          bytes[i] = binary.charCodeAt(i);
-        }
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
         return bytes;
       }
 
-      function readFileAsArrayBuffer(file) {
-        if (typeof file?.arrayBuffer === 'function') {
-          return file.arrayBuffer();
-        }
-        return new Promise((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(reader.result);
-          reader.onerror = () => reject(reader.error || new Error('Failed to read file'));
-          reader.readAsArrayBuffer(file);
-        });
-      }
+      // Orca panels run in a Chromium frame. Keep the same file reader for local scripts and uploads.
+      const readFileAsArrayBuffer = file => file.arrayBuffer();
 
-      function utf8ByteLength(text) {
-        if (typeof TextEncoder === 'function') {
-          return new TextEncoder().encode(text).length;
+      async function requestFile(tab, action, payload, signal) {
+        const options = action === 'read' || action === 'write'
+          ? { timeoutMs: LONG_REQUEST_TIMEOUT_MS, signal } : undefined;
+        try {
+          return await orca.plugin.request('colab.files.' + action, { id: tab.containerId, ...payload }, options);
+        } catch (err) {
+          return { ok: false, code: err?.code, error: formatRequestError(err) };
         }
-        return unescape(encodeURIComponent(text)).length;
       }
 
       function filesErrorText(res, fallbackKey) {
-        return (typeof res?.error === 'string' && res.error.trim()) ? res.error.trim() : t(fallbackKey);
+        if (res?.code === 'already_exists' || res?.code === 'is_directory') return t('files-err-exists');
+        if (res?.code === 'binary') return t('files-err-binary');
+        return (typeof res?.error === 'string' && res.error.trim()) || t(fallbackKey);
+      }
+
+      // Use a dialog inside the sandboxed frame. Escape always cancels.
+      function askFileAction(tab, path, action) {
+        const dialog = createEl('dialog', 'sheet files-question');
+        const title = t(action === 'discard' ? 'files-unsaved' : 'files-conflict');
+        const buttons = createEl('div', 'files-editor-head');
+        const add = (key, style) => {
+          const btn = createEl('button', 'btn btn-xs btn-' + style, t(key));
+          btn.type = 'button';
+          btn.dataset.action = key;
+          btn.addEventListener('click', () => dialog.close(key));
+          buttons.append(btn);
+        };
+        add('btn-cancel', 'secondary');
+        add('files-' + action, 'danger-solid');
+        if (action === 'discard' && !tab.editingFile.detached) add('files-save', 'colab');
+        dialog.setAttribute('aria-label', title);
+        const location = getRuntimeDisplayName(tab.containerId) + ' · /' + path;
+        dialog.append(createEl('h3', 'sheet-title', title), createEl('div', 'files-mono', location), buttons);
+        document.body.append(dialog);
+        tab.question = dialog;
+        return new Promise(resolve => {
+          dialog.addEventListener('close', () => {
+            dialog.remove();
+            tab.question = null;
+            resolve(dialog.returnValue);
+          }, { once: true });
+          dialog.showModal();
+        });
       }
 
       function getActiveFilesTab() {
@@ -5438,15 +4990,7 @@
       }
 
       function isFilesTabBusy(tab) {
-        return Boolean(
-          tab.uploading ||
-          tab.creating ||
-          tab.renaming ||
-          tab.deleting ||
-          tab.downloadingPath ||
-          tab.openingPath ||
-          tab.loading
-        );
+        return Boolean(tab.uploading || tab.action?.busy || tab.loading);
       }
 
       function getPreviewImageMime(name) {
@@ -5474,58 +5018,52 @@
         }
       }
 
-      function cancelFilesLoading(tab, options = {}) {
-        const ld = tab && tab.loading;
-        if (!ld) return false;
-        ld.cancelled = true;
+      function cancelFilesLoading(tab, { render = true } = {}) {
+        const ld = tab?.loading;
+        if (!ld || (render && ld.file?.saving)) return;
         tab.loading = null;
-        tab.openingPath = null;
-        tab.downloadingPath = null;
-        try { ld.controller.abort(); } catch {}
-        if (hasWorkerBridge && ld.requestId) {
-          void orca.plugin.request('colab.files.cancel', { requestId: ld.requestId }).catch(() => {});
+        if (!ld.file) {
+          ld.controller.abort();
+          if (hasWorkerBridge) void orca.plugin.request('colab.files.cancel', { requestId: ld.requestId }).catch(() => {});
         }
-        if (options.render !== false) renderFilesViewIfActive(tab);
-        return true;
+        if (render) renderFilesView(tab);
       }
 
       function updateFilesLoadingDom(tab) {
-        const ld = tab && tab.loading;
+        const ld = tab.loading;
         if (!ld || getActiveFilesTab() !== tab) return;
-        const nameEl = $('files-loading-name');
-        const trackEl = $('files-progress-track');
-        const fillEl = $('files-progress-fill');
-        const metaEl = $('files-loading-meta');
-        const cancelBtn = $('btn-files-loading-cancel');
-        const prefix = t(ld.kind === 'download' ? 'files-downloading' : 'files-loading-file');
-        const label = `${prefix} ${ld.name}`;
-        if (nameEl.textContent !== label) {
-          nameEl.textContent = label;
-          nameEl.title = `/${ld.path}`;
+        const { file, name, path, loaded, total } = ld;
+        const title = $('files-loading-name');
+        const track = $('files-progress-track');
+        const meta = $('files-loading-meta');
+        const save = $('btn-files-save-as');
+        const prefix = t(ld.download ? 'files-downloading' : 'files-loading-file');
+        title.textContent = file ? name : prefix + ' ' + name;
+        title.title = '/' + path;
+        track.hidden = Boolean(file);
+        save.hidden = !file;
+        $('btn-files-loading-cancel').disabled = Boolean(file?.saving);
+        meta.classList.toggle('is-error', Boolean(file?.error));
+        if (file) {
+          save.disabled = file.saving;
+          save.textContent = t(file.saving ? 'files-saving' : file.error ? 'files-save-retry' : 'files-save-as');
+          meta.textContent = file.error || (file.saving ? formatFileSize(file.bytes.byteLength) : t('files-save-ready'));
+          return;
         }
-        const loaded = isFiniteNonNeg(ld.loaded) ? ld.loaded : 0;
-        if (isFinitePos(ld.total)) {
-          const pct = clampPct((loaded / ld.total) * 100);
-          trackEl.classList.remove('is-indeterminate');
-          fillEl.style.width = `${pct}%`;
-          metaEl.textContent = `${pct}% · ${formatFileSize(loaded)} / ${formatFileSize(ld.total)}`;
-        } else {
-          trackEl.classList.add('is-indeterminate');
-          fillEl.style.width = '';
-          metaEl.textContent = loaded > 0 ? formatFileSize(loaded) : t('files-loading');
-        }
-        if (cancelBtn.textContent !== t('btn-cancel')) cancelBtn.textContent = t('btn-cancel');
+        const pct = isFinitePos(total) ? clampPct((loaded / total) * 100) : null;
+        track.classList.toggle('is-indeterminate', pct === null);
+        $('files-progress-fill').style.width = pct === null ? '' : pct + '%';
+        meta.textContent = pct === null
+          ? (loaded > 0 ? formatFileSize(loaded) : t('files-loading'))
+          : pct + '% · ' + formatFileSize(loaded) + ' / ' + formatFileSize(total);
       }
 
       function handleFilesProgressEvent(payload) {
-        if (!payload || typeof payload !== 'object') return;
-        const reqId = typeof payload.requestId === 'string' ? payload.requestId : '';
-        const id = typeof payload.id === 'string' ? payload.id : '';
-        if (!reqId || !id) return;
-        const tab = filesTabs.get(id);
-        if (!tab || !tab.loading || tab.loading.requestId !== reqId || tab.loading.cancelled) return;
-        if (isFiniteNonNeg(payload.loaded)) tab.loading.loaded = payload.loaded;
-        tab.loading.total = isFinitePos(payload.total) ? payload.total : null;
+        const tab = filesTabs.get(payload?.id);
+        const ld = tab?.loading;
+        if (!ld || ld.file || ld.requestId !== payload.requestId) return;
+        if (isFiniteNonNeg(payload.loaded)) ld.loaded = payload.loaded;
+        ld.total = isFinitePos(payload.total) ? payload.total : null;
         updateFilesLoadingDom(tab);
       }
 
@@ -5536,33 +5074,19 @@
         nameEl.textContent = img.name;
         nameEl.title = `/${img.path}`;
         $('files-image-size').textContent = formatFileSize(img.size);
-        $('btn-files-image-back').textContent = t('files-back');
-        $('btn-files-image-download').textContent = t('files-download');
+        $('btn-files-image-download').disabled = Boolean(img.saving);
         const imgEl = $('files-image-img');
-        const errEl = $('files-image-error');
-        errEl.textContent = t('files-err-image-load');
-        if (img.loadFailed) {
-          imgEl.hidden = true;
-          errEl.hidden = false;
-        } else {
-          errEl.hidden = true;
-          imgEl.hidden = false;
-          imgEl.alt = img.name;
-          if (imgEl.getAttribute('src') !== img.objectUrl) {
-            imgEl.src = img.objectUrl;
-          }
-        }
+        $('files-image-error').hidden = !img.loadFailed;
+        imgEl.hidden = img.loadFailed;
+        imgEl.alt = img.name;
+        if (!img.loadFailed && imgEl.getAttribute('src') !== img.objectUrl) imgEl.src = img.objectUrl;
       }
 
       function closeFilesImage(tab) {
         if (!tab || !tab.viewingImage) return;
         revokeFilesImage(tab);
-        renderFilesViewIfActive(tab);
+        renderFilesView(tab);
         if (getActiveFilesTab() === tab) $('files-tree').scrollTop = tab.scrollTop || 0;
-      }
-
-      function renderFilesViewIfActive(tab) {
-        if (getActiveFilesTab() === tab) renderFilesView(tab);
       }
 
       function saveActiveFilesScroll() {
@@ -5594,56 +5118,47 @@
         }
       }
 
-      function closeFilesTab(id, options = {}) {
+      function hasUnsavedEdits(ed) {
+        return Boolean(ed && ed.content !== ed.originalContent);
+      }
+
+      function closeFilesTab(id, { render = true, force = false } = {}) {
         const tab = filesTabs.get(id);
-        if (!tab) return false;
+        if (!tab) return;
+        const ed = tab.editingFile;
+        // A runtime can expire while the user is typing. Keep the draft available to copy.
+        if (!force && hasUnsavedEdits(ed)) {
+          if (!ed.detached) {
+            ed.detached = true;
+            tab.question?.close();
+            if (getActiveFilesTab() === tab) renderFilesEditorHeader(tab);
+          }
+          return;
+        }
+        tab.question?.close();
         cancelFilesLoading(tab, { render: false });
         revokeFilesImage(tab);
         filesTabs.delete(id);
-        if (filesUploadTarget && filesUploadTarget.containerId === id) filesUploadTarget = null;
+        if (filesUploadTarget?.tab === tab) filesUploadTarget = null;
         if (activePanelTab === id) activePanelTab = CONTAINERS_TAB_ID;
-        if (options.render !== false) renderPanelTabs();
-        return true;
+        if (render) renderPanelTabs();
       }
 
       function closeAllFilesTabs() {
-        for (const tab of filesTabs.values()) {
-          cancelFilesLoading(tab, { render: false });
-          revokeFilesImage(tab);
-        }
-        filesTabs.clear();
-        activePanelTab = CONTAINERS_TAB_ID;
-        lastRenderedFilesTab = null;
+        for (const id of filesTabs.keys()) closeFilesTab(id, { render: false, force: true });
         filesUploadTarget = null;
-        const uploadInput = $('files-upload-input');
-        if (uploadInput) uploadInput.value = '';
-        const createInput = $('files-create-input');
-        if (createInput) createInput.value = '';
-        const textarea = $('files-editor-textarea');
-        if (textarea) textarea.value = '';
-        const imgEl = $('files-image-img');
-        if (imgEl) imgEl.removeAttribute('src');
-        const tree = $('files-tree');
-        if (tree) tree.replaceChildren();
+        for (const id of ['files-upload-input', 'files-create-input', 'files-editor-textarea']) $(id).value = '';
+        $('files-image-img').removeAttribute('src');
+        $('files-tree').replaceChildren();
         renderPanelTabs();
       }
 
       function pruneFilesTabs() {
-        if (!isSignedIn()) {
-          for (const tab of filesTabs.values()) {
-            cancelFilesLoading(tab, { render: false });
-            revokeFilesImage(tab);
-          }
-          filesTabs.clear();
-          filesUploadTarget = null;
-        } else if (filesTabs.size) {
-          const ids = new Set(state.containers.map(c => c.id));
-          for (const id of Array.from(filesTabs.keys())) {
-            if (!ids.has(id)) closeFilesTab(id, { render: false });
-          }
-        }
-        if (activePanelTab !== CONTAINERS_TAB_ID && !filesTabs.has(activePanelTab)) {
-          activePanelTab = CONTAINERS_TAB_ID;
+        if (!filesTabs.size) return;
+        const signedIn = isSignedIn();
+        const ids = new Set(state.containers.map(c => c.id));
+        for (const id of filesTabs.keys()) {
+          if (!signedIn || !ids.has(id)) closeFilesTab(id, { render: false, force: !signedIn });
         }
       }
 
@@ -5676,7 +5191,7 @@
             close.addEventListener('click', e => {
               e.stopPropagation();
               saveActiveFilesScroll();
-              closeFilesTab(id);
+              void leaveFilesView(filesTabs.get(id), true);
             });
             wrap.appendChild(close);
           }
@@ -5772,33 +5287,22 @@
 
       function renderFilesToolbar(tab) {
         const busy = isFilesTabBusy(tab);
-        const setBtn = (id, label, disabled) => {
-          const btn = $(id);
-          btn.textContent = label;
-          btn.disabled = Boolean(disabled);
-        };
-        setBtn('btn-files-up', t('files-up'), tab.rootPath === '');
-        setBtn('btn-files-refresh', t('files-refresh'), busy);
-        setBtn('btn-files-upload', tab.uploading ? t('files-uploading') : t('files-upload'), busy);
-        setBtn('btn-files-new-file', t('files-new-file'), busy);
-        setBtn('btn-files-new-dir', t('files-new-dir'), busy);
+        $('btn-files-up').disabled = tab.rootPath === '';
+        for (const action of ['refresh', 'upload', 'new-file', 'new-dir']) $('btn-files-' + action).disabled = busy;
+        $('btn-files-upload').textContent = t(tab.uploading ? 'files-uploading' : 'files-upload');
       }
 
       function renderFilesCreateBar(tab) {
+        const create = tab.action;
         const bar = $('files-create-bar');
-        const create = tab.inlineCreate;
-        bar.hidden = !create;
-        if (!create) return;
+        bar.hidden = !create || Boolean(create.item);
+        if (bar.hidden) return;
         const input = $('files-create-input');
         if (input.value !== create.draft) input.value = create.draft;
-        const baseKey = create.mode === 'directory' ? 'files-placeholder-dir' : 'files-placeholder-file';
-        input.placeholder = `${t(baseKey)} · /${create.parent}`;
-        input.title = `${t('files-create-in')} /${create.parent}`;
-        input.disabled = tab.creating;
-        $('btn-files-create-ok').textContent = t('files-confirm');
-        $('btn-files-create-ok').disabled = tab.creating;
-        $('btn-files-create-cancel').textContent = t('btn-cancel');
-        $('btn-files-create-cancel').disabled = tab.creating;
+        const baseKey = create.kind === 'directory' ? 'files-placeholder-dir' : 'files-placeholder-file';
+        input.placeholder = t(baseKey) + ' · /' + create.parent;
+        input.title = t('files-create-in') + ' /' + create.parent;
+        for (const el of bar.children) el.disabled = create.busy;
       }
 
       function setFilesIndent(el, depth) {
@@ -5841,21 +5345,6 @@
         return tab.rootPath;
       }
 
-      function buildFilesActionButton(action, label, iconPaths, disabled, onClick, extraClass) {
-        const btn = createEl('button', extraClass ? `ft-act ${extraClass}` : 'ft-act');
-        btn.type = 'button';
-        btn.dataset.action = action;
-        btn.title = label;
-        btn.setAttribute('aria-label', label);
-        btn.disabled = Boolean(disabled);
-        btn.appendChild(createSvgIcon(iconPaths));
-        btn.addEventListener('click', e => {
-          e.stopPropagation();
-          onClick();
-        });
-        return btn;
-      }
-
       function buildFilesTreeRow(tab, item, depth) {
         const isDir = item.type === 'directory';
         const busy = isFilesTabBusy(tab);
@@ -5864,7 +5353,7 @@
         row.dataset.path = item.path;
         row.dataset.type = item.type;
         setFilesIndent(row, depth);
-        const selected = tab.selectedPath === item.path || tab.renamingPath === item.path || tab.pendingDeletePath === item.path;
+        const selected = tab.selectedPath === item.path || tab.action?.item?.path === item.path;
         if (selected) {
           row.classList.add('is-selected');
           row.setAttribute('aria-selected', 'true');
@@ -5898,12 +5387,8 @@
         nameBtn.appendChild(createEl('span', 'ft-name-text', item.name));
         nameBtn.addEventListener('click', e => {
           e.stopPropagation();
-          if (isDir) {
-            setFilesRoot(tab, item.path);
-          } else {
-            tab.selectedPath = item.path;
-            void openRemoteFile(tab, item);
-          }
+          if (isDir) setFilesRoot(tab, item.path);
+          else void readRemoteFile(tab, item);
         });
         row.appendChild(nameBtn);
 
@@ -5912,110 +5397,62 @@
         }
 
         const actions = createEl('div', 'ft-actions');
-        if (!isDir) {
-          const isDownloading = tab.downloadingPath === item.path;
-          actions.appendChild(buildFilesActionButton(
-            'files-download',
-            isDownloading ? t('files-downloading') : t('files-download'),
-            FILE_ICON_PATHS.download,
-            busy,
-            () => { void downloadRemoteFile(tab, item); }
-          ));
-        }
-        actions.appendChild(buildFilesActionButton(
-          'files-copy-path',
-          t('files-copy-path'),
-          FILE_ICON_PATHS.copy,
-          false,
-          () => { void copyFilesPath(item); }
-        ));
-        actions.appendChild(buildFilesActionButton(
-          'files-rename',
-          t('files-rename'),
-          FILE_ICON_PATHS.rename,
-          busy,
-          () => startFilesRename(tab, item)
-        ));
-        actions.appendChild(buildFilesActionButton(
-          'files-delete',
-          t('files-delete'),
-          FILE_ICON_PATHS.trash,
-          busy,
-          () => startFilesDelete(tab, item),
-          'is-danger'
-        ));
-        row.appendChild(actions);
+        const addAction = (key, icon, onClick) => {
+          const btn = createEl('button', key === 'files-delete' ? 'ft-act is-danger' : 'ft-act');
+          btn.type = 'button';
+          btn.dataset.action = key;
+          btn.title = t(key);
+          btn.setAttribute('aria-label', btn.title);
+          btn.disabled = busy && key !== 'files-copy-path';
+          btn.append(createSvgIcon(FILE_ICON_PATHS[icon]));
+          btn.addEventListener('click', e => {
+            e.stopPropagation();
+            onClick();
+          });
+          actions.append(btn);
+        };
+        if (!isDir) addAction('files-download', 'download', () => readRemoteFile(tab, item, true));
+        addAction('files-copy-path', 'copy', () => copyFilesPath(item));
+        addAction('files-rename', 'rename', () => startFileAction(tab, 'rename', item));
+        addAction('files-delete', 'trash', () => startFileAction(tab, 'delete', item));
+        row.append(actions);
 
         row.addEventListener('click', () => {
           if (tab.selectedPath === item.path) return;
           tab.selectedPath = item.path;
-          renderFilesViewIfActive(tab);
+          renderFilesView(tab);
         });
         return row;
       }
 
-      function buildFilesRenameRow(tab, item, depth) {
+      function buildFilesActionRow(tab, depth) {
+        const action = tab.action;
+        const rename = action.kind === 'rename';
         const inline = createEl('div', 'ft-inline ft-guides');
         setFilesIndent(inline, depth);
-        const input = createEl('input', 'input files-inline-input');
-        input.type = 'text';
-        input.autocomplete = 'off';
-        input.spellcheck = false;
-        input.dataset.action = 'files-rename-input';
-        input.placeholder = t('files-placeholder-rename');
-        input.value = tab.renameDraft;
-        input.disabled = tab.renaming;
-        input.addEventListener('input', () => {
-          tab.renameDraft = input.value;
-        });
-        input.addEventListener('keydown', e => {
-          if (e.key === 'Enter') {
-            e.preventDefault();
-            void submitFilesRename(tab, item);
-          }
-        });
-        const saveBtn = createEl('button', 'btn btn-colab btn-xs', tab.renaming ? t('files-saving') : t('files-save'));
-        saveBtn.type = 'button';
-        saveBtn.dataset.action = 'files-rename-save';
-        saveBtn.disabled = tab.renaming;
-        saveBtn.addEventListener('click', () => { void submitFilesRename(tab, item); });
-        const cancelBtn = createEl('button', 'btn btn-secondary btn-xs', t('btn-cancel'));
-        cancelBtn.type = 'button';
-        cancelBtn.dataset.action = 'files-rename-cancel';
-        cancelBtn.disabled = tab.renaming;
-        cancelBtn.addEventListener('click', () => {
-          tab.renamingPath = null;
-          tab.renameDraft = '';
-          renderFilesViewIfActive(tab);
-        });
-        inline.appendChild(input);
-        inline.appendChild(saveBtn);
-        inline.appendChild(cancelBtn);
-        return inline;
-      }
-
-      function buildFilesDeleteRow(tab, item, depth) {
-        const inline = createEl('div', 'ft-inline ft-guides');
-        setFilesIndent(inline, depth);
-        const confirmBtn = createEl(
-          'button',
-          'btn btn-danger-solid btn-xs',
-          tab.deleting ? t('files-deleting') : t('files-confirm-delete')
-        );
-        confirmBtn.type = 'button';
-        confirmBtn.dataset.action = 'files-confirm-delete';
-        confirmBtn.disabled = tab.deleting;
-        confirmBtn.addEventListener('click', () => { void confirmFilesDelete(tab, item); });
-        const cancelBtn = createEl('button', 'btn btn-secondary btn-xs', t('btn-cancel'));
-        cancelBtn.type = 'button';
-        cancelBtn.dataset.action = 'files-delete-cancel';
-        cancelBtn.disabled = tab.deleting;
-        cancelBtn.addEventListener('click', () => {
-          tab.pendingDeletePath = null;
-          renderFilesViewIfActive(tab);
-        });
-        inline.appendChild(confirmBtn);
-        inline.appendChild(cancelBtn);
+        if (rename) {
+          const input = createEl('input', 'input files-inline-input');
+          input.autocomplete = 'off';
+          input.spellcheck = false;
+          input.dataset.action = 'files-rename-input';
+          input.placeholder = t('files-placeholder-rename');
+          input.value = action.draft;
+          input.disabled = action.busy;
+          input.addEventListener('input', () => { action.draft = input.value; });
+          input.addEventListener('keydown', submitOnEnter);
+          inline.append(input);
+        }
+        const label = rename
+          ? t(action.busy ? 'files-saving' : 'files-save')
+          : t(action.busy ? 'files-deleting' : 'files-confirm-delete');
+        const confirm = createEl('button', rename ? 'btn btn-colab btn-xs' : 'btn btn-danger-solid btn-xs', label);
+        const cancel = createEl('button', 'btn btn-secondary btn-xs', t('btn-cancel'));
+        confirm.dataset.action = rename ? 'files-rename-save' : 'files-confirm-delete';
+        cancel.dataset.action = rename ? 'files-rename-cancel' : 'files-delete-cancel';
+        confirm.disabled = cancel.disabled = action.busy;
+        confirm.addEventListener('click', () => submitFileAction(tab));
+        cancel.addEventListener('click', () => cancelFileAction(tab));
+        inline.append(confirm, cancel);
         return inline;
       }
 
@@ -6023,11 +5460,7 @@
         const items = visibleFilesItems(tab, parentPath);
         for (const item of items) {
           out.appendChild(buildFilesTreeRow(tab, item, depth));
-          if (tab.renamingPath === item.path) {
-            out.appendChild(buildFilesRenameRow(tab, item, depth));
-          } else if (tab.pendingDeletePath === item.path) {
-            out.appendChild(buildFilesDeleteRow(tab, item, depth));
-          }
+          if (tab.action?.item?.path === item.path) out.append(buildFilesActionRow(tab, depth));
           if (item.type !== 'directory' || !tab.expandedPaths.has(item.path)) continue;
           const childDepth = depth + 1;
           const err = tab.errorByPath.get(item.path);
@@ -6075,34 +5508,29 @@
         tree.replaceChildren(frag);
         tree.scrollTop = prevScroll;
 
-        if (tab.renamingPath && !tab.renaming && (tab.focusRename || hadRenameFocus)) {
-          const input = tree.querySelector('[data-action="files-rename-input"]');
-          if (input) {
-            input.focus();
-            if (tab.focusRename) {
-              const dot = input.value.lastIndexOf('.');
-              input.setSelectionRange(0, dot > 0 ? dot : input.value.length);
-            } else if (prevSel) {
-              input.setSelectionRange(prevSel[0] ?? input.value.length, prevSel[1] ?? input.value.length);
-            }
-          }
-          tab.focusRename = false;
-        }
+        const action = tab.action;
+        if (action?.kind !== 'rename' || action.busy || !(action.focus || hadRenameFocus)) return;
+        const input = tree.querySelector('[data-action="files-rename-input"]');
+        if (!input) return;
+        input.focus();
+        const dot = input.value.lastIndexOf('.');
+        if (action.focus) input.setSelectionRange(0, dot > 0 ? dot : input.value.length);
+        else if (prevSel) input.setSelectionRange(...prevSel);
+        action.focus = false;
       }
 
       function renderFilesEditorHeader(tab) {
         const ed = tab.editingFile;
         if (!ed) return;
-        const dirty = ed.content !== ed.originalContent;
+        const dirty = hasUnsavedEdits(ed);
         const nameEl = $('files-editor-name');
-        nameEl.textContent = dirty ? `${ed.name}*` : ed.name;
-        nameEl.title = `/${ed.path}`;
+        nameEl.textContent = ed.name + (dirty ? '*' : '');
+        nameEl.title = '/' + ed.path;
         const saveBtn = $('btn-files-save');
-        saveBtn.textContent = ed.saving ? t('files-saving') : t('files-save');
-        saveBtn.disabled = ed.saving || !dirty;
-        const backBtn = $('btn-files-back');
-        backBtn.textContent = t('files-back');
-        backBtn.disabled = ed.saving;
+        saveBtn.textContent = t(ed.saving ? 'files-saving' : 'files-save');
+        saveBtn.disabled = ed.saving || !dirty || Boolean(ed.detached);
+        $('files-editor-notice').hidden = !ed.detached;
+        $('btn-files-back').disabled = ed.saving;
         $('files-editor-textarea').disabled = ed.saving;
       }
 
@@ -6110,78 +5538,53 @@
         if (!isFilesTabAlive(tab)) return;
         const path = normalizeFilesPath(rawPath);
         if (!options.force && (tab.childrenByPath.has(path) || tab.loadingPaths.has(path))) return;
-        tab.reqSeq += 1;
-        const seq = tab.reqSeq;
-        tab.reqSeqByPath.set(path, seq);
-        tab.loadingPaths.add(path);
+        const request = requestFile(tab, 'list', { path });
+        tab.loadingPaths.set(path, request);
         tab.errorByPath.delete(path);
-        renderFilesViewIfActive(tab);
-
-        let items = null;
-        let error = null;
-        try {
-          const res = await orca.plugin.request('colab.files.list', { id: tab.containerId, path });
-          if (res?.ok && Array.isArray(res.items)) {
-            items = sortFileItems(res.items
-              .filter(it => it && typeof it.name === 'string' && it.name && (it.type === 'directory' || it.type === 'file'))
-              .map(it => ({
-                name: it.name,
-                path: normalizeFilesPath(it.path) || joinColabFilePath(path, it.name),
-                type: it.type,
-                size: isFiniteNonNeg(it.size) ? it.size : null
-              })));
-          } else {
-            error = filesErrorText(res, 'files-err-list-fail');
-          }
-        } catch (err) {
-          error = formatRequestError(err);
-        }
-        if (!isFilesTabAlive(tab) || tab.reqSeqByPath.get(path) !== seq) return;
-        tab.reqSeqByPath.delete(path);
+        renderFilesView(tab);
+        const res = await request;
+        if (!isFilesTabAlive(tab) || tab.loadingPaths.get(path) !== request) return;
         tab.loadingPaths.delete(path);
-        if (items) {
-          tab.childrenByPath.set(path, items);
-          tab.errorByPath.delete(path);
+        if (res?.ok && Array.isArray(res.items)) {
+          const items = res.items
+            .filter(it => it && isValidFileEntryName(it.name) && (it.type === 'directory' || it.type === 'file'))
+            .map(it => ({
+              name: it.name,
+              path: normalizeFilesPath(it.path) || joinColabFilePath(path, it.name),
+              type: it.type,
+              size: isFiniteNonNeg(it.size) ? it.size : null
+            }));
+          tab.childrenByPath.set(path, sortFileItems(items));
         } else {
-          tab.errorByPath.set(path, error || t('files-err-list-fail'));
+          tab.errorByPath.set(path, filesErrorText(res, 'files-err-list-fail'));
         }
-        renderFilesViewIfActive(tab);
+        renderFilesView(tab);
       }
 
       function setFilesRoot(tab, rawPath) {
-        if (!isFilesTabAlive(tab) || tab.editingFile) return;
-        const path = normalizeFilesPath(rawPath);
-        tab.rootPath = path;
+        if (!isFilesTabAlive(tab) || tab.editingFile || tab.action?.busy) return;
+        tab.rootPath = normalizeFilesPath(rawPath);
         tab.selectedPath = null;
-        tab.inlineCreate = null;
-        if (!tab.renaming) {
-          tab.renamingPath = null;
-          tab.renameDraft = '';
-        }
-        if (!tab.deleting) tab.pendingDeletePath = null;
+        tab.action = null;
         tab.scrollTop = 0;
         if (getActiveFilesTab() === tab) $('files-tree').scrollTop = 0;
+        showFilesDir(tab, tab.rootPath);
+      }
+
+      function showFilesDir(tab, path) {
         if (!tab.childrenByPath.has(path) || tab.errorByPath.has(path)) {
           void loadFilesDir(tab, path, { force: true });
         } else {
-          renderFilesViewIfActive(tab);
+          renderFilesView(tab);
         }
       }
 
-      function toggleFilesDir(tab, item) {
+      function toggleFilesDir(tab, { path }) {
         if (!isFilesTabAlive(tab)) return;
-        tab.selectedPath = item.path;
-        if (tab.expandedPaths.has(item.path)) {
-          tab.expandedPaths.delete(item.path);
-          renderFilesViewIfActive(tab);
-          return;
-        }
-        tab.expandedPaths.add(item.path);
-        if (!tab.childrenByPath.has(item.path) || tab.errorByPath.has(item.path)) {
-          void loadFilesDir(tab, item.path, { force: true });
-        } else {
-          renderFilesViewIfActive(tab);
-        }
+        tab.selectedPath = path;
+        if (tab.expandedPaths.delete(path)) return renderFilesView(tab);
+        tab.expandedPaths.add(path);
+        showFilesDir(tab, path);
       }
 
       function refreshFilesTab(tab) {
@@ -6203,43 +5606,29 @@
         return loadFilesDir(tab, path, { force: true });
       }
 
-      function remapFilesPaths(tab, oldPath, newPath) {
-        const remap = p => (p === oldPath ? newPath : (p.startsWith(`${oldPath}/`) ? newPath + p.slice(oldPath.length) : p));
-        tab.expandedPaths = new Set(Array.from(tab.expandedPaths, remap));
-        const nextChildren = new Map();
-        for (const [key, items] of tab.childrenByPath) {
-          if (isPathWithin(key, oldPath)) {
-            nextChildren.set(remap(key), items.map(it => ({ ...it, path: remap(it.path) })));
-          } else {
-            nextChildren.set(key, items);
-          }
+      // Drop stale in-flight listings on rename/delete and retain expanded children when renamed.
+      function updateFilesCache(tab, path, newPath) {
+        const remap = old => newPath + old.slice(path.length);
+        for (const entries of [tab.errorByPath, tab.loadingPaths]) {
+          for (const key of entries.keys()) if (isPathWithin(key, path)) entries.delete(key);
         }
-        tab.childrenByPath = nextChildren;
-        for (const coll of [tab.errorByPath, tab.reqSeqByPath]) {
-          for (const key of Array.from(coll.keys())) {
-            if (isPathWithin(key, oldPath)) coll.delete(key);
-          }
+        for (const key of [...tab.expandedPaths]) {
+          if (!isPathWithin(key, path)) continue;
+          tab.expandedPaths.delete(key);
+          if (newPath) tab.expandedPaths.add(remap(key));
         }
-        for (const key of Array.from(tab.loadingPaths)) {
-          if (isPathWithin(key, oldPath)) tab.loadingPaths.delete(key);
+        for (const [key, items] of [...tab.childrenByPath]) {
+          if (!isPathWithin(key, path)) continue;
+          tab.childrenByPath.delete(key);
+          if (newPath) tab.childrenByPath.set(remap(key), items.map(it => ({ ...it, path: remap(it.path) })));
         }
-        if (tab.selectedPath) tab.selectedPath = remap(tab.selectedPath);
-      }
-
-      function purgeFilesPaths(tab, basePath) {
-        tab.expandedPaths = new Set(Array.from(tab.expandedPaths).filter(p => !isPathWithin(p, basePath)));
-        for (const coll of [tab.childrenByPath, tab.errorByPath, tab.reqSeqByPath]) {
-          for (const key of Array.from(coll.keys())) {
-            if (isPathWithin(key, basePath)) coll.delete(key);
-          }
-        }
-        for (const key of Array.from(tab.loadingPaths)) {
-          if (isPathWithin(key, basePath)) tab.loadingPaths.delete(key);
-        }
-        if (tab.selectedPath && isPathWithin(tab.selectedPath, basePath)) tab.selectedPath = null;
-        const parent = parentColabFilePath(basePath);
-        const siblings = tab.childrenByPath.get(parent);
-        if (siblings) tab.childrenByPath.set(parent, siblings.filter(it => it.path !== basePath));
+        const parent = parentColabFilePath(path);
+        const items = tab.childrenByPath.get(parent);
+        if (!items) return;
+        const name = newPath?.slice(newPath.lastIndexOf('/') + 1);
+        tab.childrenByPath.set(parent, newPath
+          ? items.map(it => it.path === path ? { ...it, path: newPath, name } : it)
+          : items.filter(it => it.path !== path));
       }
 
       async function copyText(text) {
@@ -6310,532 +5699,305 @@
         }
       }
 
-      function startFilesCreate(mode) {
-        const tab = getActiveFilesTab();
-        if (!tab || tab.editingFile || isFilesTabBusy(tab)) return;
-        tab.renamingPath = null;
-        tab.renameDraft = '';
-        tab.pendingDeletePath = null;
-        tab.inlineCreate = { mode, parent: getFilesTargetDir(tab), draft: '' };
+      function startFileAction(tab, kind, item = null) {
+        if (!isFilesTabAlive(tab) || tab.editingFile || isFilesTabBusy(tab)) return;
+        if (item) tab.selectedPath = item.path;
+        const parent = item ? parentColabFilePath(item.path) : getFilesTargetDir(tab);
+        tab.action = { kind, item, parent, draft: item?.name || '', focus: true, busy: false };
         renderFilesView(tab);
-        $('files-create-input').focus();
+        if (!item) $('files-create-input').focus();
       }
 
-      function cancelFilesCreate() {
-        const tab = getActiveFilesTab();
-        if (!tab || tab.creating) return;
-        tab.inlineCreate = null;
+      function cancelFileAction(tab) {
+        if (!tab.action || tab.action.busy) return;
+        tab.action = null;
         renderFilesView(tab);
       }
 
-      async function submitFilesCreate(tab) {
-        if (!isFilesTabAlive(tab) || !tab.inlineCreate || tab.creating) return;
-        const name = String(tab.inlineCreate.draft ?? '').trim();
-        if (!isValidFileEntryName(name)) {
+      function submitOnEnter(e) {
+        if (e.key === 'Enter' && !e.isComposing) {
+          e.preventDefault();
+          void submitFileAction(getActiveFilesTab());
+        }
+      }
+
+      async function submitFileAction(tab) {
+        if (!isFilesTabAlive(tab) || !tab.action || isFilesTabBusy(tab)) return;
+        const action = tab.action;
+        const { kind, parent, item } = action;
+        const name = action.draft.trim();
+        const path = kind === 'delete' ? item.path : joinColabFilePath(parent, name);
+        if (kind !== 'delete' && !isValidFileEntryName(name)) {
           showError(t('files-err-invalid-name'));
-          if (getActiveFilesTab() === tab) $('files-create-input').focus();
+          if (!item) $('files-create-input').focus();
           return;
         }
-        const { mode, parent } = tab.inlineCreate;
-        const targetPath = joinColabFilePath(parent, name);
-        tab.creating = true;
-        renderFilesViewIfActive(tab);
-        try {
-          const res = mode === 'directory'
-            ? await orca.plugin.request('colab.files.mkdir', { id: tab.containerId, path: targetPath })
-            : await orca.plugin.request(
-              'colab.files.write',
-              { id: tab.containerId, path: targetPath, format: 'text', content: '' },
-              { timeoutMs: FILE_TRANSFER_IPC_TIMEOUT_MS }
-            );
-          if (!isFilesTabAlive(tab)) return;
-          tab.creating = false;
-          if (res?.ok) {
-            tab.inlineCreate = null;
-            tab.selectedPath = targetPath;
-            showToast(t(mode === 'directory' ? 'toast-files-created-dir' : 'toast-files-created-file'));
-            renderFilesViewIfActive(tab);
-            await refreshFilesDir(tab, parent, { expand: true });
-          } else {
-            renderFilesViewIfActive(tab);
-            showError(filesErrorText(res, 'files-err-create-fail'));
-          }
-        } catch (err) {
-          if (!isFilesTabAlive(tab)) return;
-          tab.creating = false;
-          renderFilesViewIfActive(tab);
-          showError(formatRequestError(err));
-        }
-      }
+        if (kind === 'rename' && name === item.name) return cancelFileAction(tab);
+        if (kind !== 'delete' && findFilesEntry(tab, path)) return showError(t('files-err-exists'));
 
-      function startFilesRename(tab, item) {
-        if (!isFilesTabAlive(tab) || isFilesTabBusy(tab)) return;
-        tab.inlineCreate = null;
-        tab.pendingDeletePath = null;
-        tab.selectedPath = item.path;
-        tab.renamingPath = item.path;
-        tab.renameDraft = item.name;
-        tab.focusRename = true;
-        renderFilesViewIfActive(tab);
-      }
-
-      async function submitFilesRename(tab, item) {
-        if (!isFilesTabAlive(tab) || tab.renaming || tab.renamingPath !== item.path) return;
-        const newName = String(tab.renameDraft ?? '').trim();
-        if (!isValidFileEntryName(newName)) {
-          showError(t('files-err-invalid-name'));
+        action.busy = true;
+        renderFilesView(tab);
+        let res;
+        if (kind === 'file') res = await requestFile(tab, 'write', { path, format: 'text', content: '', createOnly: true });
+        else if (kind === 'directory') res = await requestFile(tab, 'mkdir', { path, createOnly: true });
+        else if (kind === 'rename') res = await requestFile(tab, 'rename', { path: item.path, newPath: path });
+        else res = await requestFile(tab, 'delete', { path });
+        if (!isFilesTabAlive(tab) || tab.action !== action) return;
+        action.busy = false;
+        if (!res?.ok) {
+          renderFilesView(tab);
+          showError(filesErrorText(res, 'files-err-' + (item ? kind : 'create') + '-fail'));
           return;
         }
-        if (newName === item.name) {
-          tab.renamingPath = null;
-          tab.renameDraft = '';
-          renderFilesViewIfActive(tab);
-          return;
-        }
-        const parent = parentColabFilePath(item.path);
-        const newPath = joinColabFilePath(parent, newName);
-        tab.renaming = true;
-        renderFilesViewIfActive(tab);
-        try {
-          const res = await orca.plugin.request('colab.files.rename', {
-            id: tab.containerId,
-            path: item.path,
-            newPath
-          });
-          if (!isFilesTabAlive(tab)) return;
-          tab.renaming = false;
-          if (res?.ok) {
-            remapFilesPaths(tab, item.path, newPath);
-            tab.renamingPath = null;
-            tab.renameDraft = '';
-            tab.selectedPath = newPath;
-            showToast(t('toast-files-renamed'));
-            renderFilesViewIfActive(tab);
-            await refreshFilesDir(tab, parent);
-          } else {
-            renderFilesViewIfActive(tab);
-            showError(filesErrorText(res, 'files-err-rename-fail'));
-          }
-        } catch (err) {
-          if (!isFilesTabAlive(tab)) return;
-          tab.renaming = false;
-          renderFilesViewIfActive(tab);
-          showError(formatRequestError(err));
-        }
+        tab.action = null;
+        tab.selectedPath = kind === 'delete' ? null : path;
+        if (item) updateFilesCache(tab, item.path, tab.selectedPath);
+        const toast = { file: 'created-file', directory: 'created-dir', rename: 'renamed', delete: 'deleted' };
+        showToast(t('toast-files-' + toast[kind]));
+        await refreshFilesDir(tab, parent, { expand: !item });
       }
 
-      function startFilesDelete(tab, item) {
-        if (!isFilesTabAlive(tab) || isFilesTabBusy(tab)) return;
-        tab.inlineCreate = null;
-        tab.renamingPath = null;
-        tab.renameDraft = '';
-        tab.selectedPath = item.path;
-        tab.pendingDeletePath = item.path;
-        renderFilesViewIfActive(tab);
-      }
-
-      async function confirmFilesDelete(tab, item) {
-        if (!isFilesTabAlive(tab) || tab.deleting || tab.pendingDeletePath !== item.path) return;
-        const parent = parentColabFilePath(item.path);
-        tab.deleting = true;
-        renderFilesViewIfActive(tab);
-        try {
-          const res = await orca.plugin.request('colab.files.delete', {
-            id: tab.containerId,
-            path: item.path
-          });
-          if (!isFilesTabAlive(tab)) return;
-          tab.deleting = false;
-          if (res?.ok) {
-            tab.pendingDeletePath = null;
-            purgeFilesPaths(tab, item.path);
-            showToast(t('toast-files-deleted'));
-            renderFilesViewIfActive(tab);
-            await refreshFilesDir(tab, parent);
-          } else {
-            renderFilesViewIfActive(tab);
-            showError(filesErrorText(res, 'files-err-delete-fail'));
-          }
-        } catch (err) {
-          if (!isFilesTabAlive(tab)) return;
-          tab.deleting = false;
-          renderFilesViewIfActive(tab);
-          showError(formatRequestError(err));
-        }
-      }
-
-      async function saveDownloadedBytes(suggestedName, mimeType, bytes) {
-        const safeName = (typeof suggestedName === 'string' && suggestedName) ? suggestedName : 'download';
-        const safeMime = (typeof mimeType === 'string' && mimeType.trim())
-          ? mimeType.trim()
-          : 'application/octet-stream';
+      async function saveDownloadedBytes({ name, mimeType, bytes }) {
         if (typeof orca?.files?.saveAs === 'function') {
-          const saved = await orca.files.saveAs({
-            suggestedName: safeName,
-            mimeType: safeMime,
-            data: bytes
-          });
-          if (saved && (saved.status === 'cancelled' || saved.cancelled || saved.canceled)) return;
-          showToast(t('toast-files-downloaded'));
-        } else {
-          const blob = new Blob([bytes], { type: safeMime });
-          const url = URL.createObjectURL(blob);
-          try {
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = safeName;
-            document.body.appendChild(a);
-            a.click();
-            a.remove();
-          } finally {
-            setTimeout(() => URL.revokeObjectURL(url), 1000);
-          }
-          showToast(t('toast-files-downloaded'));
+          // Pass a copy. The host can transfer the buffer, and we may need the original for a retry.
+          const saved = await orca.files.saveAs({ suggestedName: name, mimeType, data: bytes.slice().buffer });
+          if (saved?.status === 'cancelled' || saved?.cancelled || saved?.canceled) return false;
+          if (saved?.status !== 'saved') throw new Error(t('files-err-save-fail'));
+          return true;
+        }
+        const link = createEl('a');
+        const url = URL.createObjectURL(new Blob([bytes], { type: mimeType }));
+        try {
+          link.href = url;
+          link.download = name;
+          document.body.append(link);
+          link.click();
+          return true;
+        } finally {
+          link.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
         }
       }
 
-      async function openRemoteFile(tab, item) {
-        if (!isFilesTabAlive(tab) || tab.editingFile) return;
-        if (tab.uploading || tab.creating || tab.renaming || tab.deleting) return;
-        if (isFiniteNonNeg(item.size) && item.size > FILE_MAX_BYTES) {
-          showError(t('files-err-too-large'));
-          return;
+      async function saveFileOnDevice(tab, file) {
+        if (!file || file.saving) return;
+        const download = tab.loading?.file === file;
+        file.saving = true;
+        file.error = '';
+        renderFilesView(tab);
+        try {
+          const saved = await saveDownloadedBytes(file);
+          if (!isFilesTabAlive(tab)) return;
+          if (download) tab.loading = null;
+          if (saved) showToast(t('toast-files-downloaded'));
+        } catch (err) {
+          if (!isFilesTabAlive(tab)) return;
+          const message = t('files-err-save-fail');
+          const detail = formatRequestError(err);
+          file.error = detail && detail !== message ? message + ' · ' + detail : message;
+          if (!download) showError(file.error);
+        } finally {
+          file.saving = false;
+          renderFilesView(tab);
         }
-        cancelFilesLoading(tab, { render: false });
-        revokeFilesImage(tab);
-        saveActiveFilesScroll();
-        const imageMime = getPreviewImageMime(item.name);
-        const kind = imageMime ? 'image' : 'text';
-        const mode = imageMime ? 'base64' : 'text';
+      }
+
+      async function readRemoteFile(tab, { path, name, size }, download = false) {
+        if (!isFilesTabAlive(tab) || tab.editingFile || isFilesTabBusy(tab)) return;
+        const tooLargeKey = download ? 'files-err-download-too-large' : 'files-err-too-large';
+        if (isFiniteNonNeg(size) && size > FILE_MAX_BYTES) return showError(t(tooLargeKey));
+        const imageMime = getPreviewImageMime(name);
+        const mode = download || imageMime ? 'base64' : 'text';
         const requestId = nextFilesRequestId(tab.containerId);
         const controller = new AbortController();
         const ld = {
-          requestId,
-          path: item.path,
-          name: item.name,
-          kind,
-          loaded: 0,
-          total: isFinitePos(item.size) ? (mode === 'base64' ? Math.ceil(item.size / 3) * 4 : item.size) : null,
-          controller,
-          cancelled: false
+          requestId, path, name, controller, download, loaded: 0,
+          total: mode === 'base64' && isFinitePos(size) ? Math.ceil(size / 3) * 4 : size
         };
-        tab.openingPath = item.path;
+        saveActiveFilesScroll();
+        tab.selectedPath = path;
         tab.loading = ld;
-        renderFilesViewIfActive(tab);
-        try {
-          const res = await orca.plugin.request(
-            'colab.files.read',
-            {
-              id: tab.containerId,
-              path: item.path,
-              mode,
-              requestId
-            },
-            { timeoutMs: FILE_TRANSFER_IPC_TIMEOUT_MS, signal: controller.signal }
-          );
-          if (!isFilesTabAlive(tab) || ld.cancelled || tab.loading !== ld) return;
+        renderFilesView(tab);
+
+        const res = await requestFile(tab, 'read', { path, mode, requestId }, controller.signal);
+        if (!isFilesTabAlive(tab) || tab.loading !== ld) return;
+        if (!res?.ok) {
           tab.loading = null;
-          tab.openingPath = null;
-          if (!res?.ok) {
-            renderFilesViewIfActive(tab);
-            if (res?.code === 'cancelled') return;
-            if (res?.code === 'binary') {
-              showError(t('files-err-binary'));
-            } else if (res?.code === 'too_large') {
-              showError(t('files-err-too-large'));
-            } else {
-              showError(filesErrorText(res, 'files-err-read-fail'));
-            }
-            return;
+          renderFilesView(tab);
+          if (res?.code === 'cancelled') return;
+          const fallback = download ? 'files-err-download-fail' : 'files-err-read-fail';
+          showError(res?.code === 'too_large' ? t(tooLargeKey) : filesErrorText(res, fallback));
+          return;
+        }
+        if (mode === 'text') {
+          tab.loading = null;
+          const content = String(res.content ?? '');
+          tab.editingFile = { path, name, content, originalContent: content, isNotebook: Boolean(res.isNotebook) };
+          renderFilesView(tab);
+          if (getActiveFilesTab() === tab) {
+            $('files-editor-textarea').scrollTop = 0;
+            $('files-editor-textarea').focus();
           }
-          if (kind === 'image') {
-            const bytes = base64ToUint8Array(res.content);
-            const mimeType = (typeof res.mimeType === 'string' && res.mimeType.trim())
-              ? res.mimeType.trim()
-              : imageMime;
-            const blob = new Blob([bytes], { type: mimeType });
-            const objectUrl = URL.createObjectURL(blob);
-            tab.viewingImage = {
-              path: typeof res.path === 'string' && res.path ? normalizeFilesPath(res.path) : item.path,
-              name: typeof res.name === 'string' && res.name ? res.name : item.name,
-              mimeType,
-              size: isFiniteNonNeg(res.size) ? res.size : bytes.byteLength,
-              bytes,
-              objectUrl,
-              loadFailed: false
-            };
-            renderFilesViewIfActive(tab);
-          } else {
-            const content = String(res.content ?? '');
-            tab.editingFile = {
-              path: typeof res.path === 'string' && res.path ? normalizeFilesPath(res.path) : item.path,
-              name: typeof res.name === 'string' && res.name ? res.name : item.name,
-              originalContent: content,
-              content,
-              isNotebook: Boolean(res.isNotebook),
-              saving: false,
-              savedOnce: false
-            };
-            renderFilesViewIfActive(tab);
-            if (getActiveFilesTab() === tab) {
-              const textarea = $('files-editor-textarea');
-              textarea.scrollTop = 0;
-              textarea.focus();
+          return;
+        }
+
+        try {
+          const bytes = base64ToUint8Array(res.content);
+          const mimeType = res.mimeType?.trim() || imageMime || 'application/octet-stream';
+          const file = { path, name, mimeType, bytes, size: bytes.byteLength };
+          if (download) {
+            ld.file = file;
+            // Save directly on a fast read. Slow or background reads need a fresh click in Orca.
+            if (getActiveFilesTab() === tab && navigator.userActivation?.isActive !== false) {
+              void saveFileOnDevice(tab, file);
+              return;
             }
+          } else {
+            file.objectUrl = URL.createObjectURL(new Blob([bytes], { type: mimeType }));
+            tab.viewingImage = file;
+            tab.loading = null;
           }
         } catch (err) {
-          if (!isFilesTabAlive(tab) || ld.cancelled || tab.loading !== ld) return;
           tab.loading = null;
-          tab.openingPath = null;
-          renderFilesViewIfActive(tab);
-          if (err?.name === 'AbortError' || err?.code === 'cancelled') return;
           showError(formatRequestError(err));
         }
+        renderFilesView(tab);
       }
 
-      function closeFilesEditor(tab) {
-        const ed = tab && tab.editingFile;
-        if (!ed || ed.saving) return;
-        const shouldRefresh = Boolean(ed.savedOnce);
-        const parent = parentColabFilePath(ed.path);
+      async function leaveFilesView(tab, closeTab = false) {
+        if (!isFilesTabAlive(tab) || tab.question || tab.editingFile?.saving) return;
+        const ed = tab.editingFile;
+        if (hasUnsavedEdits(ed)) {
+          const choice = await askFileAction(tab, ed.path, 'discard');
+          if (!isFilesTabAlive(tab) || ed !== tab.editingFile) return;
+          if (choice === 'files-save') {
+            if (!await saveFileEditor(tab)) return;
+          } else if (choice !== 'files-discard') return;
+        }
         tab.editingFile = null;
-        $('files-editor-textarea').value = '';
-        renderFilesViewIfActive(tab);
+        if (getActiveFilesTab() === tab) $('files-editor-textarea').value = '';
+        if (closeTab || ed?.detached) return closeFilesTab(tab.containerId);
+        renderFilesView(tab);
         if (getActiveFilesTab() === tab) $('files-tree').scrollTop = tab.scrollTop || 0;
-        if (shouldRefresh) void refreshFilesDir(tab, parent);
+        if (ed?.savedOnce) void refreshFilesDir(tab, parentColabFilePath(ed.path));
       }
 
       async function saveFileEditor(tab) {
-        const ed = tab && tab.editingFile;
-        if (!isFilesTabAlive(tab) || !ed || ed.saving) return;
-        if (ed.content === ed.originalContent) return;
-        if (utf8ByteLength(ed.content) > FILE_TEXT_MAX_BYTES) {
+        const ed = tab?.editingFile;
+        if (!isFilesTabAlive(tab) || !hasUnsavedEdits(ed) || ed.saving || ed.detached) return false;
+        const { path, content, isNotebook } = ed;
+        if (new TextEncoder().encode(content).byteLength > FILE_MAX_BYTES) {
           showError(t('files-err-save-too-large'));
-          return;
+          return false;
         }
-        const content = ed.content;
         ed.saving = true;
-        renderFilesViewIfActive(tab);
-        try {
-          const res = await orca.plugin.request(
-            'colab.files.write',
-            {
-              id: tab.containerId,
-              path: ed.path,
-              format: 'text',
-              content,
-              isNotebook: Boolean(ed.isNotebook)
-            },
-            { timeoutMs: FILE_TRANSFER_IPC_TIMEOUT_MS }
-          );
-          if (!isFilesTabAlive(tab) || tab.editingFile !== ed) return;
-          ed.saving = false;
-          if (res?.ok) {
-            ed.originalContent = content;
-            ed.savedOnce = true;
-            showToast(t('toast-files-saved'));
-          } else {
-            showError(
-              res?.code === 'too_large'
-                ? t('files-err-save-too-large')
-                : filesErrorText(res, 'files-err-save-fail')
-            );
-          }
-          renderFilesViewIfActive(tab);
-        } catch (err) {
-          if (!isFilesTabAlive(tab) || tab.editingFile !== ed) return;
-          ed.saving = false;
-          renderFilesViewIfActive(tab);
-          showError(formatRequestError(err));
+        renderFilesView(tab);
+        const res = await requestFile(tab, 'write', { path, format: 'text', content, isNotebook });
+        if (!isFilesTabAlive(tab) || tab.editingFile !== ed) return false;
+        ed.saving = false;
+        if (ed.detached) {
+          renderFilesView(tab);
+          return false;
         }
+        if (res?.ok) {
+          ed.originalContent = content;
+          ed.savedOnce = true;
+          showToast(t('toast-files-saved'));
+        } else {
+          showError(res?.code === 'too_large' ? t('files-err-save-too-large') : filesErrorText(res, 'files-err-save-fail'));
+        }
+        renderFilesView(tab);
+        return !hasUnsavedEdits(ed);
       }
 
-      async function downloadRemoteFile(tab, item) {
-        if (!isFilesTabAlive(tab) || isFilesTabBusy(tab)) return;
-        if (isFiniteNonNeg(item.size) && item.size > FILE_MAX_BYTES) {
-          showError(t('files-err-download-too-large'));
-          return;
-        }
-        saveActiveFilesScroll();
-        const requestId = nextFilesRequestId(tab.containerId);
-        const controller = new AbortController();
-        const ld = {
-          requestId,
-          path: item.path,
-          name: item.name,
-          kind: 'download',
-          loaded: 0,
-          total: isFinitePos(item.size) ? Math.ceil(item.size / 3) * 4 : null,
-          controller,
-          cancelled: false
-        };
-        tab.downloadingPath = item.path;
-        tab.selectedPath = item.path;
-        tab.loading = ld;
-        renderFilesViewIfActive(tab);
-        try {
-          const res = await orca.plugin.request(
-            'colab.files.read',
-            {
-              id: tab.containerId,
-              path: item.path,
-              mode: 'base64',
-              requestId
-            },
-            { timeoutMs: FILE_TRANSFER_IPC_TIMEOUT_MS, signal: controller.signal }
-          );
-          if (!isFilesTabAlive(tab) || ld.cancelled || tab.loading !== ld) return;
-          tab.loading = null;
-          tab.downloadingPath = null;
-          renderFilesViewIfActive(tab);
-          if (!res?.ok) {
-            if (res?.code === 'cancelled') return;
-            showError(
-              res?.code === 'too_large'
-                ? t('files-err-download-too-large')
-                : filesErrorText(res, 'files-err-download-fail')
-            );
-            return;
-          }
-          const bytes = base64ToUint8Array(res.content);
-          await saveDownloadedBytes(item.name, res.mimeType, bytes);
-        } catch (err) {
-          if (!isFilesTabAlive(tab) || ld.cancelled || tab.loading !== ld) return;
-          tab.loading = null;
-          tab.downloadingPath = null;
-          renderFilesViewIfActive(tab);
-          if (err?.name === 'AbortError' || err?.code === 'cancelled') return;
-          showError(formatRequestError(err));
-        }
-      }
-
-      async function handleFilesUpload(tab, targetDir, fileList) {
-        const files = Array.from(fileList || []);
-        if (!files.length || !isFilesTabAlive(tab) || tab.uploading) return;
+      async function handleFilesUpload(tab, targetDir, files) {
+        if (!files.length || !isFilesTabAlive(tab) || isFilesTabBusy(tab)) return;
         tab.uploading = true;
-        tab.inlineCreate = null;
-        tab.renamingPath = null;
-        tab.pendingDeletePath = null;
-        renderFilesViewIfActive(tab);
+        tab.action = null;
+        renderFilesView(tab);
 
-        let uploadedCount = 0;
+        let count = 0;
         try {
           for (const file of files) {
             if (!isFilesTabAlive(tab)) return;
-            const name = String(file?.name ?? '').trim();
+            const name = file.name.trim();
+            const path = joinColabFilePath(targetDir, name);
+            const existing = findFilesEntry(tab, path);
             if (!isValidFileEntryName(name)) {
-              showError(`${name || 'file'}: ${t('files-err-invalid-name')}`);
+              showError((name || 'file') + ' · ' + t('files-err-invalid-name'));
               continue;
             }
-            if (typeof file.size === 'number' && file.size > FILE_UPLOAD_MAX_BYTES) {
-              showError(
-                state.lang === 'zh'
-                  ? `${name}：超过 30 MB 限制，已跳过`
-                  : `${name}: exceeds 30 MB limit, skipped`
-              );
+            if (file.size > FILE_MAX_BYTES) {
+              showError(name + (state.lang === 'zh' ? '：超过 30 MB 限制，已跳过' : ' exceeds the 30 MB upload limit'));
+              continue;
+            }
+            if (existing?.type === 'directory') {
+              showError(name + ' · ' + t('files-err-exists'));
               continue;
             }
             try {
               const buffer = await readFileAsArrayBuffer(file);
               if (!isFilesTabAlive(tab)) return;
-              const b64 = arrayBufferToBase64(buffer);
-              const res = await orca.plugin.request(
-                'colab.files.write',
-                {
-                  id: tab.containerId,
-                  path: joinColabFilePath(targetDir, name),
-                  format: 'base64',
-                  content: b64
-                },
-                { timeoutMs: FILE_TRANSFER_IPC_TIMEOUT_MS }
-              );
+              const data = { path, format: 'base64', content: arrayBufferToBase64(buffer) };
+              // Listings may be stale. Only an explicit overwrite accepts an unguarded write.
+              let res = existing ? { code: 'already_exists' } : await requestFile(tab, 'write', { ...data, createOnly: true });
               if (!isFilesTabAlive(tab)) return;
-              if (res?.ok) {
-                uploadedCount += 1;
-              } else {
-                showError(`${name}: ${filesErrorText(res, 'files-err-upload-fail')}`);
+              if (res?.code === 'already_exists') {
+                const choice = await askFileAction(tab, path, 'overwrite');
+                if (!isFilesTabAlive(tab)) return;
+                if (choice !== 'files-overwrite') continue;
+                res = await requestFile(tab, 'write', data);
               }
-            } catch (err) {
               if (!isFilesTabAlive(tab)) return;
-              showError(`${name}: ${formatRequestError(err)}`);
+              if (res?.ok) count++;
+              else showError(name + ' · ' + filesErrorText(res, 'files-err-upload-fail'));
+            } catch (err) {
+              if (isFilesTabAlive(tab)) showError(name + ' · ' + formatRequestError(err));
             }
           }
         } finally {
-          const uploadInput = $('files-upload-input');
-          if (uploadInput) uploadInput.value = '';
-          if (isFilesTabAlive(tab)) {
-            tab.uploading = false;
-            renderFilesViewIfActive(tab);
-          }
+          tab.uploading = false;
+          renderFilesView(tab);
         }
-
-        if (!isFilesTabAlive(tab) || uploadedCount === 0) return;
-        showToast(
-          state.lang === 'zh'
-            ? `已上传 ${uploadedCount} 个文件`
-            : `Uploaded ${uploadedCount} ${uploadedCount === 1 ? 'file' : 'files'}`
-        );
+        if (!count || !isFilesTabAlive(tab)) return;
+        showToast(state.lang === 'zh' ? '已上传 ' + count + ' 个文件' : 'Uploaded ' + count + (count === 1 ? ' file' : ' files'));
         await refreshFilesDir(tab, targetDir, { expand: true });
       }
 
       // Static files-view controls (operate on the active files tab)
-      for (const id of ['btn-files-jump-root', 'btn-files-jump-content']) {
-        $(id).addEventListener('click', e => {
+      function onFilesClick(action, handler) {
+        $('btn-files-' + action).addEventListener('click', e => {
           const tab = getActiveFilesTab();
-          if (tab) setFilesRoot(tab, e.currentTarget.dataset.path || '');
+          if (tab) handler(tab, e.currentTarget);
         });
       }
-      $('btn-files-up').addEventListener('click', () => {
-        const tab = getActiveFilesTab();
-        if (!tab || tab.rootPath === '') return;
-        setFilesRoot(tab, parentColabFilePath(tab.rootPath));
-      });
-      $('btn-files-refresh').addEventListener('click', () => {
-        const tab = getActiveFilesTab();
-        if (tab) refreshFilesTab(tab);
-      });
-      $('btn-files-upload').addEventListener('click', () => {
-        const tab = getActiveFilesTab();
-        if (!tab || isFilesTabBusy(tab)) return;
-        filesUploadTarget = { containerId: tab.containerId, dir: getFilesTargetDir(tab) };
-        const input = $('files-upload-input');
-        input.value = '';
-        input.click();
+
+      for (const action of ['jump-root', 'jump-content']) onFilesClick(action, (tab, btn) => setFilesRoot(tab, btn.dataset.path));
+      onFilesClick('up', tab => setFilesRoot(tab, parentColabFilePath(tab.rootPath)));
+      onFilesClick('refresh', refreshFilesTab);
+      onFilesClick('upload', tab => {
+        if (isFilesTabBusy(tab)) return;
+        filesUploadTarget = { tab, dir: getFilesTargetDir(tab) };
+        $('files-upload-input').click();
       });
       $('files-upload-input').addEventListener('change', e => {
-        const input = e.target;
         const target = filesUploadTarget;
         filesUploadTarget = null;
-        const tab = target ? filesTabs.get(target.containerId) : null;
-        if (tab && input.files && input.files.length) {
-          void handleFilesUpload(tab, target.dir, input.files);
-        } else {
-          input.value = '';
-        }
+        const files = Array.from(e.target.files || []);
+        e.target.value = '';
+        if (target) void handleFilesUpload(target.tab, target.dir, files);
       });
-      $('btn-files-new-file').addEventListener('click', () => startFilesCreate('file'));
-      $('btn-files-new-dir').addEventListener('click', () => startFilesCreate('directory'));
+      onFilesClick('new-file', tab => startFileAction(tab, 'file'));
+      onFilesClick('new-dir', tab => startFileAction(tab, 'directory'));
       $('files-create-input').addEventListener('input', e => {
-        const tab = getActiveFilesTab();
-        if (tab && tab.inlineCreate) tab.inlineCreate.draft = e.target.value;
+        const action = getActiveFilesTab()?.action;
+        if (action && !action.item) action.draft = e.target.value;
       });
-      $('files-create-input').addEventListener('keydown', e => {
-        if (e.key !== 'Enter') return;
-        e.preventDefault();
-        const tab = getActiveFilesTab();
-        if (tab) void submitFilesCreate(tab);
-      });
-      $('btn-files-create-ok').addEventListener('click', () => {
-        const tab = getActiveFilesTab();
-        if (tab) void submitFilesCreate(tab);
-      });
-      $('btn-files-create-cancel').addEventListener('click', cancelFilesCreate);
-      $('btn-files-back').addEventListener('click', () => {
-        closeFilesEditor(getActiveFilesTab());
-      });
-      $('btn-files-save').addEventListener('click', () => {
-        void saveFileEditor(getActiveFilesTab());
-      });
+      $('files-create-input').addEventListener('keydown', submitOnEnter);
+      onFilesClick('create-ok', submitFileAction);
+      onFilesClick('create-cancel', cancelFileAction);
+      onFilesClick('back', tab => leaveFilesView(tab));
+      onFilesClick('save', saveFileEditor);
       $('files-editor-textarea').addEventListener('input', e => {
         const tab = getActiveFilesTab();
         if (!tab || !tab.editingFile) return;
@@ -6848,20 +6010,10 @@
           void saveFileEditor(getActiveFilesTab());
         }
       });
-      $('btn-files-loading-cancel').addEventListener('click', () => {
-        cancelFilesLoading(getActiveFilesTab());
-      });
-      $('btn-files-image-back').addEventListener('click', () => {
-        closeFilesImage(getActiveFilesTab());
-      });
-      $('btn-files-image-download').addEventListener('click', () => {
-        const tab = getActiveFilesTab();
-        const img = tab && tab.viewingImage;
-        if (!img) return;
-        void saveDownloadedBytes(img.name, img.mimeType, img.bytes).catch(err => {
-          showError(formatRequestError(err));
-        });
-      });
+      onFilesClick('loading-cancel', tab => cancelFilesLoading(tab));
+      onFilesClick('save-as', tab => saveFileOnDevice(tab, tab.loading?.file));
+      onFilesClick('image-back', closeFilesImage);
+      onFilesClick('image-download', tab => saveFileOnDevice(tab, tab.viewingImage));
       $('files-image-img').addEventListener('error', () => {
         const tab = getActiveFilesTab();
         const img = tab && tab.viewingImage;
@@ -6871,56 +6023,32 @@
         renderFilesImageView(tab);
       });
 
-      async function handleSaveScheduledRelease(id, rawValue) {
-        if (!id) return;
-        const parsed = parseDateTimeLocalValue(rawValue);
-        if (typeof parsed !== 'number' || !Number.isFinite(parsed)) {
-          showError(t('err-schedule-invalid'));
-          return;
+      async function editScheduledRelease(id, rawValue) {
+        const clear = rawValue === null;
+        const releaseAt = clear ? null : parseDateTimeLocalValue(rawValue);
+        if (!clear) {
+          if (!Number.isFinite(releaseAt)) return showError(t('err-schedule-invalid'));
+          if (releaseAt <= Date.now()) return;
+          state.releaseAtDraftById[id] = rawValue.trim();
         }
-        if (parsed <= Date.now()) {
-          showError(t('err-schedule-past'));
-          return;
-        }
-        state.releaseAtDraftById[id] = String(rawValue ?? '').trim();
-        if (!hasWorkerBridge) {
-          state.scheduledReleases[id] = Math.round(parsed);
-          renderContainers({ force: true });
-          showToast(t('toast-schedule-release-saved'));
-          return;
-        }
+        const epoch = authSessionEpoch;
         try {
-          const res = await orca.plugin.request('colab.schedule.release.set', { id, releaseAt: parsed });
-          if (!res?.ok) {
-            showError(res?.code === 'past_time' ? t('err-schedule-past') : (res?.error || t('err-schedule-invalid')));
-            return;
-          }
-          applyScheduleState(res);
+          if (hasWorkerBridge) {
+            const res = clear
+              ? await orca.plugin.request('colab.schedule.release.clear', { id })
+              : await orca.plugin.request('colab.schedule.release.set', { id, releaseAt });
+            if (epoch !== authSessionEpoch || res?.code === 'past_time') return;
+            applyScheduleState(res);
+            if (!res?.ok) {
+              renderContainers({ force: true });
+              return showError(res?.error || t(clear ? 'toast-release-fail' : 'err-schedule-invalid'));
+            }
+          } else if (clear) delete state.scheduledReleases[id];
+          else state.scheduledReleases[id] = Math.round(releaseAt);
           renderContainers({ force: true });
-          showToast(t('toast-schedule-release-saved'));
+          showToast(t(clear ? 'toast-schedule-release-cleared' : 'toast-schedule-release-saved'));
         } catch (err) {
-          showError(formatRequestError(err));
-        }
-      }
-
-      async function handleClearScheduledRelease(id) {
-        if (!hasWorkerBridge) {
-          delete state.scheduledReleases[id];
-          renderContainers({ force: true });
-          showToast(t('toast-schedule-release-cleared'));
-          return;
-        }
-        try {
-          const res = await orca.plugin.request('colab.schedule.release.clear', { id });
-          applyScheduleState(res);
-          renderContainers({ force: true });
-          if (res?.ok) {
-            showToast(t('toast-schedule-release-cleared'));
-          } else {
-            showError(res?.error || t('toast-release-fail'));
-          }
-        } catch (err) {
-          showError(formatRequestError(err));
+          if (epoch === authSessionEpoch) showError(formatRequestError(err));
         }
       }
 
@@ -6972,9 +6100,11 @@
           await openPendingAuthInBrowser(state.pendingAuthUrl);
           return;
         }
+        const epoch = authSessionEpoch;
+        $('btn-signin').disabled = true;
         try {
-          // A local Harness may have signed in while this panel was open.
           const saved = await orca.plugin.request('colab.bootstrap', { fast: true });
+          if (epoch !== authSessionEpoch) return;
           if (saved?.signedIn || saved?.stale) {
             await restorePanelSession(saved);
             return;
@@ -6983,11 +6113,13 @@
             includeDrive: true,
             lang: state.lang
           });
+          if (epoch !== authSessionEpoch || res?.code === 'cancelled') return;
           state.authPending = true;
           state.pendingAuthUrl = res.authUrl;
           renderStatusAndCards();
           await openPendingAuthInBrowser(res.authUrl);
         } catch (err) {
+          if (epoch !== authSessionEpoch) return;
           const code = err?.code;
           if (code === 'invalid_params') {
             openSettings();
@@ -6995,10 +6127,13 @@
             return;
           }
           showAuthError(formatRequestError(err));
+        } finally {
+          $('btn-signin').disabled = false;
         }
       });
 
       $('btn-auth-cancel').addEventListener('click', async () => {
+        authSessionEpoch += 1;
         state.authPending = false;
         state.pendingAuthUrl = null;
         renderAuthControls();
@@ -7102,7 +6237,7 @@
       async function refreshDriveStatus() {
         if (drivePollIds || !isVisible() || !isSignedIn() || !hasWorkerBridge) return;
         const pending = new Set(state.containers
-          .filter(c => c.isRemote && !state.mountingDriveIds.has(c.id))
+          .filter(c => !state.mountingDriveIds.has(c.id))
           .map(c => c.id));
         if (!pending.size) return;
         drivePollIds = pending;
@@ -7156,7 +6291,7 @@
         if (!payload || typeof payload !== 'object' || !isSignedIn()) return;
         const runtimeId = typeof payload.runtimeId === 'string' ? payload.runtimeId : '';
         const status = typeof payload.status === 'string' ? payload.status : '';
-        if (!runtimeId || !status) return;
+        if (!runtimeId || !status || !state.containers.some(c => c.id === runtimeId)) return;
         drivePollIds?.delete(runtimeId);
         lastDriveStatusSeq += 1;
         lastDriveStatusByRuntime[runtimeId] = lastDriveStatusSeq;
@@ -7189,30 +6324,21 @@
         state.mountedDriveIds.delete(id);
         state.mountingDriveIds.add(id);
         renderContainers();
+        const epoch = authSessionEpoch;
         const seqBefore = lastDriveStatusByRuntime[id] || 0;
         try {
-          const payload = { id };
-          if (opts.skipDryRun === true) payload.skipDryRun = true;
-          const res = await orca.plugin.request('colab.runtimes.mountDrive', payload);
-          const handledByEvent = (lastDriveStatusByRuntime[id] || 0) > seqBefore;
-          if (res?.consentRequired) {
-            if (!handledByEvent) void promptDriveConsentInBrowser(id, res.redirectUri);
-          } else if (res?.ok && res?.mounted) {
-            state.mountedDriveIds.add(id);
-            if (state.pendingDriveConsent?.runtimeId === id) {
-              state.pendingDriveConsent = null;
-            }
-            if (!handledByEvent) {
-              showToast(res.alreadyMounted ? t('toast-drive-already-mounted') : t('toast-drive-mounted'));
-            }
-          } else if (!handledByEvent && res?.error) {
-            showError(`${t('toast-drive-mount-fail')}：${res.error}`);
-          }
+          const payload = { id, ...(opts.skipDryRun ? { skipDryRun: true } : {}) };
+          const res = await orca.plugin.request('colab.runtimes.mountDrive', payload, { timeoutMs: LONG_REQUEST_TIMEOUT_MS });
+          if (epoch !== authSessionEpoch || (lastDriveStatusByRuntime[id] || 0) > seqBefore || res?.code === 'cancelled') return;
+          const status = res?.consentRequired ? 'consent_required' : res?.ok && res?.mounted ? 'mounted' : 'error';
+          handleDriveStatusEvent({ ...res, runtimeId: id, status, message: res?.error });
         } catch (err) {
-          showError(formatRequestError(err));
+          if (epoch === authSessionEpoch) showError(formatRequestError(err));
         } finally {
-          state.mountingDriveIds.delete(id);
-          renderContainers();
+          if (epoch === authSessionEpoch) {
+            state.mountingDriveIds.delete(id);
+            renderContainers();
+          }
         }
       }
 
@@ -7426,7 +6552,7 @@
         if (!file.size || !/^(?!-)[^"\\/\x00-\x1f\x7f]+\.py$/i.test(file.name)) {
           return finishScriptSelection({ requestId, status: 'invalid' });
         }
-        if (file.size > FILE_UPLOAD_MAX_BYTES) return finishScriptSelection({ requestId, status: 'too_large' });
+        if (file.size > FILE_MAX_BYTES) return finishScriptSelection({ requestId, status: 'too_large' });
         const name = /[\s';&|<>]/.test(file.name) ? '"' + file.name + '"' : file.name;
         finishScriptSelection({ requestId, status: 'selected', file, command: 'python ' + name });
       };
@@ -7464,7 +6590,8 @@
               payload.fileName = selected.file.name;
               payload.content = arrayBufferToBase64(bytes);
             }
-            result = await orca.plugin.request('colab.scripts.schedule', payload);
+            if (!state.containers.some(c => c.id === runtimeId)) return;
+            result = await orca.plugin.request('colab.scripts.schedule', payload, { timeoutMs: LONG_REQUEST_TIMEOUT_MS });
             if (owner !== scriptOwner || !scriptDrafts.includes(row) || result?.code === 'past_time') return;
             if (row.source === 'local' && result?.code === 'needs_local_script') {
               localSelections.delete(row);
@@ -7537,18 +6664,24 @@
         const destination = createEl('label', 'auto-apply-field');
         const target = createEl('select', 'input auto-apply-input script-target');
         for (const [id, label] of options) target.add(new Option(label, id));
-        if (locked && row.runtimeId && !options.some(([id]) => id === row.runtimeId)) {
-          target.add(new Option(getRuntimeDisplayName(row.runtimeId), row.runtimeId));
+        const missing = row.runtimeId && !options.some(([id]) => id === row.runtimeId);
+        if (missing) {
+          const label = locked ? getRuntimeDisplayName(row.runtimeId)
+            : scriptText('原容器已离线，请重新选择', 'Runtime offline. Choose another');
+          const placeholder = new Option(label, '');
+          placeholder.disabled = true;
+          target.add(placeholder);
         } else if (!options.length) {
           target.add(new Option(scriptText('暂无运行中的容器', 'No running runtimes'), ''));
         }
         target.disabled = locked || !options.length;
-        target.value = options.length || locked ? row.runtimeId : '';
+        target.value = missing ? '' : row.runtimeId;
         target.title = target.selectedOptions[0]?.textContent || '';
         target.onchange = () => {
+          if (!target.value) return;
           row.runtimeId = target.value;
-          target.title = target.selectedOptions[0]?.textContent || '';
           saveDrafts();
+          renderScripts(true);
         };
         destination.append(createEl('span', 'auto-apply-label script-label', scriptText('指向', 'Target')), target);
         card.append(heading, destination);
@@ -7613,7 +6746,7 @@
         const schedule = createEl('button', scheduled ? 'btn btn-warn' : 'btn btn-colab',
           busy ? scriptText('处理中…', 'Saving…') : scheduled ? scriptText('取消定时', 'Cancel schedule')
             : scriptText('运行', 'Run'));
-        schedule.disabled = busy;
+        schedule.disabled = busy || (!scheduled && !!missing);
         schedule.onclick = () => {
           // A partially entered date can have an empty value. Only an empty field means Run now.
           if (!scheduled && time.validity.badInput) return showError(t('err-schedule-invalid'));
@@ -7659,12 +6792,11 @@
         list.replaceChildren();
         if (!scriptDrafts.length) list.append(createEl('div', 'container-empty', scriptText('点击 + 添加本地或远程脚本', 'Use + to add a local or remote script')));
         const jobs = new Map(scriptJobs.map(job => [job.id, job]));
-        const available = new Set(options.map(([id]) => id));
         let changed = false;
         for (const row of scriptDrafts) {
           const job = jobs.get(row.id);
-          if (job?.phase !== 'scheduled' && job?.phase !== 'running' && !busyScripts.has(row.id)
-            && options.length && !available.has(row.runtimeId)) {
+          // Only empty targets get a default. Never redirect an existing task or its release flag.
+          if (!row.runtimeId && options.length && !busyScripts.has(row.id) && job?.phase !== 'scheduled' && job?.phase !== 'running') {
             row.runtimeId = options[0][0];
             changed = true;
           }
@@ -7705,7 +6837,7 @@
         if (!file) return;
         const owner = scriptOwner;
         try {
-          if (file.size > FILE_UPLOAD_MAX_BYTES) throw new Error('File too large');
+          if (file.size > FILE_MAX_BYTES) throw new Error('File too large');
           const config = JSON.parse(await file.text());
           if (owner !== scriptOwner) return;
           if (config?.version !== 1) throw new Error('Invalid version');
@@ -7719,49 +6851,26 @@
 
       const hydratedFromCache = hydratePanelSnapshot();
 
+      function applySignedInData(data) {
+        applyAccountInfo(data.account);
+        applyHardwareProfiles(data.hardwareProfiles);
+        applyRuntimeAliases(data.runtimeAliases);
+        applyScheduleState(data);
+        setRuntimesError(data.runtimesError);
+        state.preview = 'idle';
+        syncRuntimes(Array.isArray(data.runtimes) ? data.runtimes : []);
+      }
+
       async function initWorkerBridge() {
         if (!hasWorkerBridge) return;
         if (typeof orca.plugin.on === 'function') {
           orca.plugin.on('colab.auth.changed', payload => {
             if (!payload || typeof payload !== 'object') return;
-            manualHarnessPrompt = null;
-            harnessDirs.clear();
             state.bootstrapLoaded = true;
-            state.authPending = false;
-            state.pendingAuthUrl = null;
             if (payload.signedIn && payload.profile?.email) {
-              authSessionEpoch += 1;
-              runtimeMutationEpoch += 1;
-              pendingRuntimesRefresh = null;
-              stopPolling();
-              stopAutoApply();
-              state.scheduledReleases = Object.create(null);
-              state.releaseAtDraftById = Object.create(null);
-              pendingContainersRender = false;
-              lastSeenScheduleNoticeKey = '';
-              state.editingRuntimeId = null;
-              state.editingRuntimeDraft = '';
-              state.renamingRuntimeIds.clear();
-              state.resourcesById = Object.create(null);
-              state.pendingReleaseIds.clear();
-              state.pendingRestartContainerIds.clear();
-              state.restartingIds.clear();
-              state.restartingContainerIds.clear();
-              state.releasingIds.clear();
-              state.openingTerminalIds.clear();
-              state.mountingDriveIds.clear();
-              state.mountedDriveIds.clear();
-              state.pendingDriveConsent = null;
-              closeAllFilesTabs();
+              resetRuntimeState();
               state.userEmail = payload.profile.email;
-              applyAuthScopes(payload.profile.scopes);
-              applyAccountInfo(payload.account);
-              applyHardwareProfiles(payload.hardwareProfiles);
-              applyRuntimeAliases(payload.runtimeAliases);
-              applyScheduleState(payload);
-              setRuntimesError(payload.runtimesError);
-              state.preview = 'idle';
-              syncRuntimes(Array.isArray(payload.runtimes) ? payload.runtimes : []);
+              applySignedInData(payload);
               renderAll();
               savePanelSnapshot();
               syncPollingTimers();
@@ -7780,11 +6889,8 @@
           orca.plugin.on('colab.schedule.changed', payload => {
             if (!payload || typeof payload !== 'object' || !isSignedIn()) return;
             const previousReleases = state.scheduledReleases;
-            applyScheduleState(payload);
-            const hasRuntimeSync = Array.isArray(payload.runtimes) || Boolean(payload.account) || Boolean(payload.hardwareProfiles) || Boolean(payload.runtimeAliases);
-            if (hasRuntimeSync) {
-              applyRuntimeActionSync(payload);
-            }
+            runtimeMutationEpoch += 1;
+            applyRuntimeActionSync(payload);
             renderAutoApplyControls(getDisplayHardware());
             // Keep the release button's action and color in sync while editing the work directory.
             const releaseChanged = state.containers.some(c => previousReleases[c.id] !== state.scheduledReleases[c.id]);
@@ -7806,17 +6912,17 @@
       }
 
       async function restorePanelSession(saved) {
+        let epoch = authSessionEpoch;
         try {
           let boot = saved ?? await orca.plugin.request('colab.bootstrap', { fast: true });
+          if (epoch !== authSessionEpoch) return;
           if (boot?.signedIn === false && boot?.stale === true) {
             boot = await orca.plugin.request('colab.bootstrap');
+            if (epoch !== authSessionEpoch) return;
           }
+          epoch = null;
           state.bootstrapLoaded = true;
           applySavedSettings(boot?.settings);
-          if (boot?.pendingAuthUrl) {
-            state.authPending = true;
-            state.pendingAuthUrl = boot.pendingAuthUrl;
-          }
           let keepHydrated = false;
           if (boot?.signedIn && boot?.profile?.email) {
             const sameUser = hydratedFromCache && state.userEmail === boot.profile.email;
@@ -7828,15 +6934,8 @@
               pendingRuntimesRefresh = null;
             }
             state.userEmail = boot.profile.email;
-            applyAuthScopes(boot.profile.scopes);
             if (!keepHydrated) {
-              applyAccountInfo(boot.account);
-              applyHardwareProfiles(boot.hardwareProfiles);
-              applyRuntimeAliases(boot.runtimeAliases);
-              applyScheduleState(boot);
-              setRuntimesError(boot.runtimesError);
-              state.preview = 'idle';
-              syncRuntimes(Array.isArray(boot.runtimes) ? boot.runtimes : []);
+              applySignedInData(boot);
               applyResourcesMap(boot.resources);
             } else {
               if (boot.hardwareProfiles && Object.keys(boot.hardwareProfiles).length > 0) {
@@ -7851,6 +6950,8 @@
             resetSignedOutState();
             state.preview = 'signed-out';
           }
+          state.pendingAuthUrl = boot?.pendingAuthUrl || null;
+          state.authPending = Boolean(state.pendingAuthUrl);
           showAuthError(boot?.authError);
           if (boot?.lastConnectivity) applyConnectivityResult(boot.lastConnectivity);
           renderAll();
@@ -7870,6 +6971,7 @@
             void runConnectivityRecheck();
           }
         } catch (err) {
+          if (epoch !== null && epoch !== authSessionEpoch) return;
           state.bootstrapLoaded = true;
           showError(formatRequestError(err));
           renderAll();

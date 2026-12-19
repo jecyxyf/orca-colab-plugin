@@ -1,9 +1,17 @@
-import { randomBytes } from 'node:crypto';
-import { access, constants, lstat, readFile } from 'node:fs/promises';
+import { createHash, randomBytes } from 'node:crypto';
+import { access, constants, lstat, readFile, unlink } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, resolve, sep } from 'node:path';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import type { JsonValue, OrcaWorkerApi } from 'orca/worker';
+import { listenLoopback } from './loopback.ts';
+import { scheduleWriter } from './schedule-storage.ts';
+import {
+  DEFAULT_RUNTIME, applyDueAt, autoApplySnapshot, restoreAutoApply, startAutoApply,
+  type AutoApplyBatch, type AutoApplyJob,
+} from './auto-apply.ts';
+export type { AutoApplyPhase, AutoApplyState } from './auto-apply.ts';
 // @ts-expect-error -- the installer is also used directly by Node outside Orca.
 import { deploySkill } from '../skills/colab-skill/deploy.mjs';
 import { normalizeWorkdir } from '../skills/colab-skill/src/workdir.ts';
@@ -40,6 +48,7 @@ import {
   generateNotebookHash,
   ensureKernel,
   executeKernelCode,
+  driveMountCode,
   fetchDriveMountStatus,
   fetchRuntimeResourceSnapshot,
   isTrustedProxyUrl,
@@ -49,9 +58,10 @@ import {
   parsePythonCommand,
   pythonKernelProgram,
   mkdirColab,
-  parseAccelerator,
+  normalizeTargetAccelerator,
   parseVariant,
   prepareColabFileWrite,
+  putPreparedFile,
   propagateColabCredentials,
   readColabFile,
   redactSensitiveText,
@@ -62,7 +72,7 @@ import {
   verifyOrReleaseAssignment,
   writeColabFile,
   type AssignOutcome,
-  type ColabFileErrorCode,
+  type ColabCredentialAuthType,
   type ColabFileFailure,
   type KernelWebSocketCtor,
   type ListedAssignment,
@@ -96,6 +106,7 @@ type ScriptTask = {
   exitCode?: number;
   error?: string;
   releaseSkipped?: boolean;
+  uploadHash?: string; // Private marker for an unchanged, worker-created snapshot.
 };
 
 const STORAGE_SCHEDULED_RELEASES_KEY = 'colab.scheduledReleases.v1';
@@ -113,12 +124,6 @@ const PREVIOUS_SESSION_KEY = 'colab.auth.sessionId.v1';
 const ASSIGN_RUNTIME_TIMEOUT_MS = 60_000;
 const SCHEDULE_MAX_TIMEOUT_MS = 60_000;
 const AUTO_APPLY_LATE_GRACE_MS = 5 * 60 * 1000;
-const AUTO_APPLY_DEFAULT_INTERVAL_SEC = 180;
-const AUTO_APPLY_MIN_INTERVAL_SEC = 10;
-const AUTO_APPLY_MAX_INTERVAL_SEC = 3600;
-const AUTO_APPLY_DEFAULT_MAX_ATTEMPTS = 10;
-const AUTO_APPLY_MIN_ATTEMPTS = 1;
-const AUTO_APPLY_MAX_ATTEMPTS = 100;
 const AUTO_APPLY_STOP_OUTCOMES = new Set(['captcha', 'quota', 'too_many', 'denylisted', 'mismatch']);
 const COLAB_TERMINAL_CLIENT_AGENT = 'vscode';
 const TERMINAL_TICKET_TTL_MS = 30_000;
@@ -150,33 +155,6 @@ export type LearnedHardwareProfile = {
 export type HardwareProfilesMap = Record<string, LearnedHardwareProfile>;
 export type RuntimeAliasesMap = Record<string, string>;
 export type ScheduledReleasesMap = Record<string, number>;
-export type AutoApplyPhase = 'idle' | 'scheduled' | 'requesting' | 'waiting';
-export type AutoApplyState = {
-  active: boolean;
-  phase: AutoApplyPhase;
-  hw: string;
-  highRam: boolean;
-  allowSpecMismatch: boolean;
-  intervalSec: number;
-  maxAttempts: number;
-  attempt: number;
-  startAt: number | null;
-  nextAttemptAt: number | null;
-  attemptDeadlineAt: number | null;
-};
-
-type AutoApplyJob = AutoApplyState & { nbh: string };
-type AutoApplyBatch = {
-  jobs: AutoApplyJob[];
-  controller: AbortController;
-  claimed: Set<string>;
-  confirmed: Map<string, ListedAssignment>;
-};
-
-function createAutoApplyBatch(jobs: AutoApplyJob[], claimed: string[] = []): AutoApplyBatch {
-  return { jobs, controller: new AbortController(), claimed: new Set(claimed), confirmed: new Map() };
-}
-
 export type ScheduleNoticeKind =
   | 'release-ok'
   | 'release-not-found'
@@ -194,6 +172,7 @@ export type ScheduleNotice = {
   attempt: number | null;
   maxAttempts: number | null;
   outcome: string | null;
+  released?: boolean;
   message: string | null;
   at: number;
 };
@@ -208,9 +187,7 @@ const DEFAULT_SETTINGS: StoredSettings = {
   authMode: 'builtin',
   customClientId: '',
   mountDrive: true,
-  highRam: true,
-  allowSpecMismatch: false,
-  hw: 'T4',
+  ...DEFAULT_RUNTIME,
   lang: null,
 };
 
@@ -225,6 +202,7 @@ export type WorkerDeps = {
   setTimeoutFn?: (fn: () => void, ms: number) => TimerHandle;
   clearTimeoutFn?: (handle: TimerHandle) => void;
   terminalClientPath?: string;
+  terminalExitDir?: string;
   pickLocalScript?: (title: string, directory?: string) => Promise<string | null>;
   sessionStore?: (orca: OrcaWorkerApi) => SessionStore;
   installSkill?: (previous: Record<string, unknown>) => Promise<Record<string, string>>;
@@ -323,52 +301,6 @@ function sanitizeRuntimeAliases(raw: unknown): RuntimeAliasesMap {
   return out;
 }
 
-function cloneRuntimeAliases(aliases: RuntimeAliasesMap): RuntimeAliasesMap {
-  const out: RuntimeAliasesMap = {};
-  for (const [id, name] of Object.entries(aliases)) {
-    if (typeof name === 'string' && name) out[id] = name;
-  }
-  return out;
-}
-
-function clampScheduleInt(raw: unknown, min: number, max: number, fallback: number): number {
-  const n = typeof raw === 'number' ? raw : Number.parseInt(String(raw ?? '').trim(), 10);
-  if (!Number.isFinite(n)) return fallback;
-  return Math.max(min, Math.min(max, Math.round(n)));
-}
-
-function createIdleAutoApply(overrides?: Partial<Pick<AutoApplyState, 'hw' | 'highRam' | 'allowSpecMismatch' | 'intervalSec' | 'maxAttempts'>>): AutoApplyState {
-  return {
-    active: false,
-    phase: 'idle',
-    hw: overrides?.hw ?? DEFAULT_SETTINGS.hw,
-    highRam: overrides?.highRam ?? DEFAULT_SETTINGS.highRam,
-    allowSpecMismatch: overrides?.allowSpecMismatch ?? DEFAULT_SETTINGS.allowSpecMismatch,
-    intervalSec: overrides?.intervalSec ?? AUTO_APPLY_DEFAULT_INTERVAL_SEC,
-    maxAttempts: overrides?.maxAttempts ?? AUTO_APPLY_DEFAULT_MAX_ATTEMPTS,
-    attempt: 0,
-    startAt: null,
-    nextAttemptAt: null,
-    attemptDeadlineAt: null,
-  };
-}
-
-function cloneAutoApply(state: AutoApplyState): AutoApplyState {
-  return {
-    active: Boolean(state.active),
-    phase: state.phase,
-    hw: state.hw,
-    highRam: Boolean(state.highRam),
-    allowSpecMismatch: Boolean(state.allowSpecMismatch),
-    intervalSec: state.intervalSec,
-    maxAttempts: state.maxAttempts,
-    attempt: state.attempt,
-    startAt: typeof state.startAt === 'number' && Number.isFinite(state.startAt) ? Math.round(state.startAt) : null,
-    nextAttemptAt: typeof state.nextAttemptAt === 'number' && Number.isFinite(state.nextAttemptAt) ? Math.round(state.nextAttemptAt) : null,
-    attemptDeadlineAt: typeof state.attemptDeadlineAt === 'number' && Number.isFinite(state.attemptDeadlineAt) ? Math.round(state.attemptDeadlineAt) : null,
-  };
-}
-
 function sanitizeScheduledReleases(raw: unknown): ScheduledReleasesMap {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const out: ScheduledReleasesMap = {};
@@ -378,68 +310,6 @@ function sanitizeScheduledReleases(raw: unknown): ScheduledReleasesMap {
     if (ts !== undefined) out[id] = Math.round(ts);
   }
   return out;
-}
-
-function cloneScheduledReleases(map: ScheduledReleasesMap): ScheduledReleasesMap {
-  const out: ScheduledReleasesMap = {};
-  for (const [id, ts] of Object.entries(map)) {
-    if (typeof ts === 'number' && Number.isFinite(ts) && ts > 0) {
-      out[id] = Math.round(ts);
-    }
-  }
-  return out;
-}
-
-function sanitizeStoredAutoApply(raw: unknown): AutoApplyState {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return createIdleAutoApply();
-  const obj = raw as Record<string, unknown>;
-  if (obj.active !== true) return createIdleAutoApply();
-  const hw = typeof obj.hw === 'string' && obj.hw.trim()
-    ? normalizeTargetAccelerator(obj.hw.trim())
-    : DEFAULT_SETTINGS.hw;
-  const highRam = Boolean(obj.highRam);
-  const allowSpecMismatch = Boolean(obj.allowSpecMismatch);
-  const intervalSec = clampScheduleInt(obj.intervalSec, AUTO_APPLY_MIN_INTERVAL_SEC, AUTO_APPLY_MAX_INTERVAL_SEC, AUTO_APPLY_DEFAULT_INTERVAL_SEC);
-  const maxAttempts = clampScheduleInt(obj.maxAttempts, AUTO_APPLY_MIN_ATTEMPTS, AUTO_APPLY_MAX_ATTEMPTS, AUTO_APPLY_DEFAULT_MAX_ATTEMPTS);
-  // Never auto-replay an interrupted in-flight POST ('requesting') across a worker restart.
-  if (obj.phase === 'scheduled') {
-    const startAt = readPositiveFinite(obj.startAt);
-    if (startAt === undefined) return createIdleAutoApply();
-    return {
-      active: true,
-      phase: 'scheduled',
-      hw,
-      highRam,
-      allowSpecMismatch,
-      intervalSec,
-      maxAttempts,
-      attempt: 0,
-      startAt: Math.round(startAt),
-      nextAttemptAt: null,
-      attemptDeadlineAt: null,
-    };
-  }
-  if (obj.phase === 'waiting') {
-    const nextAttemptAt = readPositiveFinite(obj.nextAttemptAt);
-    const attempt = clampScheduleInt(obj.attempt, 0, maxAttempts, 0);
-    if (nextAttemptAt === undefined || attempt < 1 || attempt >= maxAttempts) {
-      return createIdleAutoApply();
-    }
-    return {
-      active: true,
-      phase: 'waiting',
-      hw,
-      highRam,
-      allowSpecMismatch,
-      intervalSec,
-      maxAttempts,
-      attempt,
-      startAt: null,
-      nextAttemptAt: Math.round(nextAttemptAt),
-      attemptDeadlineAt: null,
-    };
-  }
-  return createIdleAutoApply();
 }
 
 function buildTerminalWsUrl(proxyUrl: string): string | null {
@@ -501,11 +371,6 @@ function asRecord(input: unknown): Record<string, unknown> {
   return input && typeof input === 'object' && !Array.isArray(input)
     ? (input as Record<string, unknown>)
     : {};
-}
-
-function normalizeTargetAccelerator(raw: unknown): string {
-  const parsed = parseAccelerator(raw);
-  return parsed === 'CPU' ? 'NONE' : parsed;
 }
 
 function resolveVariantForAccelerator(accelerator: string, fallbackVariant?: unknown): RuntimeVariant {
@@ -572,13 +437,24 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   let memoryCustomSecret = '';
   let lastConnectivity: ConnectivityResult | null = null;
   let lastAccountInfo: ColabAccountInfo | null = null;
+  let authAttempt = 0;
   let pendingAuth: { server: LoopbackAuthServer; authUrl: string } | null = null;
   let refreshPromise: Promise<{ tokens: TokenPayload | null; error?: string }> | null = null;
   let proxyRefreshPromise: Promise<{ ok: boolean; error?: string }> | null = null;
   let authGeneration = 0;
+  let sessionAbort = new AbortController();
+  function sessionSignal(signal?: AbortSignal) {
+    return signal ? AbortSignal.any([sessionAbort.signal, signal]) : sessionAbort.signal;
+  }
+  // Commit responses by request order across panel polls, provisioning and credential refreshes.
+  let runtimeRequest = 0;
+  let runtimeRevision = 0;
+  let accountRequest = 0;
+  let accountRevision = 0;
 
   // Kept strictly in worker memory; never serialized into RPC responses.
-  const proxyCache = new Map<string, RuntimeProxyCredentials>();
+  type CachedProxy = RuntimeProxyCredentials & { refreshAt: number; retrying?: boolean };
+  const proxyCache = new Map<string, CachedProxy>();
   const firstSeenAtMap = new Map<string, number>();
   const runtimeMetaCache = new Map<string, { accelerator: string; highRam: boolean }>();
   let lastRuntimes: RuntimeSummary[] | null = null;
@@ -594,10 +470,11 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   const preparingScripts = new Map<string, { runtimeId: string; task?: ScriptTask }>();
   const scriptConnections = new Map<ScriptTask, AbortController>();
   const scriptKernelStarts = new Map<string, ReturnType<typeof ensureKernel>>();
-  let savingScripts = Promise.resolve();
+  const retrySaves = new Set<(orca: OrcaWorkerApi) => Promise<void>>();
+  let retrySavesAt: number | null = null;
+  let schedulingBatch: AutoApplyBatch | null = null;
   let scheduledReleasesCache: ScheduledReleasesMap = {};
   let autoApply: AutoApplyBatch | null = null;
-  let savingAutoApply = Promise.resolve();
   let lastScheduleNotice: ScheduleNotice | null = null;
   let scheduleNoticeSeq = 0;
   let scheduleTimer: TimerHandle | null = null;
@@ -605,10 +482,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   let activeOrca: OrcaWorkerApi | null = null;
   let disposed = false;
   const refreshingProxyIds = new Set<string>();
-  const proxyRefreshRetryAt = new Map<string, number>();
-  let terminalBridgeServer: Server | null = null;
-  let terminalBridgePort = 0;
-  let terminalBridgeStartPromise: Promise<number> | null = null;
+  let terminalBridge: Promise<{ server: Server; port: number }> | null = null;
   type ScriptDisplay = {
     id: string;
     workspaceId: string;
@@ -618,7 +492,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     response?: import('node:http').ServerResponse;
   };
   const scriptDisplays = new Map<string, ScriptDisplay>();
-  const scriptOpenings = new Map<string, Promise<void>>();
+  const pendingOperations = new Map<string, Promise<void>>();
   type TerminalTicket = {
     display?: ScriptDisplay;
     runtimeId: string;
@@ -632,16 +506,14 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   type TerminalSession = {
     runtimeId: string;
     linkKey: string;
-    workspaceId: string;
-    terminalId: string | null;
+    exitMarker: string;
   };
   const terminalTickets = new Map<string, TerminalTicket>();
   const terminalSessions = new Map<string, TerminalSession>();
   const terminalLinks = new Map<string, TerminalLink>();
   const openingRuntimeTerminals = new Map<string, ReturnType<typeof openRuntimeTerminal>>();
-  const mountingDriveIds = new Set<string>();
-  const pendingDriveConsent = new Map<string, { runtimeId: string; redirectUri: string }>();
-  const activeFileReads = new Map<string, { controller: AbortController }>();
+  const mounts = new Map<string, AbortController>();
+  const activeFileReads = new Map<string, AbortController>();
   let skillInstall: Promise<void> | undefined;
 
   async function ensureHarnessSkill(orca: OrcaWorkerApi) {
@@ -680,13 +552,14 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   }
 
   const cancelPendingAuth = async () => {
-    if (!pendingAuth) return;
+    const attempt = ++authAttempt;
     const current = pendingAuth;
     pendingAuth = null;
-    await current.server.close().catch(() => {});
+    await current?.server.close().catch(() => {});
+    return attempt;
   };
 
-  activeAuthCleanup = cancelPendingAuth;
+  activeAuthCleanup = async () => { await cancelPendingAuth(); };
 
   function clearRuntimeCaches(): void {
     proxyCache.clear();
@@ -721,8 +594,10 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
 
   async function ensureRuntimeTrackingLoaded(orca: OrcaWorkerApi | null | undefined): Promise<void> {
     if (runtimeTrackingLoaded || !orca) return;
-    runtimeTrackingLoaded = true;
+    const gen = authGeneration;
     const raw = await orca.storage.get(STORAGE_RUNTIME_TRACKING_KEY).catch(() => null);
+    if (runtimeTrackingLoaded || gen !== authGeneration) return;
+    runtimeTrackingLoaded = true;
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
     const normalized: Record<string, number> = {};
     for (const [id, val] of Object.entries(raw as Record<string, unknown>)) {
@@ -755,29 +630,15 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   async function loadRuntimeAliases(orca: OrcaWorkerApi | null | undefined): Promise<RuntimeAliasesMap> {
     if (runtimeAliasesCache !== null) return runtimeAliasesCache;
     if (!orca) return {};
+    const gen = authGeneration;
     const raw = await orca.storage.get(STORAGE_RUNTIME_ALIASES_KEY).catch(() => null);
-    runtimeAliasesCache = sanitizeRuntimeAliases(raw);
-    return runtimeAliasesCache;
+    if (gen !== authGeneration) return {};
+    return runtimeAliasesCache ??= sanitizeRuntimeAliases(raw);
   }
 
   async function saveRuntimeAliases(orca: OrcaWorkerApi, aliases: RuntimeAliasesMap): Promise<void> {
     runtimeAliasesCache = aliases;
     await orca.storage.set(STORAGE_RUNTIME_ALIASES_KEY, aliases as unknown as JsonValue).catch(() => {});
-  }
-
-  async function pruneRuntimeAliases(orca: OrcaWorkerApi | null | undefined, activeIds: ReadonlySet<string>): Promise<void> {
-    if (!orca) return;
-    const aliases = await loadRuntimeAliases(orca);
-    let dirty = false;
-    for (const id of Object.keys(aliases)) {
-      if (!activeIds.has(id)) {
-        delete aliases[id];
-        dirty = true;
-      }
-    }
-    if (dirty) {
-      await saveRuntimeAliases(orca, aliases);
-    }
   }
 
   function clearScheduleTimer(): void {
@@ -798,21 +659,27 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     for (const task of scriptTasks) {
       const prior = cards.get(task.id);
       const hasRunning = prior?.phase === 'running' || prior?.hasRunning;
-      cards.set(task.id, { ...task, ...(hasRunning ? { hasRunning: true } : {}) });
+      const { uploadHash: _private, ...card } = task;
+      cards.set(task.id, { ...card, ...(hasRunning ? { hasRunning: true } : {}) });
     }
     return [...cards.values()];
   }
 
-  // Serialize writes so cancellation or sign-out cannot be undone by an older snapshot.
-  function saveScripts(orca: OrcaWorkerApi): Promise<void> {
-    const tasks = Array.from(scriptTasks, task => ({ ...task }));
-    const write = savingScripts.then(async () => {
-      if (tasks.length) await orca.storage.set(STORAGE_SCRIPTS_KEY, tasks as unknown as JsonValue);
-      else await orca.storage.delete(STORAGE_SCRIPTS_KEY);
-    });
-    savingScripts = write.catch(() => {});
-    return write;
+  // Retry with the current snapshot. Never queue an older active task for replay.
+  function retrySave(save: (orca: OrcaWorkerApi) => Promise<void>) {
+    if (disposed || !activeOrca) return;
+    retrySaves.add(save);
+    retrySavesAt ??= nowFn() + 10_000;
+    armScheduleTimer(activeOrca);
   }
+
+  const saveScripts = scheduleWriter(STORAGE_SCRIPTS_KEY,
+    () => scriptTasks.size ? Array.from(scriptTasks, task => ({ ...task })) : null, retrySave);
+  const saveAutoApplyState = scheduleWriter(STORAGE_SCHEDULED_AUTO_APPLY_KEY, () => autoApply ? {
+    jobs: autoApply.jobs.map(job => ({ ...job })), claimed: [...autoApply.claimed],
+  } : null, retrySave);
+  const releaseSnapshot = () => Object.keys(scheduledReleasesCache).length ? { ...scheduledReleasesCache } : null;
+  const saveScheduledReleases = scheduleWriter(STORAGE_SCHEDULED_RELEASES_KEY, releaseSnapshot, retrySave);
 
   function publishScriptState(orca: OrcaWorkerApi): void {
     broadcastScheduleChanged(orca);
@@ -826,7 +693,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   function restoreScripts(raw: unknown): void {
     if (!Array.isArray(raw)) return;
     for (const row of raw) {
-      const { id, runtimeId, source, command, path, startAt, release, phase, exitCode, releaseSkipped } = asRecord(row);
+      const { id, runtimeId, source, command, path, startAt, release, phase, exitCode, releaseSkipped, uploadHash } = asRecord(row);
       const parsed = parsePythonCommand(command, source === 'local' ? 'local' : 'remote');
       if (typeof id !== 'string' || !SCRIPT_ID.test(id) || typeof runtimeId !== 'string' || !isValidEndpoint(runtimeId)
         || (source !== 'local' && source !== 'remote') || typeof command !== 'string' || !parsed
@@ -840,6 +707,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         phase: phase === 'running' ? 'unknown' : phase,
         ...(typeof exitCode === 'number' ? { exitCode } : {}),
         ...(releaseSkipped === true ? { releaseSkipped: true } : {}),
+        ...(source === 'local' && typeof uploadHash === 'string' && /^[a-f0-9]{64}$/.test(uploadHash) ? { uploadHash } : {}),
       });
     }
   }
@@ -931,9 +799,33 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     return bytes.length && bytes.length <= FILE_BINARY_MAX_BYTES ? bytes.toString('base64') : null;
   }
 
-  async function scheduleScript(orca: OrcaWorkerApi, input: unknown) {
+  const uploadHash = (data: string) => createHash('sha256').update(data, 'base64').digest('hex');
+
+  function cleanUpload(orca: OrcaWorkerApi, copy: Pick<ScriptTask, 'path' | 'runtimeId' | 'uploadHash'>, gen: number) {
+    const { runtimeId: id, path, uploadHash: expected } = copy;
+    if (!expected || gen !== authGeneration || disposed || releasingScheduledIds.has(id)) return;
+    const signal = sessionSignal();
+    const inUse = () => [...scriptTasks].some(item => item.runtimeId === id && item.path === path
+      && (item.phase === 'scheduled' || item.phase === 'running' || item.phase === 'unknown'));
+    // A user can replace or edit the snapshot from another client. A filename
+    // alone never grants permission to delete it, even after a worker reload.
+    void withLocks([fileKey(id, path)], async () => {
+      if (signal.aborted || inUse()) return;
+      await runFileRequest(orca, id, async proxy => {
+        const target = { fetchFn: cancellableFetch(fetchFn, signal), proxyUrl: proxy.url, proxyToken: proxy.token, path };
+        const file = await readColabFile({ ...target, mode: 'base64', signal, timeoutMs: 15_000 });
+        if (!file.ok) return file;
+        if (file.format !== 'base64' || uploadHash(file.content) !== expected || inUse()) return { ok: true, path };
+        return deleteColabFile(target);
+      }, signal);
+    }).catch(() => orca.log('Colab: temporary script cleanup unavailable'));
+  }
+
+  async function scheduleScript(orca: OrcaWorkerApi, input: unknown, signal: AbortSignal) {
     const gen = authGeneration;
     await ensureSchedulesLoaded(orca);
+    const cancelled = { ok: false, code: 'cancelled', error: '已取消运行' };
+    if (signal.aborted || disposed || gen !== authGeneration) return cancelled;
     const { id, runtimeId, source, command, startAt, release, fileName, content } = asRecord(input);
     if (!isScriptStartTime(startAt)) {
       return { ok: false, error: '请选择有效的本机时间' };
@@ -959,6 +851,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     }
     const pending: { runtimeId: string; task?: ScriptTask } = { runtimeId };
     preparingScripts.set(id, pending);
+    let copy: Pick<ScriptTask, 'path' | 'runtimeId' | 'uploadHash'> | undefined;
     try {
       let path = parsed.path;
       if (source === 'local') {
@@ -973,16 +866,25 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
           data = content;
         }
         if (!data) return needsLocalScript;
-        if (disposed || gen !== authGeneration) return { ok: false, error: '登录状态已变化' };
+        if (signal.aborted) return cancelled;
         if (startAt !== null && startAt <= nowFn()) return { ok: false, code: 'past_time' };
-        const uploaded = await runWithRuntimeProxy(orca, runtimeId, proxy => writeColabFile({
-          fetchFn, proxyUrl: proxy.url, proxyToken: proxy.token, path, format: 'base64', content: data,
-        }));
+        const upload = cancellableFetch(async (url, init) => {
+          const res = await fetchFn(url, init);
+          if (res.ok && init?.method === 'PUT') copy = { runtimeId, path, uploadHash: uploadHash(data) };
+          return res;
+        }, signal);
+        const uploaded = await withLocks([fileKey(runtimeId, path)], () =>
+          runFileRequest(orca, runtimeId, proxy => writeColabFile({
+            fetchFn: upload, proxyUrl: proxy.url, proxyToken: proxy.token, path, format: 'base64', content: data, createOnly: true,
+          }), signal));
+        if (signal.aborted) return cancelled;
         if (!uploaded.ok) return uploaded;
       } else {
-        const listing = await runWithRuntimeProxy(orca, runtimeId, proxy => listColabFiles({
-          fetchFn, proxyUrl: proxy.url, proxyToken: proxy.token, path: path.split('/').slice(0, -1).join('/'),
-        }));
+        const listing = await runFileRequest(orca, runtimeId, proxy => listColabFiles({
+          fetchFn: cancellableFetch(fetchFn, signal), proxyUrl: proxy.url, proxyToken: proxy.token,
+          path: path.split('/').slice(0, -1).join('/'),
+        }), signal);
+        if (signal.aborted) return cancelled;
         if (!listing.ok) return listing;
         if (!listing.items.some(item => item.type === 'file' && item.path === path)) {
           return { ok: false, error: '目标容器中找不到该脚本' };
@@ -994,6 +896,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       if (startAt !== null && startAt <= nowFn()) return { ok: false, code: 'past_time' };
       const task: ScriptTask = {
         id, runtimeId, source, command, path, startAt, release: release === true,
+        ...(copy ? { uploadHash: copy.uploadHash } : {}),
         phase: startAt === null ? 'running' : 'scheduled',
       };
       pending.task = task;
@@ -1001,19 +904,27 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       scriptTasks.add(task);
       if (startAt === null) {
         // Persist as running before opening the terminal so a restart cannot replay it.
-        await launchScript(orca, task, gen);
+        copy = undefined;
+        await launchScript(orca, task, gen, signal);
         return { ok: true, scriptTasks: scriptSnapshot() };
       }
       try {
         await saveScripts(orca);
+        if (signal.aborted) throw new Error('cancelled');
       } catch {
         if (scriptTasks.delete(task) && previous) scriptTasks.add(previous);
+        if (signal.aborted) {
+          await saveScripts(orca).catch(() => {});
+          return cancelled;
+        }
         return { ok: false, error: '定时任务保存失败' };
       }
       if (!scriptTasks.has(task)) return { ok: false, error: '定时任务已取消' };
+      copy = undefined;
       broadcastScheduleChanged(orca);
       return { ok: true, scriptTasks: scriptSnapshot() };
     } finally {
+      if (copy) cleanUpload(orca, copy, gen);
       if (preparingScripts.get(id) === pending) preparingScripts.delete(id);
       armScheduleTimer(orca);
     }
@@ -1022,6 +933,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   async function cancelScript(orca: OrcaWorkerApi, input: unknown) {
     const gen = authGeneration;
     await ensureSchedulesLoaded(orca);
+    if (disposed || gen !== authGeneration) return { ok: false, error: '登录状态已变化' };
     const { id } = asRecord(input);
     if (typeof id !== 'string' || !SCRIPT_ID.test(id)) return { ok: false, error: '无效的任务' };
     const task = latestScript(id);
@@ -1032,43 +944,37 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     if (task) {
       const removed = task.phase === 'scheduled' ? [task] : matching;
       for (const item of removed) scriptTasks.delete(item);
-      try {
-        await saveScripts(orca);
-      } catch {
-        if (!disposed && gen === authGeneration && !latestScript(id)) {
-          for (const item of removed) scriptTasks.add(item);
-          armScheduleTimer(orca);
-        }
-        return { ok: false, error: '取消失败，请重试' };
-      }
+      if (task.phase === 'scheduled') cleanUpload(orca, task, gen);
       armScheduleTimer(orca);
       broadcastScheduleChanged(orca);
+      try { await saveScripts(orca); }
+      catch { return saveFailure(true); }
     }
     return { ok: true, scriptTasks: scriptSnapshot() };
   }
 
-  // Serialize the short title lookup/create step only. Running scripts never
-  // wait for one another, including a scheduled start racing a manual click.
-  async function openScriptTerminal(orca: OrcaWorkerApi, task: ScriptTask) {
-    const prior = scriptOpenings.get(task.id) ?? Promise.resolve();
-    const result = prior.then(() => openRuntimeTerminal(orca, { id: task.runtimeId }, task));
+  // Reserve all keys before awaiting. Renaming a file locks both paths, while
+  // independent files and independent terminal launches still run in parallel.
+  async function withLocks<T>(keys: string[], work: () => Promise<T>): Promise<T> {
+    const result = Promise.all(keys.map(key => pendingOperations.get(key))).then(work);
     const done = result.then(() => {}, () => {});
-    scriptOpenings.set(task.id, done);
+    for (const key of keys) pendingOperations.set(key, done);
     try {
       return await result;
     } finally {
-      if (scriptOpenings.get(task.id) === done) scriptOpenings.delete(task.id);
+      for (const key of keys) if (pendingOperations.get(key) === done) pendingOperations.delete(key);
     }
   }
 
-  async function launchScript(orca: OrcaWorkerApi, task: ScriptTask, gen: number): Promise<void> {
+  async function launchScript(orca: OrcaWorkerApi, task: ScriptTask, gen: number, signal?: AbortSignal): Promise<void> {
     task.phase = 'running';
     broadcastScheduleChanged(orca);
     try {
       // Persist the transition before handing a launch ticket to another process.
       await saveScripts(orca);
       if (disposed || gen !== authGeneration || !scriptTasks.has(task) || task.phase !== 'running') return;
-      const result = await openScriptTerminal(orca, task);
+      signal?.throwIfAborted();
+      const result = await withLocks(['terminal:' + task.id], () => openRuntimeTerminal(orca, { id: task.runtimeId }, task, signal));
       if (result.ok) return;
       task.error = result.error;
     } catch (err) {
@@ -1092,6 +998,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         void executeScheduledRelease(orca, id, authGeneration, true);
       }
     }
+    if (code !== null) cleanUpload(orca, task, authGeneration);
     if (code !== null && latestScript(task.id) !== task) scriptTasks.delete(task);
     publishScriptState(orca);
   }
@@ -1178,71 +1085,16 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   async function ensureSchedulesLoaded(orca: OrcaWorkerApi | null | undefined): Promise<void> {
     if (schedulesLoaded || !orca) return;
     const [rawReleases, rawAutoApply, rawScripts] = await Promise.all([
-      orca.storage.get(STORAGE_SCHEDULED_RELEASES_KEY).catch(() => null),
-      orca.storage.get(STORAGE_SCHEDULED_AUTO_APPLY_KEY).catch(() => null),
-      orca.storage.get(STORAGE_SCRIPTS_KEY).catch(() => null),
+      orca.storage.get(STORAGE_SCHEDULED_RELEASES_KEY),
+      orca.storage.get(STORAGE_SCHEDULED_AUTO_APPLY_KEY),
+      orca.storage.get(STORAGE_SCRIPTS_KEY),
     ]);
     if (schedulesLoaded) return;
     restoreScripts(rawScripts);
     scheduledReleasesCache = sanitizeScheduledReleases(rawReleases);
-    restoreAutoApply(rawAutoApply);
+    autoApply = restoreAutoApply(rawAutoApply);
     schedulesLoaded = true;
-    if (rawAutoApply != null) await saveAutoApplyState(orca);
-  }
-
-  async function saveScheduledReleases(orca: OrcaWorkerApi): Promise<void> {
-    if (Object.keys(scheduledReleasesCache).length === 0) {
-      await orca.storage.delete(STORAGE_SCHEDULED_RELEASES_KEY).catch(() => {});
-      return;
-    }
-    await orca.storage.set(
-      STORAGE_SCHEDULED_RELEASES_KEY,
-      cloneScheduledReleases(scheduledReleasesCache) as unknown as JsonValue
-    ).catch(() => {});
-  }
-
-  // The panel still has a single Start/Stop control. Prefer an in-flight request,
-  // otherwise show the countdown for the next job that will actually run.
-  function autoApplySnapshot(): AutoApplyState {
-    const jobs = autoApply?.jobs;
-    if (!jobs?.length) return createIdleAutoApply();
-    const current = jobs.find(job => job.phase === 'requesting')
-      ?? jobs.reduce((a, b) => applyDueAt(a) <= applyDueAt(b) ? a : b);
-    return cloneAutoApply(current);
-  }
-
-  function applyDueAt(job: AutoApplyJob): number {
-    return job.startAt ?? job.nextAttemptAt ?? Infinity;
-  }
-
-  function restoreAutoApply(raw: unknown): void {
-    const stored = asRecord(raw);
-    // A schedule saved by an older version authorizes only one container.
-    const rows = Array.isArray(stored.jobs) ? stored.jobs.slice(0, 2) : [raw];
-    const jobs: AutoApplyJob[] = [];
-    for (const row of rows) {
-      const state = sanitizeStoredAutoApply(row);
-      if (!state.active) continue; // Never repeat a POST interrupted by worker shutdown.
-      const id = asRecord(row).nbh;
-      const nbh = typeof id === 'string' && /^[\w.-]{44}$/.test(id) && !jobs.some(job => job.nbh === id)
-        ? id : generateNotebookHash();
-      jobs.push({ ...state, nbh });
-    }
-    const claimed = Array.isArray(stored.claimed) ? stored.claimed.filter(id => typeof id === 'string' && isValidEndpoint(id)).slice(0, 2) : [];
-    autoApply = jobs.length ? createAutoApplyBatch(jobs, claimed) : null;
-  }
-
-  // Snapshot before queuing the write: parallel completions and Stop must persist in order.
-  function saveAutoApplyState(orca: OrcaWorkerApi): Promise<void> {
-    const snapshot = autoApply ? {
-      jobs: autoApply.jobs.map(job => ({ ...job })),
-      claimed: [...autoApply.claimed],
-    } : null;
-    savingAutoApply = savingAutoApply.then(async () => {
-      if (snapshot) await orca.storage.set(STORAGE_SCHEDULED_AUTO_APPLY_KEY, snapshot);
-      else await orca.storage.delete(STORAGE_SCHEDULED_AUTO_APPLY_KEY);
-    }).catch(() => orca.log('Colab: could not save auto-apply state'));
-    return savingAutoApply;
+    if (rawAutoApply != null) await saveAutoApplyState(orca).catch(() => {});
   }
 
   function abortAutoApply(): void {
@@ -1260,38 +1112,47 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     releasingScheduledIds.clear();
     scriptTasks.clear();
     preparingScripts.clear();
-    await Promise.all([
-      saveScripts(orca).catch(() => {}),
-      orca.storage.delete(STORAGE_SCHEDULED_RELEASES_KEY).catch(() => {}),
-      saveAutoApplyState(orca),
-    ]);
+    await Promise.allSettled([saveScripts(orca), saveScheduledReleases(orca), saveAutoApplyState(orca)]);
   }
 
-  async function removeScheduledRelease(orca: OrcaWorkerApi, id: string): Promise<boolean> {
+  async function changeRelease(orca: OrcaWorkerApi, id: string, at?: number, expected?: number) {
+    const gen = authGeneration;
+    const seen = firstSeenAtMap.get(id);
+    const stale = () => disposed || gen !== authGeneration
+      || (at !== undefined && seen !== undefined && firstSeenAtMap.get(id) !== seen);
     await ensureSchedulesLoaded(orca);
-    if (!Object.prototype.hasOwnProperty.call(scheduledReleasesCache, id)) {
-      return false;
-    }
-    delete scheduledReleasesCache[id];
-    await saveScheduledReleases(orca);
-    armScheduleTimer(orca);
-    return true;
-  }
-
-  async function pruneScheduledReleases(orca: OrcaWorkerApi | null | undefined, activeIds: ReadonlySet<string>): Promise<void> {
-    if (!orca) return;
-    await ensureSchedulesLoaded(orca);
-    let dirty = false;
-    for (const id of Object.keys(scheduledReleasesCache)) {
-      if (!activeIds.has(id) && !releasingScheduledIds.has(id)) {
-        delete scheduledReleasesCache[id];
-        dirty = true;
+    let changed = false;
+    await saveScheduledReleases(orca, async write => {
+      if (stale() || (expected !== undefined && scheduledReleasesCache[id] !== expected)) return;
+      // Disarm immediately. A new release is armed only after a successful write.
+      if (at === undefined) delete scheduledReleasesCache[id];
+      await write(at === undefined ? releaseSnapshot() : { ...scheduledReleasesCache, [id]: at });
+      // The runtime could disappear while storage is busy.
+      if (stale()) {
+        if (gen === authGeneration && !disposed) await write(releaseSnapshot());
+        return;
       }
-    }
-    if (dirty) {
-      await saveScheduledReleases(orca);
-      armScheduleTimer(orca);
-    }
+      if (at !== undefined) scheduledReleasesCache[id] = at;
+      changed = true;
+    });
+    armScheduleTimer(orca);
+    return changed;
+  }
+
+  function scheduleState(enabled = true) {
+    return {
+      scheduledReleases: enabled ? { ...scheduledReleasesCache } : {},
+      autoApply: autoApplySnapshot(enabled ? autoApply : null),
+    };
+  }
+
+  function taskState(enabled = true) {
+    return { ...scheduleState(enabled), scriptTasks: enabled ? scriptSnapshot() : [] };
+  }
+
+  function saveFailure(stopped = false) {
+    const error = stopped ? '本次已停止，保存失败，重启后原任务可能恢复。正在重试。' : '定时任务保存失败，未启动。';
+    return { ok: false, code: 'storage_failed', error, ...scheduleState() };
   }
 
   function makeScheduleNotice(
@@ -1307,6 +1168,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       attempt: typeof fields?.attempt === 'number' ? fields.attempt : null,
       maxAttempts: typeof fields?.maxAttempts === 'number' ? fields.maxAttempts : null,
       outcome: fields?.outcome ?? null,
+      ...(typeof fields?.released === 'boolean' ? { released: fields.released } : {}),
       message: fields?.message ? sanitizeLogMessage(fields.message) : null,
       at: Math.round(nowFn()),
     };
@@ -1325,11 +1187,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     }
   ): void {
     if (disposed) return;
-    const payload: Record<string, unknown> = {
-      scheduledReleases: cloneScheduledReleases(scheduledReleasesCache),
-      scriptTasks: scriptSnapshot(),
-      autoApply: autoApplySnapshot(),
-    };
+    const payload: Record<string, unknown> = taskState();
     if (extra?.runtimes !== undefined) payload.runtimes = extra.runtimes;
     if (extra?.account !== undefined && extra.account !== null) payload.account = extra.account;
     if (extra?.hardwareProfiles !== undefined) payload.hardwareProfiles = extra.hardwareProfiles;
@@ -1369,12 +1227,11 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       changed = true;
     }
     if (changed && activeOrca) publishScriptState(activeOrca);
-    proxyRefreshRetryAt.delete(id);
     const linkKey = 'colab.terminal.runtime.' + activeSessionId + '.' + id;
     terminalLinks.delete(linkKey);
     if (activeOrca) void activeOrca.storage.delete(linkKey).catch(() => {});
-    mountingDriveIds.delete(id);
-    pendingDriveConsent.delete(id);
+    mounts.get(id)?.abort();
+    mounts.delete(id);
     for (const [ticket, info] of Array.from(terminalTickets.entries())) {
       if (info.display) {
         for (const task of info.display.runs.keys()) {
@@ -1395,30 +1252,20 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     scriptConnections.clear();
     scriptKernelStarts.clear();
     scriptDisplays.clear();
-    scriptOpenings.clear();
+    pendingOperations.clear();
     terminalTickets.clear();
     terminalSessions.clear();
     terminalLinks.clear();
     openingRuntimeTerminals.clear();
-    mountingDriveIds.clear();
-    pendingDriveConsent.clear();
-    terminalBridgePort = 0;
-    terminalBridgeStartPromise = null;
-    if (terminalBridgeServer) {
-      const srv = terminalBridgeServer;
-      terminalBridgeServer = null;
-      try { srv.close(); } catch {}
-    }
+    for (const mount of mounts.values()) mount.abort();
+    mounts.clear();
+    void terminalBridge?.then(({ server }) => server.close()).catch(() => {});
+    terminalBridge = null;
   }
 
-  async function ensureTerminalBridgeServer(orca: OrcaWorkerApi): Promise<number> {
-    if (terminalBridgeServer && terminalBridgePort > 0) {
-      return terminalBridgePort;
-    }
-    if (terminalBridgeStartPromise) {
-      return await terminalBridgeStartPromise;
-    }
-    const startPromise = new Promise<number>((resolve, reject) => {
+  function ensureTerminalBridgeServer(orca: OrcaWorkerApi) {
+    if (terminalBridge) return terminalBridge;
+    const start = async () => {
       const sendJson = (res: import('node:http').ServerResponse, status: number, body: Record<string, unknown>) => {
         if (res.writableEnded) return;
         const payload = JSON.stringify(body);
@@ -1459,6 +1306,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
               return;
             }
             sendJson(res, 200, {
+              exitMarker: terminalSessions.get(info.refreshSecret)?.exitMarker,
               wsUrl: info.wsUrl,
               proxyToken: info.proxyToken,
               expiresAt: info.expiresAt,
@@ -1485,31 +1333,31 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
             const force = body.force === true;
             const id = session.runtimeId;
             let proxy = proxyCache.get(id);
-            const needsRefresh = force || !proxy || proxy.expiresAt - nowFn() <= PROXY_REFRESH_WINDOW_MS;
-            if (needsRefresh) {
-              const settings = await loadSettings(orca);
-              const auth = await ensureValidTokens(orca, settings);
-              if (!auth.tokens) {
+            if (force || !proxy || proxy.refreshAt <= nowFn()) {
+              const auth = await ensureValidTokens(orca);
+              if (!auth.tokens || !terminalSessions.has(secret)) {
                 sendJson(res, 401, { ok: false, error: auth.error ?? 'Not signed in' });
                 return;
               }
-              const refreshed = await refreshProxyCache(auth.tokens.accessToken);
+              const refreshed = await refreshProxyCache(id, auth.tokens.accessToken);
               proxy = proxyCache.get(id);
-              if (!proxy) {
-                if (refreshed.ok) {
-                  revokeTerminalSessionsForRuntime(id);
-                  sendJson(res, 404, { ok: false, gone: true, error: 'Runtime not found' });
-                  return;
-                }
+              if (!refreshed.ok) {
                 sendJson(res, 502, { ok: false, error: refreshed.error ?? 'Failed to refresh proxy token' });
                 return;
               }
-              proxyRefreshRetryAt.delete(id);
-              armScheduleTimer(orca);
+            }
+            if (proxy && !terminalSessions.has(secret)) {
+              sendJson(res, 401, { ok: false, error: 'Unauthorized' });
+              return;
             }
             const wsUrl = proxy ? buildTerminalWsUrl(proxy.url) : null;
             if (!proxy || !wsUrl) {
+              if (!proxy) revokeTerminalSessionsForRuntime(id);
               sendJson(res, 404, { ok: false, gone: true, error: 'Runtime proxy unavailable' });
+              return;
+            }
+            if (proxy.expiresAt <= nowFn()) {
+              sendJson(res, 502, { ok: false, error: 'Runtime proxy credentials expired' });
               return;
             }
             sendJson(res, 200, {
@@ -1517,6 +1365,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
               wsUrl,
               proxyToken: proxy.token,
               expiresAt: proxy.expiresAt,
+              refreshAt: proxy.refreshAt,
               clientAgent: COLAB_TERMINAL_CLIENT_AGENT,
             });
             return;
@@ -1528,59 +1377,39 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         }
       });
 
-      srv.once('error', err => {
-        if (terminalBridgeServer === srv) terminalBridgeServer = null;
-        terminalBridgePort = 0;
-        terminalBridgeStartPromise = null;
-        reject(err);
+      const port = await listenLoopback(srv);
+      srv.once('error', () => {
+        if (terminalBridge === opening) closeTerminalBridgeServer();
       });
-      srv.listen(0, '127.0.0.1', () => {
-        const addr = srv.address();
-        if (!addr || typeof addr === 'string') {
-          try { srv.close(); } catch {}
-          terminalBridgeStartPromise = null;
-          reject(new Error('Failed to bind local terminal bridge'));
-          return;
-        }
-        srv.unref();
-        if (disposed || activeOrca !== orca) {
-          try { srv.close(); } catch {}
-          terminalBridgeStartPromise = null;
-          reject(new Error('Worker disposed'));
-          return;
-        }
-        terminalBridgeServer = srv;
-        terminalBridgePort = addr.port;
-        terminalBridgeStartPromise = null;
-        resolve(addr.port);
-      });
-    });
-    terminalBridgeStartPromise = startPromise;
-    return await startPromise;
+      return { server: srv.unref(), port };
+    };
+    const opening = start();
+    terminalBridge = opening;
+    void opening.catch(() => { if (terminalBridge === opening) terminalBridge = null; });
+    return opening;
   }
 
   async function refreshRuntimeProxyProactively(orca: OrcaWorkerApi, id: string, gen: number): Promise<void> {
+    const cached = proxyCache.get(id);
+    if (!cached || disposed || gen !== authGeneration) return;
     refreshingProxyIds.add(id);
     try {
-      if (disposed || gen !== authGeneration || !proxyCache.has(id)) return;
-      const settings = await loadSettings(orca);
-      const auth = await ensureValidTokens(orca, settings);
-      if (disposed || gen !== authGeneration) return;
+      const auth = await ensureValidTokens(orca);
+      if (disposed || gen !== authGeneration || proxyCache.get(id) !== cached || cached.refreshAt > nowFn()) return;
       if (!auth.tokens) {
+        deferProxyRefresh(cached);
         emitLog(orca, 'warn', 'proxy.refresh.skipped', { id, reason: 'not_signed_in' });
         return;
       }
-      const refreshed = await refreshProxyCache(auth.tokens.accessToken);
+      const refreshed = await refreshProxyCache(id, auth.tokens.accessToken);
       if (disposed || gen !== authGeneration) return;
       if (refreshed.ok) {
-        proxyRefreshRetryAt.delete(id);
         if (!proxyCache.has(id)) {
           revokeTerminalSessionsForRuntime(id);
         } else {
           emitLog(orca, 'info', 'proxy.refresh.ok', { id });
         }
       } else if (proxyCache.has(id)) {
-        proxyRefreshRetryAt.set(id, nowFn() + PROXY_REFRESH_RETRY_MS);
         emitLog(orca, 'warn', 'proxy.refresh.failed', {
           id,
           retryInMs: PROXY_REFRESH_RETRY_MS,
@@ -1588,8 +1417,8 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         });
       }
     } catch (err) {
-      if (!disposed && gen === authGeneration && proxyCache.has(id)) {
-        proxyRefreshRetryAt.set(id, nowFn() + PROXY_REFRESH_RETRY_MS);
+      if (!disposed && gen === authGeneration && proxyCache.get(id) === cached) {
+        deferProxyRefresh(cached);
         emitLog(orca, 'warn', 'proxy.refresh.error', {
           id,
           error: err instanceof Error ? err.message : String(err),
@@ -1615,28 +1444,26 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   function armScheduleTimer(orca: OrcaWorkerApi): void {
     clearScheduleTimer();
     if (disposed || activeOrca !== orca) return;
-    let earliest: number | null = null;
+    let earliest = retrySavesAt;
     for (const task of scriptTasks.values()) {
       if (task.phase === 'scheduled' && task.startAt !== null && !preparingScripts.has(task.id) && (earliest === null || task.startAt < earliest)) {
         earliest = task.startAt;
       }
     }
     for (const ticket of terminalTickets.values()) {
-      if (ticket.display && (earliest === null || ticket.ticketExpiresAt < earliest)) earliest = ticket.ticketExpiresAt;
+      if (earliest === null || ticket.ticketExpiresAt < earliest) earliest = ticket.ticketExpiresAt;
     }
     for (const [id, ts] of Object.entries(scheduledReleasesCache)) {
       if (releasingScheduledIds.has(id)) continue;
       if (earliest === null || ts < earliest) earliest = ts;
     }
-    for (const job of autoApply?.jobs ?? []) {
+    for (const job of autoApply === schedulingBatch ? [] : autoApply?.jobs ?? []) {
       const due = applyDueAt(job);
       if (Number.isFinite(due) && (earliest === null || due < earliest)) earliest = due;
     }
     for (const [id, proxy] of proxyCache.entries()) {
       if (refreshingProxyIds.has(id)) continue;
-      const retryAt = proxyRefreshRetryAt.get(id);
-      const dueAt = retryAt !== undefined ? retryAt : (proxy.expiresAt - PROXY_REFRESH_WINDOW_MS);
-      if (earliest === null || dueAt < earliest) earliest = dueAt;
+      if (earliest === null || proxy.refreshAt < earliest) earliest = proxy.refreshAt;
     }
     if (earliest === null) return;
     const delay = Math.max(0, Math.min(earliest - nowFn(), SCHEDULE_MAX_TIMEOUT_MS));
@@ -1646,102 +1473,86 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     }, delay);
   }
 
-  async function executeScheduledRelease(orca: OrcaWorkerApi, id: string, gen: number, afterScript = false): Promise<void> {
-    try {
-      await ensureSchedulesLoaded(orca);
-      if (disposed || gen !== authGeneration) return;
-      if (!afterScript) {
-        if (!Object.prototype.hasOwnProperty.call(scheduledReleasesCache, id)) return;
-        delete scheduledReleasesCache[id];
-        await saveScheduledReleases(orca);
-      }
+  function clearRuntimeState(id: string) {
+    proxyCache.delete(id);
+    firstSeenAtMap.delete(id);
+    runtimeMetaCache.delete(id);
+    lastResources.delete(id);
+    revokeTerminalSessionsForRuntime(id);
+  }
 
-      const aliases = await loadRuntimeAliases(orca);
-      const runtimeName = aliases[id] || id;
-      const settings = await loadSettings(orca);
-      const auth = await ensureValidTokens(orca, settings);
-      if (disposed || gen !== authGeneration) return;
-      if (!auth.tokens) {
-        const error = auth.error ?? 'Not signed in';
-        emitLog(orca, 'warn', 'runtimes.scheduledRelease.failed', { id, error });
-        const notice = makeScheduleNotice('release-failed', { runtimeId: id, runtimeName, message: error });
-        broadcastScheduleChanged(orca, { notice });
-        return;
-      }
+  async function forgetRuntime(orca: OrcaWorkerApi, id: string) {
+    runtimeRevision = ++runtimeRequest;
+    clearRuntimeState(id);
+    if (lastRuntimes) setLastRuntimes(lastRuntimes.filter(rt => rt.id !== id));
+    if (scheduledReleasesCache[id]) await changeRelease(orca, id).catch(() => {});
+  }
 
-      const accessToken = auth.tokens.accessToken;
-      const res = await unassignRuntime({ fetchFn, accessToken, endpoint: id });
-      if (disposed || gen !== authGeneration) return;
-      if (res.ok || res.status === 404 || res.notFound === true) {
-        proxyCache.delete(id);
-        revokeTerminalSessionsForRuntime(id);
-        if (afterScript) await removeScheduledRelease(orca, id);
-        firstSeenAtMap.delete(id);
-        runtimeMetaCache.delete(id);
-        lastResources.delete(id);
-        if (lastRuntimes) {
-          lastRuntimes = lastRuntimes.filter(rt => rt.id !== id);
-        }
-        const [runtimeRes, account] = await Promise.all([
-          loadRuntimesSafe(accessToken, orca),
-          loadAccountInfoSafe(accessToken),
-        ]);
-        if (disposed || gen !== authGeneration) return;
-        const hardwareProfiles = runtimeRes.ok
-          ? await recordBurnRateObservation(orca, gen, runtimeRes.runtimes, account)
-          : cloneHardwareProfiles(await loadHardwareProfiles(orca));
-        if (!runtimeRes.ok) {
-          const curAliases = await loadRuntimeAliases(orca);
-          if (Object.prototype.hasOwnProperty.call(curAliases, id)) {
-            delete curAliases[id];
-            await saveRuntimeAliases(orca, curAliases);
-          }
-          await persistRuntimeTracking(orca);
-        }
-        const runtimeAliases = cloneRuntimeAliases(await loadRuntimeAliases(orca));
-        if (res.ok) {
-          emitLog(orca, 'info', 'runtimes.scheduledRelease.ok', { id });
-          const notice = makeScheduleNotice('release-ok', { runtimeId: id, runtimeName });
-          broadcastScheduleChanged(orca, {
-            ...(runtimeRes.ok ? { runtimes: runtimeRes.runtimes } : {}),
-            account,
-            hardwareProfiles,
-            runtimeAliases,
-            notice,
-          });
-        } else {
-          emitLog(orca, 'info', 'runtimes.scheduledRelease.not_found', { id });
-          const notice = makeScheduleNotice('release-not-found', { runtimeId: id, runtimeName });
-          broadcastScheduleChanged(orca, {
-            ...(runtimeRes.ok ? { runtimes: runtimeRes.runtimes } : {}),
-            account,
-            hardwareProfiles,
-            runtimeAliases,
-            notice,
-          });
-        }
-        return;
-      }
-
+  // Manual release, timer expiry and a script's confirmed exit share one cleanup path.
+  async function releaseRuntime(orca: OrcaWorkerApi, id: string, gen: number, scheduled: boolean) {
+    const event = scheduled ? 'runtimes.scheduledRelease' : 'runtimes.release';
+    const check = () => {
+      if (disposed || gen !== authGeneration) throw new Error('登录状态已变化');
+    };
+    const auth = await ensureValidTokens(orca);
+    check();
+    if (!auth.tokens) {
+      const error = auth.error ?? 'Not signed in';
+      emitLog(orca, 'warn', event + '.rejected', { id, reason: 'not_signed_in', error });
+      return { ok: false, error } as const;
+    }
+    const accessToken = auth.tokens.accessToken;
+    const res = await unassignRuntime({ fetchFn: cancellableFetch(fetchFn, sessionSignal()), accessToken, endpoint: id });
+    check();
+    if (!res.ok && res.status !== 404 && !res.notFound) {
       const error = res.error ?? 'Failed to release runtime';
-      emitLog(orca, 'warn', 'runtimes.scheduledRelease.failed', {
-        id,
-        ...(res.status !== undefined ? { status: res.status } : {}),
-        error,
-      });
-      const notice = makeScheduleNotice('release-failed', { runtimeId: id, runtimeName, message: error });
-      broadcastScheduleChanged(orca, { notice });
+      emitLog(orca, 'warn', event + '.failed', { id, outcome: 'error', status: res.status, error });
+      return { ok: false, error } as const;
+    }
+    await forgetRuntime(orca, id);
+    check();
+    const { runtimeRes, account, hardwareProfiles, runtimeAliases } = await loadRuntimeView(orca, accessToken);
+    check();
+    if (!runtimeRes.ok) {
+      const aliases = await loadRuntimeAliases(orca);
+      if (Object.hasOwn(aliases, id)) {
+        delete aliases[id];
+        delete runtimeAliases[id];
+        await saveRuntimeAliases(orca, aliases);
+      }
+      await persistRuntimeTracking(orca);
+    }
+    const outcome = res.ok ? 'ok' : 'not_found';
+    emitLog(orca, res.ok ? 'info' : 'warn', event + '.' + outcome, {
+      id, outcome, status: res.status, syncedRuntimeCount: runtimeRes.ok ? runtimeRes.runtimes.length : null,
+    });
+    return {
+      ok: res.ok, ...(res.ok ? {} : { error: 'Runtime not found (HTTP 404)' }),
+      ...(runtimeRes.ok ? { runtimes: runtimeRes.runtimes } : {}),
+      account, hardwareProfiles, runtimeAliases, scheduledReleases: { ...scheduledReleasesCache },
+    };
+  }
+
+  async function executeScheduledRelease(orca: OrcaWorkerApi, id: string, gen: number, afterScript = false) {
+    let runtimeName = id;
+    try {
+      const due = scheduledReleasesCache[id];
+      if (!afterScript && (!due || due > nowFn() || !await changeRelease(orca, id, undefined, due))) return;
+      runtimeName = (await loadRuntimeAliases(orca))[id] || id;
+      if (disposed || gen !== authGeneration) return;
+      const result = await releaseRuntime(orca, id, gen, true);
+      if (disposed || gen !== authGeneration) return;
+      const kind = result.ok ? 'release-ok' : 'account' in result ? 'release-not-found' : 'release-failed';
+      const notice = makeScheduleNotice(kind, { runtimeId: id, runtimeName, message: result.error ?? null });
+      broadcastScheduleChanged(orca, { ...result, notice });
     } catch (err) {
       if (disposed || gen !== authGeneration) return;
-      const error = err instanceof Error ? err.message : String(err);
-      emitLog(orca, 'warn', 'runtimes.scheduledRelease.error', { id, error });
-      const notice = makeScheduleNotice('release-failed', { runtimeId: id, runtimeName: id, message: error });
-      broadcastScheduleChanged(orca, { notice });
+      const message = err instanceof Error ? err.message : String(err);
+      emitLog(orca, 'warn', 'runtimes.scheduledRelease.error', { id, error: message });
+      broadcastScheduleChanged(orca, { notice: makeScheduleNotice('release-failed', { runtimeId: id, runtimeName, message }) });
     } finally {
-      releasingScheduledIds.delete(id);
-      if (!disposed && activeOrca === orca) {
-        armScheduleTimer(orca);
-      }
+      if (gen === authGeneration) releasingScheduledIds.delete(id);
+      if (!disposed && activeOrca === orca) armScheduleTimer(orca);
     }
   }
 
@@ -1767,10 +1578,11 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       } else if (!batch.jobs.length) {
         notice = makeScheduleNotice(fatal ? 'auto-apply-fatal' : 'auto-apply-exhausted', {
           attempt, maxAttempts, outcome: result.outcome, message: result.error,
+          ...('released' in result ? { released: result.released } : {}),
         });
       }
     }
-    void saveAutoApplyState(orca);
+    void saveAutoApplyState(orca).catch(() => stopUnsavedBatch(orca, batch));
     broadcastScheduleChanged(orca, {
       ...('runtimes' in result && result.runtimes ? { runtimes: lastRuntimes ?? result.runtimes } : {}),
       ...('account' in result && result.account ? { account: result.account } : {}),
@@ -1785,9 +1597,8 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     const current = () => !disposed && gen === authGeneration && autoApply === batch && batch.jobs.includes(job);
     let result: AutoApplyResult;
     try {
-      const settings = await loadSettings(orca);
       if (!current()) return;
-      const auth = await ensureValidTokens(orca, settings);
+      const auth = await ensureValidTokens(orca);
       if (!current()) return;
       if (!auth.tokens) {
         result = { ok: false, outcome: 'error', fatal: true, error: auth.error ?? 'Not signed in' };
@@ -1802,6 +1613,14 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       result = { ok: false, outcome: 'error', error: err instanceof Error ? err.message : String(err) };
     }
     if (current()) finishAutoApplyAttempt(orca, batch, job, result);
+  }
+
+  function stopUnsavedBatch(orca: OrcaWorkerApi, batch: AutoApplyBatch) {
+    if (autoApply !== batch || disposed) return;
+    abortAutoApply();
+    armScheduleTimer(orca);
+    const notice = makeScheduleNotice('auto-apply-fatal', { outcome: 'error', message: saveFailure(true).error });
+    broadcastScheduleChanged(orca, { notice });
   }
 
   async function startDueAutoApplyJobs(orca: OrcaWorkerApi, batch: AutoApplyBatch, now: number): Promise<void> {
@@ -1823,13 +1642,12 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     }
     batch.jobs = batch.jobs.filter(job => job.active);
     if (!batch.jobs.length) autoApply = null;
-    const saved = saveAutoApplyState(orca);
+    // Do not issue a POST unless its in-flight state survived the write.
+    await saveAutoApplyState(orca);
+    if (disposed || (autoApply !== batch && batch.jobs.length)) return;
     broadcastScheduleChanged(orca, {
       notice: batch.jobs.length ? undefined : makeScheduleNotice('auto-apply-expired'),
     });
-    // Mark every due job in flight before yielding, then launch without waiting on its sibling.
-    await saved;
-    if (disposed || autoApply !== batch) return;
     for (const job of ready) void executeAutoApplyAttempt(orca, batch, job);
   }
 
@@ -1837,6 +1655,11 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     if (disposed || activeOrca !== orca) return;
     const now = nowFn();
     const gen = authGeneration;
+    if (retrySavesAt !== null && retrySavesAt <= now) {
+      retrySavesAt = null;
+      for (const save of retrySaves) void save(orca).catch(() => {});
+      retrySaves.clear();
+    }
 
     for (const [id, releaseAt] of Object.entries(scheduledReleasesCache)) {
       if (releaseAt <= now && !releasingScheduledIds.has(id)) {
@@ -1852,22 +1675,20 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       if (task.phase !== 'scheduled' || task.startAt === null || preparingScripts.has(task.id) || task.startAt > now) continue;
       if (now - task.startAt > AUTO_APPLY_LATE_GRACE_MS || releasingScheduledIds.has(task.runtimeId)) {
         task.phase = 'expired';
+        cleanUpload(orca, task, gen);
         publishScriptState(orca);
       } else {
         void launchScript(orca, task, gen);
       }
     }
 
-    if (autoApply?.jobs.some(job => applyDueAt(job) <= now)) {
-      void startDueAutoApplyJobs(orca, autoApply, now);
+    const batch = autoApply;
+    if (batch && batch !== schedulingBatch && batch.jobs.some(job => applyDueAt(job) <= now)) {
+      void startDueAutoApplyJobs(orca, batch, now).catch(() => stopUnsavedBatch(orca, batch));
     }
 
     for (const [id, proxy] of proxyCache.entries()) {
-      if (refreshingProxyIds.has(id)) continue;
-      const retryAt = proxyRefreshRetryAt.get(id);
-      const due = retryAt !== undefined ? retryAt <= now : (proxy.expiresAt - now <= PROXY_REFRESH_WINDOW_MS);
-      if (due) {
-        proxyRefreshRetryAt.delete(id);
+      if (!refreshingProxyIds.has(id) && proxy.refreshAt <= now) {
         void refreshRuntimeProxyProactively(orca, id, gen);
       }
     }
@@ -1884,10 +1705,11 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       loadProfile(orca),
     ]);
     if (disposed || activeOrca !== orca) return;
-    const hasToken = Boolean(tokens && (nowFn() < tokens.expiresAt || tokens.refreshToken));
-    if (hasToken && profile && profile.email) {
-      armScheduleTimer(orca);
-    }
+    if (hasLogin(tokens) && profile?.email) armScheduleTimer(orca);
+  }
+
+  function hasLogin(tokens: TokenPayload | null) {
+    return Boolean(tokens && (nowFn() < tokens.expiresAt || tokens.refreshToken));
   }
 
   async function loadHardwareProfiles(orca: OrcaWorkerApi | null | undefined): Promise<HardwareProfilesMap> {
@@ -2065,7 +1887,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     for (const assignment of assignments) {
       activeIds.add(assignment.endpoint);
       if (assignment.proxy) {
-        proxyCache.set(assignment.endpoint, assignment.proxy);
+        cacheProxy(assignment.endpoint, assignment.proxy, nowMs);
       } else {
         proxyCache.delete(assignment.endpoint);
       }
@@ -2091,22 +1913,11 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       });
     }
 
-    for (const id of Array.from(proxyCache.keys())) {
-      if (!activeIds.has(id)) {
-        proxyCache.delete(id);
-        revokeTerminalSessionsForRuntime(id);
-      }
+    // A runtime can lose its proxy one poll before it disappears from the list.
+    for (const id of new Set([...firstSeenAtMap.keys(), ...proxyCache.keys()])) {
+      if (!activeIds.has(id)) clearRuntimeState(id);
     }
-    for (const id of Array.from(firstSeenAtMap.keys())) {
-      if (!activeIds.has(id)) firstSeenAtMap.delete(id);
-    }
-    for (const id of Array.from(runtimeMetaCache.keys())) {
-      if (!activeIds.has(id)) runtimeMetaCache.delete(id);
-    }
-
-    if (activeOrca && !disposed) {
-      armScheduleTimer(activeOrca);
-    }
+    if (activeOrca && !disposed) armScheduleTimer(activeOrca);
 
     return summaries;
   }
@@ -2199,13 +2010,14 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
 
   async function clearLocalAuth(orca: OrcaWorkerApi): Promise<void> {
     authGeneration += 1;
+    sessionAbort.abort();
+    sessionAbort = new AbortController();
     abortAutoApply();
     pendingOrcaLoginEmail = undefined;
     lastAccountInfo = null;
     refreshPromise = null;
     clearRuntimeCaches();
     closeTerminalBridgeServer();
-    proxyRefreshRetryAt.clear();
     refreshingProxyIds.clear();
     updateStatusBar(orca, 0);
     runtimeAliasesCache = null;
@@ -2259,10 +2071,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     return { authMode, config: { clientId, clientSecret: storedSecret } };
   }
 
-  async function ensureValidTokens(
-    orca: OrcaWorkerApi,
-    _settings: StoredSettings
-  ): Promise<{ tokens: TokenPayload | null; error?: string }> {
+  async function ensureValidTokens(orca: OrcaWorkerApi): Promise<{ tokens: TokenPayload | null; error?: string }> {
     const tokens = await loadTokens(orca);
     if (!tokens) return { tokens: null };
     if (!refreshPromise) {
@@ -2282,50 +2091,41 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   }
 
   async function loadAccountInfoSafe(accessToken: string, signal?: AbortSignal): Promise<ColabAccountInfo> {
-    const gen = authGeneration;
-    try {
-      const info = await fetchColabAccountInfo({ fetchFn: cancellableFetch(fetchFn, signal), accessToken });
-      signal?.throwIfAborted();
-      if (!info.error) {
-        const account: ColabAccountInfo = {
-          cuBalance: info.cuBalance,
-          eligibleModels: info.eligibleModels,
-          consumptionRateHourly: info.consumptionRateHourly,
-          assignmentsCount: info.assignmentsCount,
-        };
-        if (gen === authGeneration) {
-          lastAccountInfo = account;
-        }
-        return account;
-      }
-
-      return {
-        cuBalance: info.cuBalance ?? lastAccountInfo?.cuBalance ?? null,
-        eligibleModels: info.eligibleModels ?? lastAccountInfo?.eligibleModels ?? null,
-        consumptionRateHourly: info.consumptionRateHourly ?? lastAccountInfo?.consumptionRateHourly ?? null,
-        assignmentsCount: info.assignmentsCount ?? lastAccountInfo?.assignmentsCount ?? null,
-        error: info.error,
-      };
-    } catch (err) {
-      return {
-        cuBalance: lastAccountInfo?.cuBalance ?? null,
-        eligibleModels: lastAccountInfo?.eligibleModels ?? null,
-        consumptionRateHourly: lastAccountInfo?.consumptionRateHourly ?? null,
-        assignmentsCount: lastAccountInfo?.assignmentsCount ?? null,
+    const gen = authGeneration, request = ++accountRequest;
+    const info = await fetchColabAccountInfo({ fetchFn: cancellableFetch(fetchFn, signal), accessToken })
+      .catch((err): ColabAccountInfo => ({
+        cuBalance: null, eligibleModels: null, consumptionRateHourly: null, assignmentsCount: null,
         error: err instanceof Error ? err.message : String(err),
-      };
+      }));
+    signal?.throwIfAborted();
+    if (request < accountRevision && gen === authGeneration && lastAccountInfo) return lastAccountInfo;
+    const fallback = info.error && gen === authGeneration ? lastAccountInfo : null;
+    const account = {
+      cuBalance: info.cuBalance ?? fallback?.cuBalance ?? null,
+      eligibleModels: info.eligibleModels ?? fallback?.eligibleModels ?? null,
+      consumptionRateHourly: info.consumptionRateHourly ?? fallback?.consumptionRateHourly ?? null,
+      assignmentsCount: info.assignmentsCount ?? fallback?.assignmentsCount ?? null,
+      ...(info.error ? { error: info.error } : {}),
+    };
+    if (!info.error && gen === authGeneration && !disposed) {
+      accountRevision = request;
+      lastAccountInfo = account;
     }
+    return account;
   }
 
   async function loadRuntimesSafe(
     accessToken: string,
-    orca?: OrcaWorkerApi,
+    orca: OrcaWorkerApi,
     batch?: AutoApplyBatch
   ): Promise<{ ok: boolean; runtimes: RuntimeSummary[]; error: string | null }> {
-    const gen = authGeneration;
+    const gen = authGeneration, request = ++runtimeRequest;
     const signal = batch?.controller.signal;
     const res = await listAssignments({ fetchFn: cancellableFetch(fetchFn, signal), accessToken, nowFn });
     signal?.throwIfAborted();
+    if (disposed || gen !== authGeneration) return { ok: false, runtimes: [], error: null };
+    const latest = () => ({ ok: true, runtimes: lastRuntimes ?? [], error: null });
+    if (request < runtimeRevision) return latest();
     if (!res.ok) {
       const error = res.error ?? 'Failed to list runtimes';
       emitLog(orca, 'warn', 'runtimes.list.failed', {
@@ -2334,14 +2134,12 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       });
       return { ok: false, runtimes: [], error };
     }
-    if (gen !== authGeneration) {
-      return { ok: false, runtimes: [], error: null };
-    }
-    await ensureRuntimeTrackingLoaded(orca);
+    // Finish all reads before applying one snapshot. No old response may prune newer state.
+    const [aliases] = await Promise.all([loadRuntimeAliases(orca), ensureRuntimeTrackingLoaded(orca), ensureSchedulesLoaded(orca)]);
     signal?.throwIfAborted();
-    if (gen !== authGeneration) return { ok: false, runtimes: [], error: null };
-    // The two POSTs can complete before either endpoint is visible in the list.
-    // A delayed list response must not erase the sibling's newly verified runtime.
+    if (disposed || gen !== authGeneration) return { ok: false, runtimes: [], error: null };
+    if (request < runtimeRevision) return latest();
+    runtimeRevision = request;
     if (batch) {
       for (const [id, assignment] of batch.confirmed) {
         if (!res.assignments.some(item => item.endpoint === id)) res.assignments.push(assignment);
@@ -2349,38 +2147,67 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     }
     const summaries = syncAssignmentsIntoCaches(res.assignments, nowFn());
     setLastRuntimes(summaries);
-    const activeIdSet = new Set(summaries.map(item => item.id));
-    await Promise.all([
-      persistRuntimeTracking(orca),
-      pruneRuntimeAliases(orca, activeIdSet),
-      pruneScheduledReleases(orca, activeIdSet),
-    ]);
-    return { ok: true, runtimes: summaries, error: null };
+    const active = new Set(summaries.map(item => item.id));
+    const writes = [persistRuntimeTracking(orca)];
+    const oldAliases = Object.keys(aliases).filter(id => !active.has(id));
+    const oldTimers = Object.keys(scheduledReleasesCache).filter(id => !active.has(id) && !releasingScheduledIds.has(id));
+    if (oldAliases.length) {
+      for (const id of oldAliases) delete aliases[id];
+      writes.push(saveRuntimeAliases(orca, aliases));
+    }
+    if (oldTimers.length) {
+      for (const id of oldTimers) delete scheduledReleasesCache[id];
+      writes.push(saveScheduledReleases(orca).catch(() => {}));
+      armScheduleTimer(orca);
+    }
+    await Promise.all(writes);
+    return latest();
   }
 
-  async function refreshProxyCache(accessToken: string): Promise<{ ok: boolean; error?: string }> {
-    if (!proxyRefreshPromise) {
-      const gen = authGeneration;
-      let currentPromise: Promise<{ ok: boolean; error?: string }> | undefined;
-      currentPromise = (async (): Promise<{ ok: boolean; error?: string }> => {
-        try {
-          const res = await listAssignments({ fetchFn, accessToken, nowFn });
-          if (!res.ok) {
-            return { ok: false, ...(res.error ? { error: res.error } : {}) };
-          }
-          if (gen === authGeneration) {
-            syncAssignmentsIntoCaches(res.assignments, nowFn());
-          }
-          return { ok: true };
-        } finally {
-          if (proxyRefreshPromise === currentPromise) {
-            proxyRefreshPromise = null;
-          }
-        }
-      })();
-      proxyRefreshPromise = currentPromise;
+  async function loadRuntimeView(orca: OrcaWorkerApi, accessToken: string, batch?: AutoApplyBatch) {
+    const gen = authGeneration;
+    const [runtimeRes, account] = await Promise.all([
+      loadRuntimesSafe(accessToken, orca, batch),
+      loadAccountInfoSafe(accessToken, batch?.controller.signal),
+    ]);
+    batch?.controller.signal.throwIfAborted();
+    const hardwareProfiles = runtimeRes.ok && runtimeRes.runtimes === lastRuntimes
+      ? await recordBurnRateObservation(orca, gen, runtimeRes.runtimes, account)
+      : cloneHardwareProfiles(await loadHardwareProfiles(orca));
+    const runtimeAliases = { ...await loadRuntimeAliases(orca) };
+    if (runtimeRes.ok && lastRuntimes) runtimeRes.runtimes = lastRuntimes;
+    return { runtimeRes, account, hardwareProfiles, runtimeAliases };
+  }
+
+  function cacheProxy(id: string, proxy: RuntimeProxyCredentials, now = nowFn()) {
+    // Fix this deadline at receipt. Polling must not keep moving it forward.
+    const ttl = proxy.expiresAt - now;
+    const refreshAt = now + Math.max(10_000, ttl / 2, ttl - PROXY_REFRESH_WINDOW_MS);
+    proxyCache.set(id, { ...proxy, refreshAt });
+  }
+
+  function deferProxyRefresh(proxy: CachedProxy) {
+    proxy.retrying = true;
+    proxy.refreshAt = nowFn() + PROXY_REFRESH_RETRY_MS;
+    if (activeOrca && !disposed) armScheduleTimer(activeOrca);
+  }
+
+  async function refreshProxyCache(id: string, accessToken: string): Promise<{ ok: boolean; error?: string }> {
+    const cached = proxyCache.get(id);
+    if (cached?.retrying && cached.refreshAt > nowFn()) {
+      return { ok: false, error: 'Proxy refresh temporarily unavailable' };
     }
-    return await proxyRefreshPromise;
+    if (!proxyRefreshPromise) {
+      const orca = activeOrca;
+      if (!orca || disposed) return { ok: false, error: 'Worker unavailable' };
+      const pending = loadRuntimesSafe(accessToken, orca)
+        .then(({ ok, error }) => ({ ok, ...(error ? { error } : {}) }))
+        .finally(() => { if (proxyRefreshPromise === pending) proxyRefreshPromise = null; });
+      proxyRefreshPromise = pending;
+    }
+    const result = await proxyRefreshPromise;
+    if (!result.ok && cached && proxyCache.get(id) === cached) deferProxyRefresh(cached);
+    return result;
   }
 
   async function ensureProxyCredentials(
@@ -2388,69 +2215,55 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     accessToken: string
   ): Promise<{ proxy: RuntimeProxyCredentials } | { error: string }> {
     let proxy = proxyCache.get(id);
-    if (!proxy || proxy.expiresAt - nowFn() <= PROXY_REFRESH_WINDOW_MS) {
-      const refreshed = await refreshProxyCache(accessToken);
+    if (!proxy || proxy.refreshAt <= nowFn()) {
+      const refreshed = await refreshProxyCache(id, accessToken);
       proxy = proxyCache.get(id);
       if (!proxy) {
         return { error: refreshed.ok ? 'Runtime not found' : (refreshed.error ?? 'Runtime not found') };
       }
     }
-    return { proxy };
+    return proxy.expiresAt > nowFn() ? { proxy } : { error: 'Runtime proxy credentials expired' };
   }
 
-  async function ensureFreshProfile(orca: OrcaWorkerApi, settings: StoredSettings): Promise<{
-    signedIn: boolean;
-    profile: StoredProfile | null;
-    accessToken: string | null;
-    error?: string;
-  }> {
-    const authTokens = await ensureValidTokens(orca, settings);
-    if (!authTokens.tokens) {
-      return {
-        signedIn: false,
-        profile: null,
-        accessToken: null,
-        ...(authTokens.error ? { error: authTokens.error } : {}),
-      };
-    }
-    const currentTokens = authTokens.tokens;
-    const tokenScopes = parseScopes(currentTokens.scope);
-
+  async function loadPanelAuth(orca: OrcaWorkerApi, fast: boolean) {
+    const { tokens, error } = fast ? { tokens: await loadTokens(orca), error: null } : await ensureValidTokens(orca);
+    const signal = sessionSignal();
+    const empty = { profile: null, accessToken: null, error: error ?? null, stale: false, signal };
+    if (!tokens || (fast && !hasLogin(tokens))) return empty;
     let profile = await loadProfile(orca);
+    if (signal.aborted) return empty;
+    // The first paint must never wait for a network call.
+    if (fast) return { ...empty, profile, stale: true };
+    const tokenScopes = parseScopes(tokens.scope);
     if (!profile) {
       try {
-        const info = await fetchUserProfile({ fetchFn, accessToken: currentTokens.accessToken });
+        const info = await fetchUserProfile({ fetchFn: cancellableFetch(fetchFn, signal), accessToken: tokens.accessToken });
+        signal.throwIfAborted();
         profile = {
           email: info.email,
-          authMode: currentTokens.authMode,
+          authMode: tokens.authMode,
           scopes: tokenScopes,
           updatedAt: nowFn(),
         };
         await orca.storage.set(STORAGE_PROFILE_KEY, profile as unknown as JsonValue);
       } catch (err) {
         // Keep tokens active on transient userinfo failure, but surface the error explicitly.
-        return {
-          signedIn: false,
-          profile: null,
-          accessToken: null,
-          error: err instanceof Error ? err.message : String(err),
-        };
+        return { ...empty, error: err instanceof Error ? err.message : String(err) };
       }
     } else if (tokenScopes.length > 0 && !scopesEqual(profile.scopes, tokenScopes)) {
       profile = {
         ...profile,
-        authMode: currentTokens.authMode,
+        authMode: tokens.authMode,
         scopes: tokenScopes,
         updatedAt: nowFn(),
       };
       await orca.storage.set(STORAGE_PROFILE_KEY, profile as unknown as JsonValue).catch(() => {});
     }
-
-    return { signedIn: true, profile, accessToken: currentTokens.accessToken };
+    return { ...empty, profile, accessToken: tokens.accessToken };
   }
 
   type ProvisionParams = {
-    orca?: OrcaWorkerApi;
+    orca: OrcaWorkerApi;
     source: 'start' | 'restartContainer';
     accessToken: string;
     requestedHw: unknown;
@@ -2482,7 +2295,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         mismatchReason?: string;
         actualSpec?: VerifiedAssignmentSpec;
         runtimes?: RuntimeSummary[];
-        account?: ColabAccountInfo;
+        account: ColabAccountInfo;
         hardwareProfiles: HardwareProfilesMap;
         runtimeAliases: RuntimeAliasesMap;
         error: string;
@@ -2491,16 +2304,13 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   async function provisionRuntime(params: ProvisionParams): Promise<ProvisionResult> {
     const gen = authGeneration;
     const { batch, job } = params;
-    const signal = batch?.controller.signal;
+    const signal = sessionSignal(batch?.controller.signal);
     const request = cancellableFetch(fetchFn, signal);
-    const refresh = async () => {
-      const result = await Promise.all([
-        loadRuntimesSafe(params.accessToken, params.orca, batch),
-        loadAccountInfoSafe(params.accessToken, signal),
-      ]);
+    const knownBeforeRequest = new Set([...firstSeenAtMap.keys(), ...proxyCache.keys()]);
+    function checkSession() {
       signal?.throwIfAborted();
-      return result;
-    };
+      if (disposed || gen !== authGeneration) throw new Error('登录状态已变化');
+    }
     const accelerator = normalizeTargetAccelerator(params.requestedHw);
     const variant = resolveVariantForAccelerator(accelerator, params.fallbackVariant);
     const supportsHighRam = HIGH_MEM_MACHINES.has(accelerator);
@@ -2516,6 +2326,22 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       allowSpecMismatch: params.allowSpecMismatch,
     });
 
+    async function failed(details: Omit<Extract<ProvisionResult, { ok: false }>,
+      'ok' | 'account' | 'hardwareProfiles' | 'runtimeAliases' | 'runtimes'>): Promise<ProvisionResult> {
+      const { runtimeRes, ...view } = await loadRuntimeView(params.orca, params.accessToken, batch);
+      checkSession();
+      const spec = details.actualSpec;
+      emitLog(params.orca, 'warn', spec ? 'runtimes.provision.mismatch' : 'runtimes.provision.failed', {
+        source: params.source, accelerator, variant, highRam: effectiveHighRam,
+        outcome: details.outcome, error: details.error, syncedRuntimeCount: runtimeRes.ok ? runtimeRes.runtimes.length : null,
+        ...(details.status !== undefined ? { status: details.status } : {}),
+        ...(details.shouldPromptRecaptcha ? { shouldPromptRecaptcha: true } : {}),
+        ...(spec ? { released: details.released, actualAccelerator: spec.accelerator,
+          actualVariant: spec.variant, actualHighRam: spec.highRam } : {}),
+      });
+      return { ok: false, ...details, ...view, ...(runtimeRes.ok ? { runtimes: runtimeRes.runtimes } : {}) };
+    }
+
     const assignRes = await assignRuntime({
       fetchFn,
       signal,
@@ -2527,35 +2353,13 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       timeoutMs: ASSIGN_RUNTIME_TIMEOUT_MS,
       nowFn,
     });
-    signal?.throwIfAborted();
+    checkSession();
     if (!assignRes.ok) {
-      const [runtimeRes, account] = await refresh();
-      const hardwareProfiles = runtimeRes.ok
-        ? await recordBurnRateObservation(params.orca, gen, runtimeRes.runtimes, account)
-        : cloneHardwareProfiles(await loadHardwareProfiles(params.orca));
-      emitLog(params.orca, 'warn', 'runtimes.provision.failed', {
-        source: params.source,
-        accelerator,
-        variant,
-        highRam: effectiveHighRam,
-        outcome: assignRes.outcome,
+      return failed({
+        outcome: assignRes.outcome, error: assignRes.error,
         ...(assignRes.status !== undefined ? { status: assignRes.status } : {}),
         ...(assignRes.shouldPromptRecaptcha ? { shouldPromptRecaptcha: true } : {}),
-        syncedRuntimeCount: runtimeRes.ok ? runtimeRes.runtimes.length : null,
-        error: assignRes.error,
       });
-      const runtimeAliases = cloneRuntimeAliases(await loadRuntimeAliases(params.orca));
-      return {
-        ok: false,
-        outcome: assignRes.outcome,
-        ...(assignRes.status !== undefined ? { status: assignRes.status } : {}),
-        ...(assignRes.shouldPromptRecaptcha ? { shouldPromptRecaptcha: true } : {}),
-        ...(runtimeRes.ok ? { runtimes: runtimeRes.runtimes } : {}),
-        ...(account ? { account } : {}),
-        hardwareProfiles,
-        runtimeAliases,
-        error: assignRes.error,
-      };
     }
 
     const endpoint = assignRes.assignment.endpoint;
@@ -2568,8 +2372,14 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       batch.claimed.add(endpoint);
     }
 
+    // An ambiguous assignment can refer to a runtime the user already owns.
+    // Recheck at every release attempt and after its XSRF preflight.
+    const canRelease = () => !assignRes.reused && !disposed && gen === authGeneration
+      && !knownBeforeRequest.has(endpoint) && !runtimeMetaCache.has(endpoint) && !proxyCache.has(endpoint)
+      && !releasingScheduledIds.has(endpoint) && !scheduledReleasesCache[endpoint] && !mounts.has(endpoint)
+      && ![...scriptTasks, ...preparingScripts.values()].some(task => task.runtimeId === endpoint);
     const verifyRes = await verifyOrReleaseAssignment({
-      signal,
+      signal, canRelease,
       requested: {
         accelerator,
         variant,
@@ -2578,94 +2388,55 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       assigned: assignRes.rawSpec,
       allowSpecMismatch: params.allowSpecMismatch,
       listAssignments: async () => (await listAssignments({ fetchFn: request, accessToken: params.accessToken, nowFn })).assignments,
-      releaseRuntime: endpoint => unassignRuntime({ fetchFn: request, accessToken: params.accessToken, endpoint }),
+      releaseRuntime: endpoint => unassignRuntime({ fetchFn: request, accessToken: params.accessToken, endpoint, canRelease }),
     });
-    signal?.throwIfAborted();
-
+    checkSession();
     if (!verifyRes.matched && !params.allowSpecMismatch) {
-      const [runtimeRes, account] = await refresh();
-      const hardwareProfiles = runtimeRes.ok
-        ? await recordBurnRateObservation(params.orca, gen, runtimeRes.runtimes, account)
-        : cloneHardwareProfiles(await loadHardwareProfiles(params.orca));
-      emitLog(params.orca, 'warn', 'runtimes.provision.mismatch', {
-        source: params.source,
-        accelerator,
-        variant,
-        highRam: effectiveHighRam,
-        outcome: 'mismatch',
-        released: verifyRes.released,
-        actualAccelerator: verifyRes.actual.accelerator,
-        actualVariant: verifyRes.actual.variant,
-        actualHighRam: verifyRes.actual.highRam,
-        syncedRuntimeCount: runtimeRes.ok ? runtimeRes.runtimes.length : null,
-        error: verifyRes.reason,
+      if (batch && job) {
+        batch.claimed.delete(endpoint);
+        job.nbh = generateNotebookHash();
+      }
+      return failed({
+        outcome: 'mismatch', released: verifyRes.released, actualSpec: verifyRes.actual,
+        mismatchReason: verifyRes.reason, error: verifyRes.reason,
       });
-      const runtimeAliases = cloneRuntimeAliases(await loadRuntimeAliases(params.orca));
-      return {
-        ok: false,
-        released: verifyRes.released,
-        outcome: 'mismatch',
-        mismatchReason: verifyRes.reason,
-        actualSpec: verifyRes.actual,
-        ...(runtimeRes.ok ? { runtimes: runtimeRes.runtimes } : {}),
-        ...(account ? { account } : {}),
-        hardwareProfiles,
-        runtimeAliases,
-        error: verifyRes.reason,
-      };
     }
 
-    batch?.confirmed.set(endpoint, {
+    const confirmed = {
       ...assignRes.assignment,
       accelerator: verifyRes.actual.accelerator ?? assignRes.assignment.accelerator,
       variant: verifyRes.actual.variant ?? assignRes.assignment.variant,
       highRam: verifyRes.actual.highRam ?? assignRes.assignment.highRam,
-    });
+    };
+    batch?.confirmed.set(endpoint, confirmed);
+    runtimeRevision = ++runtimeRequest;
     const assignedAt = nowFn();
-    const fallbackFirstSeenAt = (gen === authGeneration ? firstSeenAtMap.get(endpoint) : undefined) ?? assignedAt;
-
-    const [runtimeRes, account] = await refresh();
-    let runtimes = batch && lastRuntimes ? [...lastRuntimes] : runtimeRes.runtimes;
-    let runtime = runtimes.find(item => item.id === endpoint) ?? null;
-
-    if (gen === authGeneration) {
-      const listedProxy = runtime ? proxyCache.get(endpoint) : undefined;
-      if (assignRes.assignment.proxy && (!listedProxy || assignRes.assignment.proxy.expiresAt > listedProxy.expiresAt)) {
-        proxyCache.set(endpoint, assignRes.assignment.proxy);
-        if (activeOrca && !disposed) armScheduleTimer(activeOrca);
-      }
-      if (!firstSeenAtMap.has(endpoint)) {
-        firstSeenAtMap.set(endpoint, fallbackFirstSeenAt);
-      }
-      await persistRuntimeTracking(params.orca);
-    }
-
-    signal?.throwIfAborted();
-    if (batch && lastRuntimes) {
-      runtimes = [...lastRuntimes];
-      runtime = runtimes.find(item => item.id === endpoint) ?? null;
-    }
+    const [runtimeRes, account] = await Promise.all([
+      loadRuntimesSafe(params.accessToken, params.orca, batch),
+      loadAccountInfoSafe(params.accessToken, signal),
+    ]);
+    checkSession();
+    let runtimes = lastRuntimes ?? runtimeRes.runtimes;
+    let runtime = runtimes.find(item => item.id === endpoint);
     if (!runtime) {
-      const firstSeenAt = (gen === authGeneration ? firstSeenAtMap.get(endpoint) : undefined) ?? fallbackFirstSeenAt;
+      if (batch && !batch.confirmed.has(endpoint)) throw new Error('目标容器已不可用');
+      const firstSeenAt = firstSeenAtMap.get(endpoint) ?? assignedAt;
+      firstSeenAtMap.set(endpoint, firstSeenAt);
       runtime = {
-        id: endpoint,
-        accelerator: verifyRes.actual.accelerator ?? assignRes.assignment.accelerator,
-        variant: verifyRes.actual.variant ?? assignRes.assignment.variant,
-        highRam: verifyRes.actual.highRam ?? assignRes.assignment.highRam,
-        firstSeenAt,
-        colabUrl: buildColabUrl(endpoint),
+        id: endpoint, accelerator: confirmed.accelerator, variant: confirmed.variant,
+        highRam: confirmed.highRam, firstSeenAt, colabUrl: buildColabUrl(endpoint),
       };
+      runtimeMetaCache.set(endpoint, { accelerator: normalizeTargetAccelerator(runtime.accelerator), highRam: runtime.highRam });
       runtimes = [runtime, ...runtimes];
-    }
-
-    if (gen === authGeneration) {
-      runtimeMetaCache.set(runtime.id, {
-        accelerator: normalizeTargetAccelerator(runtime.accelerator),
-        highRam: Boolean(runtime.highRam),
-      });
+      runtimeRevision = ++runtimeRequest;
       setLastRuntimes(runtimes);
     }
-
+    if (confirmed.proxy && confirmed.proxy.expiresAt > (proxyCache.get(endpoint)?.expiresAt ?? 0)) {
+      cacheProxy(endpoint, confirmed.proxy);
+      armScheduleTimer(params.orca);
+    }
+    await persistRuntimeTracking(params.orca);
+    checkSession();
     const hardwareProfiles = await recordBurnRateObservation(params.orca, gen, runtimes, account);
 
     let notice: string | undefined;
@@ -2693,7 +2464,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       syncedRuntimeCount: runtimes.length,
     });
 
-    const runtimeAliases = cloneRuntimeAliases(await loadRuntimeAliases(params.orca));
+    const runtimeAliases = { ...await loadRuntimeAliases(params.orca) };
     return {
       ok: true,
       runtime,
@@ -2705,206 +2476,135 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     };
   }
 
-  function postDriveStatus(orca: OrcaWorkerApi, payload: Record<string, unknown>): void {
-    if (disposed) return;
+  async function mountDriveForRuntime(orca: OrcaWorkerApi, id: string, skipDryRun: boolean, caller?: AbortSignal) {
+    if (!isValidEndpoint(id)) return { ok: false, error: 'Invalid runtime ID' };
+    if (mounts.has(id)) return { ok: false, error: 'Drive mount already in progress' };
+    const mount = new AbortController();
+    mounts.set(id, mount);
+    const signal = AbortSignal.any([mount.signal, sessionSignal(caller)]);
+    const request = cancellableFetch(fetchFn, signal);
+    const cancelled = { ok: false, code: 'cancelled', error: 'Drive mount cancelled' };
+    let runtimeName = id;
+    function post(status: string, fields: Record<string, JsonValue>) {
+      if (signal.aborted || disposed) return;
+      try { orca.panels.post('colab.drive.status', { runtimeId: id, runtimeName, status, ...fields }); }
+      catch { /* Panel closed. */ }
+    }
+    function failed(step: string, error: string, code?: string) {
+      if (signal.aborted || disposed) return cancelled;
+      const detail: Record<string, string> = code ? { code } : {};
+      emitLog(orca, 'warn', 'runtimes.drive.failed', { id, step, error });
+      post('error', { message: error, ...detail });
+      return { ok: false, error, ...detail };
+    }
+    function consent(redirectUri: string) {
+      emitLog(orca, 'info', 'runtimes.drive.consent_required', { id });
+      post('consent_required', { redirectUri });
+      return { ok: false, consentRequired: true, redirectUri };
+    }
     try {
-      orca.panels.post('colab.drive.status', payload as unknown as JsonValue);
-    } catch {
-      // Ignore when no panel is open.
-    }
-  }
-
-  async function mountDriveForRuntime(
-    orca: OrcaWorkerApi,
-    id: string,
-    opts?: { skipDryRun?: boolean }
-  ): Promise<
-    | { ok: true; mounted: true; alreadyMounted: boolean }
-    | { ok: false; consentRequired: true; redirectUri: string }
-    | { ok: false; code?: string; error: string }
-  > {
-    if (!id || !isValidEndpoint(id)) {
-      return { ok: false, error: 'Invalid runtime ID' };
-    }
-    if (mountingDriveIds.has(id)) {
-      return { ok: false, error: 'Drive mount already in progress' };
-    }
-    const skipDryRun = Boolean(opts?.skipDryRun);
-    const settings = await loadSettings(orca);
-    const aliases = await loadRuntimeAliases(orca);
-    const runtimeName = aliases[id] || id;
-    const auth = await ensureValidTokens(orca, settings);
-    if (!auth.tokens) {
-      return { ok: false, error: auth.error ?? 'Not signed in' };
-    }
-    const accessToken = auth.tokens.accessToken;
-    const proxyRes = await ensureProxyCredentials(id, accessToken);
-    if ('error' in proxyRes) {
-      return { ok: false, error: proxyRes.error };
-    }
-
-    mountingDriveIds.add(id);
-    try {
-      if (skipDryRun) {
-        pendingDriveConsent.delete(id);
-      } else {
-        const dry = await propagateColabCredentials({
-          fetchFn,
-          accessToken,
-          endpoint: id,
-          authType: 'dfs_ephemeral',
-          dryRun: true,
-        });
-        if (!dry.ok) {
-          if (dry.consentRequired) {
-            pendingDriveConsent.set(id, { runtimeId: id, redirectUri: dry.redirectUri });
-            emitLog(orca, 'info', 'runtimes.drive.consent_required', { id });
-            postDriveStatus(orca, {
-              runtimeId: id,
-              runtimeName,
-              status: 'consent_required',
-              redirectUri: dry.redirectUri,
-            });
-            return { ok: false, consentRequired: true, redirectUri: dry.redirectUri };
-          }
-          emitLog(orca, 'warn', 'runtimes.drive.failed', { id, step: 'dryRun', error: dry.error });
-          postDriveStatus(orca, { runtimeId: id, runtimeName, status: 'error', message: dry.error });
-          return { ok: false, error: dry.error };
-        }
+      if (signal.aborted) return cancelled;
+      const [settings, aliases] = await Promise.all([loadSettings(orca), loadRuntimeAliases(orca)]);
+      runtimeName = aliases[id] || id;
+      const auth = await ensureValidTokens(orca);
+      if (!auth.tokens) return { ok: false, error: auth.error ?? 'Not signed in' };
+      if (signal.aborted) return cancelled;
+      const accessToken = auth.tokens.accessToken;
+      const proxy = await ensureProxyCredentials(id, accessToken);
+      if (signal.aborted) return cancelled;
+      if ('error' in proxy) return { ok: false, error: proxy.error };
+      const credentials = { proxyUrl: proxy.proxy.url, proxyToken: proxy.proxy.token };
+      const propagate = (authType: ColabCredentialAuthType, dryRun: boolean) =>
+        propagateColabCredentials({ fetchFn: request, accessToken, endpoint: id, authType, dryRun });
+      if (!skipDryRun) {
+        const dry = await propagate('dfs_ephemeral', true);
+        if (signal.aborted) return cancelled;
+        if (!dry.ok) return dry.consentRequired ? consent(dry.redirectUri) : failed('dryRun', dry.error);
       }
-
-      const kernel = await ensureKernel({ fetchFn, proxyUrl: proxyRes.proxy.url, proxyToken: proxyRes.proxy.token });
-      if (!kernel.ok) {
-        emitLog(orca, 'warn', 'runtimes.drive.failed', { id, step: 'kernel', error: kernel.error });
-        postDriveStatus(orca, { runtimeId: id, runtimeName, status: 'error', message: kernel.error });
-        return { ok: false, error: kernel.error };
-      }
-
-      let consentUriDuringExec: string | null = null;
-      const mountCode = [
-        'import os',
-        "if os.path.ismount('/content/drive') or os.path.isdir('/content/drive/MyDrive'):",
-        '    print("__ORCA_DRV__:already_mounted")',
-        'else:',
-        '    from google.colab import drive',
-        "    drive.mount('/content/drive')",
-        '    print("__ORCA_DRV__:mounted_now")',
-      ].join('\n');
+      const kernel = await ensureKernel({ fetchFn: request, ...credentials });
+      if (signal.aborted) return cancelled;
+      if (!kernel.ok) return failed('kernel', kernel.error);
+      let redirect: string | undefined;
       const exec = await executeKernelCode({
-        WebSocketImpl: deps.WebSocketImpl,
-        proxyUrl: proxyRes.proxy.url,
-        proxyToken: proxyRes.proxy.token,
-        kernelId: kernel.kernelId,
-        code: mountCode,
-        timeoutMs: 90_000,
+        ...credentials, WebSocketImpl: deps.WebSocketImpl, kernelId: kernel.kernelId,
+        code: driveMountCode(), timeoutMs: 90_000, signal,
         onAuthRequest: async authType => {
-          const prop = await propagateColabCredentials({
-            fetchFn,
-            accessToken,
-            endpoint: id,
-            authType,
-            dryRun: false,
-          });
-          if (!prop.ok) {
-            if (prop.consentRequired) {
-              consentUriDuringExec = prop.redirectUri;
-              throw new Error('OAUTH_CONSENT_REQUIRED');
-            }
-            throw new Error(prop.error);
-          }
+          const prop = await propagate(authType, false);
+          if (prop.ok) return;
+          if (!prop.consentRequired) throw new Error(prop.error);
+          redirect = prop.redirectUri;
+          throw new Error('OAUTH_CONSENT_REQUIRED');
         },
       });
-
-      if (consentUriDuringExec) {
-        if (skipDryRun) {
-          const msg = settings.lang === 'en'
-            ? 'Drive authorization not completed. Make sure you allowed it with the same Google account.'
-            : '授权未生效，请确认浏览器里选的是与插件登录相同的 Google 账号。';
-          emitLog(orca, 'warn', 'runtimes.drive.consent_incomplete', { id });
-          postDriveStatus(orca, { runtimeId: id, runtimeName, status: 'error', code: 'consent_incomplete', message: msg });
-          return { ok: false, code: 'consent_incomplete', error: msg };
-        }
-        pendingDriveConsent.set(id, { runtimeId: id, redirectUri: consentUriDuringExec });
-        postDriveStatus(orca, {
-          runtimeId: id,
-          runtimeName,
-          status: 'consent_required',
-          redirectUri: consentUriDuringExec,
-        });
-        return { ok: false, consentRequired: true, redirectUri: consentUriDuringExec };
+      if (signal.aborted) return cancelled;
+      if (redirect) {
+        if (!skipDryRun) return consent(redirect);
+        const message = settings.lang === 'en'
+          ? 'Drive authorization not completed. Make sure you allowed it with the same Google account.'
+          : '授权未生效，请确认浏览器里选的是与插件登录相同的 Google 账号。';
+        return failed('consent', message, 'consent_incomplete');
       }
-      if (!exec.ok) {
-        const msg = exec.error ?? 'Failed to mount Google Drive';
-        emitLog(orca, 'warn', 'runtimes.drive.failed', { id, step: 'mount', error: msg });
-        postDriveStatus(orca, { runtimeId: id, runtimeName, status: 'error', message: msg });
-        return { ok: false, error: msg };
-      }
-
+      if (!exec.ok) return failed('mount', exec.error ?? 'Failed to mount Google Drive');
       const alreadyMounted = exec.stdout.includes('__ORCA_DRV__:already_mounted');
-      pendingDriveConsent.delete(id);
       emitLog(orca, 'info', 'runtimes.drive.mounted', { id, alreadyMounted });
-      postDriveStatus(orca, { runtimeId: id, runtimeName, status: 'mounted', alreadyMounted, message: null });
+      post('mounted', { alreadyMounted, message: null });
       return { ok: true, mounted: true, alreadyMounted };
     } finally {
-      mountingDriveIds.delete(id);
+      if (mounts.get(id) === mount) mounts.delete(id);
     }
   }
 
-  async function runWithRuntimeProxy<T extends { ok: true }>(
-    orca: OrcaWorkerApi,
-    id: string,
-    op: (proxy: RuntimeProxyCredentials) => Promise<T | ColabFileFailure>,
-    precheck?: () => { ok: false; code?: ColabFileErrorCode; error: string } | null,
-    signal?: AbortSignal
-  ): Promise<T | { ok: false; code?: ColabFileErrorCode; error: string }> {
-    const cancelled = () => ({ ok: false as const, code: 'cancelled' as const, error: 'File read cancelled' });
-    if (signal?.aborted) return cancelled();
-    if (!id || !isValidEndpoint(id)) {
-      return { ok: false, code: 'invalid_path', error: 'Invalid runtime ID' };
+  const fileKey = (id: string, path: string) => 'file:' + id + ':' + path;
+
+  // A rejected proxy credential can be refreshed once. Never repeat a partial
+  // restart or issue requests from an old account after a sign-out.
+  async function requestWithProxy<T extends { ok: boolean; status?: number; error?: string }>(
+    id: string, tokens: TokenPayload, signal: AbortSignal,
+    request: (proxy: RuntimeProxyCredentials) => Promise<T>,
+    canRetry: (result: T) => boolean = () => true,
+  ): Promise<T | ColabFileFailure> {
+    const cancelled = { ok: false, code: 'cancelled', error: 'Request cancelled' } as const;
+    if (signal.aborted) return cancelled;
+    if (!isValidEndpoint(id)) return { ok: false, code: 'invalid_path', error: 'Invalid runtime ID' };
+    const { accessToken, refreshToken } = tokens;
+    const secrets = refreshToken ? [accessToken, refreshToken] : [accessToken];
+    const creds = await ensureProxyCredentials(id, accessToken);
+    if (signal.aborted) return cancelled;
+    if ('error' in creds) return { ok: false, error: redactSensitiveText(creds.error, secrets) };
+
+    secrets.push(creds.proxy.token);
+    let result = await request(creds.proxy);
+    if (signal.aborted) return cancelled;
+    if (!result.ok && (result.status === 401 || result.status === 403) && canRetry(result)) {
+      const refreshed = await refreshProxyCache(id, accessToken);
+      if (signal.aborted) return cancelled;
+      const next = refreshed.ok && proxyCache.get(id);
+      if (!next) {
+        const error = refreshed.ok ? 'Runtime not found' : refreshed.error ?? result.error ?? 'Runtime not found';
+        return { ok: false, error: redactSensitiveText(error, secrets) };
+      }
+      secrets.push(next.token);
+      result = await request(next);
+      if (signal.aborted) return cancelled;
     }
-    const settings = await loadSettings(orca);
-    if (signal?.aborted) return cancelled();
-    const auth = await ensureValidTokens(orca, settings);
-    if (signal?.aborted) return cancelled();
+    return result.error ? { ...result, error: redactSensitiveText(result.error, secrets) } : result;
+  }
+
+  async function runFileRequest<T extends { ok: true }>(
+    orca: OrcaWorkerApi, id: string,
+    op: (proxy: RuntimeProxyCredentials) => Promise<T | ColabFileFailure>,
+    signal: AbortSignal,
+  ): Promise<T | ColabFileFailure> {
+    const cancelled = { ok: false, code: 'cancelled', error: 'File read cancelled' } as const;
+    if (signal.aborted) return cancelled;
+    const auth = await ensureValidTokens(orca);
     if (!auth.tokens) {
       return { ok: false, code: 'not_signed_in', error: redactSensitiveText(auth.error ?? 'Not signed in') };
     }
-    if (precheck) {
-      const checkErr = precheck();
-      if (checkErr) return checkErr;
-    }
-    const accessToken = auth.tokens.accessToken;
-    const baseSecrets = auth.tokens.refreshToken ? [accessToken, auth.tokens.refreshToken] : [accessToken];
-    const creds = await ensureProxyCredentials(id, accessToken);
-    if (signal?.aborted) return cancelled();
-    if ('error' in creds) {
-      return { ok: false, error: redactSensitiveText(creds.error, baseSecrets) };
-    }
-
-    let proxy = creds.proxy;
-    let res = await op(proxy);
-    if (signal?.aborted) return cancelled();
-    if (!res.ok && (res.status === 401 || res.status === 403)) {
-      const refreshed = await refreshProxyCache(accessToken);
-      if (signal?.aborted) return cancelled();
-      const nextProxy = proxyCache.get(id);
-      if (!nextProxy) {
-        const rawErr = refreshed.ok ? 'Runtime not found' : (refreshed.error ?? res.error ?? 'Runtime not found');
-        return { ok: false, error: redactSensitiveText(rawErr, [...baseSecrets, proxy.token]) };
-      }
-      proxy = nextProxy;
-      res = await op(proxy);
-      if (signal?.aborted) return cancelled();
-    }
-
-    if (!res.ok) {
-      return {
-        ok: false,
-        ...(res.code ? { code: res.code } : {}),
-        error: redactSensitiveText(res.error, [...baseSecrets, creds.proxy.token, proxy.token]),
-      };
-    }
-    return res;
+    const result = await requestWithProxy(id, auth.tokens, signal, op);
+    if (result.ok) return result;
+    if (result.code === 'cancelled') return cancelled;
+    return { ok: false, ...(result.code ? { code: result.code } : {}), error: result.error };
   }
 
   // Serialize number assignments only. Terminal creation and execution remain independent.
@@ -2922,17 +2622,17 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     return TERMINAL_TITLE + '-' + await assign;
   }
 
-  type TerminalLink = { workspaceId: string; terminalId: string; clientEnded?: boolean };
+  type TerminalLink = { workspaceId: string; terminalId: string; clientEnded?: boolean; exitMarker?: string };
 
   async function detachRuntimeClient(orca: OrcaWorkerApi, secret: string) {
     const session = terminalSessions.get(secret);
     terminalSessions.delete(secret);
-    if (!session?.terminalId) return;
+    if (!session) return;
     const link = terminalLinks.get(session.linkKey);
-    if (link?.terminalId !== session.terminalId || link.workspaceId !== session.workspaceId) return;
+    if (link?.exitMarker !== session.exitMarker) return;
     // A live Orca tab may have returned to its shell. Reconnect in the same
     // tab only after the original client confirms it relinquished stdin.
-    await rememberTerminal(orca, session.linkKey, { ...link, clientEnded: true });
+    await rememberTerminal(orca, session.linkKey, { workspaceId: link.workspaceId, terminalId: link.terminalId, clientEnded: true });
   }
 
   async function findTerminal(
@@ -2943,9 +2643,18 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     const cached = terminalLinks.get(key) ?? asRecord(await orca.storage.get(key).catch(() => null));
     const workspaceId = typeof cached.workspaceId === 'string' ? cached.workspaceId : '';
     const terminalId = typeof cached.terminalId === 'string' ? cached.terminalId : '';
+    let ended = cached.clientEnded === true;
+    // An old client cannot notify a reloaded worker. Only its own single-use
+    // marker proves it stopped reading stdin. Missing or legacy markers fail closed.
+    const marker = cached.exitMarker;
+    if (!scriptTitle && typeof marker === 'string' && /^[\w-]{32}$/.test(marker)) {
+      const path = resolve(deps.terminalExitDir ?? tmpdir(), 'orca-colab-plugin-' + marker + '.exit');
+      ended = await unlink(path).then(() => true, () => false);
+      if (ended) terminalLinks.set(key, { workspaceId, terminalId, clientEnded: true });
+    }
     let titleMatch: TerminalLink | undefined;
     if (workspaceId && terminalId && local.has(workspaceId)) {
-      const link = { workspaceId, terminalId, clientEnded: cached.clientEnded === true };
+      const link = { workspaceId, terminalId, clientEnded: ended };
       const list = await orca.host.call('terminal.list', { workspaceId });
       // Shells may replace a terminal's title. Validate Orca's handle on every use.
       if (list.terminals.some(t => t.id === terminalId)) return link;
@@ -2976,7 +2685,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     await orca.storage.set(key, link).catch(() => orca.log('Colab: could not persist terminal reference'));
   }
 
-  async function openRuntimeTerminal(orca: OrcaWorkerApi, input: unknown, task?: ScriptTask) {
+  async function openRuntimeTerminal(orca: OrcaWorkerApi, input: unknown, task?: ScriptTask, signal?: AbortSignal) {
     const obj = asRecord(input);
     const id = typeof obj.id === 'string' ? obj.id.trim() : '';
     if (!id || !isValidEndpoint(id)) {
@@ -2986,13 +2695,14 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       return { ok: false, error: 'Current Orca version does not support creating terminals from plugins' };
     }
 
-    const settings = await loadSettings(orca);
-    const auth = await ensureValidTokens(orca, settings);
+    const gen = authGeneration;
+    const auth = await ensureValidTokens(orca);
     if (!auth.tokens) {
       return { ok: false, error: auth.error ?? 'Not signed in' };
     }
 
     const proxyRes = await ensureProxyCredentials(id, auth.tokens.accessToken);
+    if (disposed || gen !== authGeneration || signal?.aborted) return { ok: false, error: '任务已取消或登录状态已变化' };
     if ('error' in proxyRes) {
       return { ok: false, error: proxyRes.error };
     }
@@ -3001,7 +2711,6 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       return { ok: false, error: 'Untrusted or invalid Colab proxy URL' };
     }
 
-    const gen = authGeneration;
     const linkKey = task ? 'colab.terminal.script.' + task.id : 'colab.terminal.runtime.' + activeSessionId + '.' + id;
     // Always pick a local workspace so the Node client runs on this machine (never on an SSH host).
     const workspaces = await localWorkspaces(orca);
@@ -3022,10 +2731,13 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         return { ok: true, reused: true, workspaceId: found.workspaceId, terminalId: found.terminalId };
       }
     }
-    const port = await ensureTerminalBridgeServer(orca);
+    const bridge = await ensureTerminalBridgeServer(orca).catch(() => null);
+    if (!bridge) return { ok: false, error: '无法启动本地终端服务' };
+    const { port } = bridge;
+    if (disposed || gen !== authGeneration || activeOrca !== orca) return { ok: false, error: '登录状态已变化' };
     const ticket = randomBytes(24).toString('base64url');
     const refreshSecret = randomBytes(32).toString('base64url');
-    if (task && (disposed || !scriptTasks.has(task) || task.phase !== 'running' || releasingScheduledIds.has(id))) {
+    if (task && (signal?.aborted || disposed || !scriptTasks.has(task) || task.phase !== 'running' || releasingScheduledIds.has(id))) {
       return { ok: false, error: '任务已失效或容器正在销毁' };
     }
     const active = task && scriptDisplays.get(task.id);
@@ -3055,8 +2767,8 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       label,
       ticketExpiresAt: nowFn() + TERMINAL_TICKET_TTL_MS,
     });
-    const session: TerminalSession = { linkKey, runtimeId: id, workspaceId: targetWorkspaceId, terminalId: null };
-    if (!task) terminalSessions.set(refreshSecret, session);
+    const exitMarker = task ? undefined : randomBytes(24).toString('base64url');
+    if (exitMarker) terminalSessions.set(refreshSecret, { linkKey, runtimeId: id, exitMarker });
 
     const scriptPath = deps.terminalClientPath ?? fileURLToPath(new URL('./terminal-client.mjs', import.meta.url));
     const escapedPath = scriptPath.replace(/"/g, '\\"');
@@ -3065,17 +2777,31 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     try {
       let terminalId = found?.terminalId;
       if (terminalId) {
+        // Consume the old "ended" state before sending. A reload while sendText
+        // is in flight must never dispatch another command into the new TTY.
+        if (exitMarker) {
+          const link = { workspaceId: targetWorkspaceId, terminalId, exitMarker };
+          await orca.storage.set(linkKey, link);
+          if (!terminalSessions.has(refreshSecret)) throw new Error('终端会话已失效');
+          terminalLinks.set(linkKey, link);
+        }
         const sent = await orca.host.call('terminal.sendText', { terminalId, text: command, enter: true });
-        if (!sent.accepted) throw new Error('无法向已有终端发送指令');
+        if (!sent.accepted) {
+          if (exitMarker) await detachRuntimeClient(orca, refreshSecret);
+          throw new Error('无法向已有终端发送指令');
+        }
       } else {
         const created = await orca.host.call('terminal.create', { workspaceId: targetWorkspaceId, title, command });
         terminalId = created.terminalId;
       }
-      session.terminalId = terminalId;
       if (display) display.terminalId = terminalId;
       if (disposed || gen !== authGeneration) return { ok: false, error: '登录状态已变化' };
-      const ended = !task && !terminalSessions.has(refreshSecret);
-      await rememberTerminal(orca, linkKey, { workspaceId: targetWorkspaceId, terminalId, ...(ended ? { clientEnded: true } : {}) });
+      if (!found || !exitMarker) {
+        const link: TerminalLink = { workspaceId: targetWorkspaceId, terminalId };
+        if (exitMarker && terminalSessions.has(refreshSecret)) link.exitMarker = exitMarker;
+        else if (exitMarker) link.clientEnded = true;
+        await rememberTerminal(orca, linkKey, link);
+      }
       if (orca.host.has('terminal.focus')) {
         await orca.host.call('terminal.focus', { terminalId }).catch(() => {});
       }
@@ -3104,118 +2830,55 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     const cleanup = () => {
       disposed = true;
       abortAutoApply();
-      for (const entry of activeFileReads.values()) entry.controller.abort();
+      sessionAbort.abort();
       activeFileReads.clear();
       clearScheduleTimer();
       closeTerminalBridgeServer();
-      proxyRefreshRetryAt.clear();
       refreshingProxyIds.clear();
       if (activeOrca === orca) activeOrca = null;
     };
     activeScheduleCleanups.add(cleanup);
+    void ensureHarnessSkill(orca).catch(() => orca.log('Colab: Harness skill setup failed, will retry on demand'));
     updateStatusBar(orca, 0);
     void loadTokens(orca).then(() => restoreSchedulesIfSignedIn(orca))
       .catch(() => orca.log('Colab: could not restore the Orca login or schedules'));
 
     orca.panels.handle('colab.bootstrap', async input => {
       await ensureSchedulesLoaded(orca);
-      const fast = asRecord(input).fast === true;
-      if (fast) {
-        const tokens = await loadTokens(orca);
-        const [settings, storedSecret, hardwareProfilesRaw, runtimeAliasesRaw, profile] = await Promise.all([
-          loadSettings(orca),
-          readSecret(orca, SECRET_CUSTOM_SECRET_KEY),
-          loadHardwareProfiles(orca),
-          loadRuntimeAliases(orca),
-          loadProfile(orca),
-        ]);
-        const hasCustomSecret = Boolean(storedSecret || memoryCustomSecret);
-        const hasToken = Boolean(tokens && (nowFn() < tokens.expiresAt || tokens.refreshToken));
-        const hasSession = Boolean(hasToken && profile && profile.email);
-        if (hasSession && scheduleTimer === null) {
-          armScheduleTimer(orca);
-        }
-        return {
-          signedIn: hasSession,
-          profile: hasSession ? profile : null,
-          account: hasSession ? lastAccountInfo : null,
-          runtimes: hasSession && lastRuntimes ? lastRuntimes.map(rt => ({ ...rt })) : [],
-          resources: hasSession ? cloneLastResources() : {},
-          runtimesError: null,
-          hardwareProfiles: cloneHardwareProfiles(hardwareProfilesRaw),
-          runtimeAliases: cloneRuntimeAliases(runtimeAliasesRaw),
-          scheduledReleases: hasSession ? cloneScheduledReleases(scheduledReleasesCache) : {},
-          scriptTasks: hasSession ? scriptSnapshot() : [],
-          autoApply: hasSession ? autoApplySnapshot() : createIdleAutoApply(),
-          scheduleNotice: hasSession ? lastScheduleNotice : null,
-          authError: null,
-          pendingAuthUrl: pendingAuth?.authUrl ?? null,
-          settings: {
-            ...settings,
-            hasCustomSecret,
-          },
-          lastConnectivity,
-          stale: hasToken,
-        };
-      }
-
-      const settings = await loadSettings(orca);
-      const storedSecret = await readSecret(orca, SECRET_CUSTOM_SECRET_KEY);
-      const hasCustomSecret = Boolean(storedSecret || memoryCustomSecret);
-      const auth = await ensureFreshProfile(orca, settings);
-
-      let account: ColabAccountInfo | null = null;
-      let runtimes: RuntimeSummary[] = [];
-      let runtimesError: string | null = null;
-      let hardwareProfiles: HardwareProfilesMap;
-      if (auth.signedIn && auth.accessToken) {
-        const gen = authGeneration;
-        const [accountRes, runtimeRes] = await Promise.all([
-          loadAccountInfoSafe(auth.accessToken),
-          loadRuntimesSafe(auth.accessToken, orca),
-        ]);
-        account = accountRes;
-        runtimes = runtimeRes.runtimes;
-        runtimesError = runtimeRes.error;
-        hardwareProfiles = runtimeRes.ok
-          ? await recordBurnRateObservation(orca, gen, runtimeRes.runtimes, account)
-          : cloneHardwareProfiles(await loadHardwareProfiles(orca));
-      } else {
-        hardwareProfiles = cloneHardwareProfiles(await loadHardwareProfiles(orca));
-      }
-
-      const runtimeAliases = cloneRuntimeAliases(await loadRuntimeAliases(orca));
-      if (auth.signedIn && scheduleTimer === null) {
-        armScheduleTimer(orca);
-      }
+      const [auth, settings, storedSecret] = await Promise.all([
+        loadPanelAuth(orca, asRecord(input).fast === true),
+        loadSettings(orca), readSecret(orca, SECRET_CUSTOM_SECRET_KEY),
+      ]);
+      const view = auth.accessToken && !auth.signal.aborted ? await loadRuntimeView(orca, auth.accessToken) : null;
+      const [hardwareProfiles, runtimeAliases] = await Promise.all([
+        view?.hardwareProfiles ?? loadHardwareProfiles(orca),
+        view?.runtimeAliases ?? loadRuntimeAliases(orca),
+      ]);
+      // A sign-out can finish while a profile, account or listing request is still in flight.
+      const signedIn = !auth.signal.aborted && Boolean(auth.profile?.email);
+      if (signedIn && scheduleTimer === null) armScheduleTimer(orca);
       return {
-        signedIn: auth.signedIn,
-        profile: auth.profile,
-        account,
-        runtimes,
-        resources: auth.signedIn ? cloneLastResources() : {},
-        runtimesError,
-        hardwareProfiles,
-        runtimeAliases,
-        scheduledReleases: auth.signedIn ? cloneScheduledReleases(scheduledReleasesCache) : {},
-        scriptTasks: auth.signedIn ? scriptSnapshot() : [],
-        autoApply: auth.signedIn ? autoApplySnapshot() : createIdleAutoApply(),
-        scheduleNotice: auth.signedIn ? lastScheduleNotice : null,
-        authError: auth.error ?? null,
+        signedIn,
+        profile: signedIn ? auth.profile : null,
+        account: signedIn ? view?.account ?? lastAccountInfo : null,
+        runtimes: signedIn ? (view?.runtimeRes.runtimes ?? lastRuntimes ?? []).map(rt => ({ ...rt })) : [],
+        resources: signedIn ? cloneLastResources() : {},
+        runtimesError: signedIn ? view?.runtimeRes.error ?? null : null,
+        hardwareProfiles: cloneHardwareProfiles(hardwareProfiles),
+        runtimeAliases: signedIn ? { ...runtimeAliases } : {},
+        ...taskState(signedIn),
+        scheduleNotice: signedIn ? lastScheduleNotice : null,
+        authError: auth.signal.aborted ? null : auth.error,
         pendingAuthUrl: pendingAuth?.authUrl ?? null,
-        settings: {
-          ...settings,
-          hasCustomSecret,
-        },
+        settings: { ...settings, hasCustomSecret: Boolean(storedSecret || memoryCustomSecret) },
         lastConnectivity,
-        stale: false,
+        stale: !auth.signal.aborted && auth.stale,
       };
     });
 
     orca.panels.handle('colab.runtimes.list', async () => {
       const fetchedAt = nowFn();
-      const settings = await loadSettings(orca);
-      const auth = await ensureValidTokens(orca, settings);
+      const auth = await ensureValidTokens(orca);
       if (!auth.tokens) {
         return {
           signedIn: false,
@@ -3227,14 +2890,8 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       }
 
       const gen = authGeneration;
-      const [runtimeRes, account] = await Promise.all([
-        loadRuntimesSafe(auth.tokens.accessToken, orca),
-        loadAccountInfoSafe(auth.tokens.accessToken),
-      ]);
-      const hardwareProfiles = runtimeRes.ok
-        ? await recordBurnRateObservation(orca, gen, runtimeRes.runtimes, account)
-        : cloneHardwareProfiles(await loadHardwareProfiles(orca));
-      const runtimeAliases = cloneRuntimeAliases(await loadRuntimeAliases(orca));
+      const { runtimeRes, account, hardwareProfiles, runtimeAliases } = await loadRuntimeView(orca, auth.tokens.accessToken);
+      if (disposed || gen !== authGeneration) return { signedIn: false, runtimes: [], account: null, fetchedAt };
       await ensureSchedulesLoaded(orca);
       return {
         signedIn: true,
@@ -3242,9 +2899,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         account,
         hardwareProfiles,
         runtimeAliases,
-        scheduledReleases: cloneScheduledReleases(scheduledReleasesCache),
-        scriptTasks: scriptSnapshot(),
-        autoApply: autoApplySnapshot(),
+        ...taskState(),
         fetchedAt,
         ...(runtimeRes.error ? { error: runtimeRes.error } : {}),
       };
@@ -3258,153 +2913,58 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       // The regular resource poll manages proxy renewal. Never trigger sign-in or
       // start a kernel just to check Drive. Missing results mean "no update".
       await Promise.all(Array.from(proxyCache, async ([id, proxy]) => {
-        if (!requested.has(id) || mountingDriveIds.has(id) || proxy.expiresAt <= nowFn()) return;
+        if (!requested.has(id) || mounts.has(id) || proxy.expiresAt <= nowFn()) return;
         const mounted = await fetchDriveMountStatus({
           fetchFn, proxyUrl: proxy.url, proxyToken: proxy.token,
         });
-        if (mounted !== null && proxyCache.has(id) && !mountingDriveIds.has(id)) {
+        if (mounted !== null && proxyCache.get(id) === proxy && !mounts.has(id)) {
           statuses[id] = mounted;
         }
       }));
       return disposed || gen !== authGeneration ? {} : statuses;
     });
 
-    orca.panels.handle('colab.runtimes.resources', async input => {
+    orca.panels.handle('colab.runtimes.resources', async (input, ctx) => {
       const fetchedAt = nowFn();
       const obj = asRecord(input);
       const requestedIds = Array.isArray(obj.ids)
         ? Array.from(new Set(obj.ids.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).map(x => x.trim())))
         : Array.from(proxyCache.keys());
 
-      const settings = await loadSettings(orca);
-      const auth = await ensureValidTokens(orca, settings);
-      if (!auth.tokens) {
-        return { resources: {}, account: null, fetchedAt };
-      }
-      const accessToken = auth.tokens.accessToken;
-
-      const fetchOne = async (id: string): Promise<[string, ResourceSnapshot | { error: string }]> => {
-        const creds = await ensureProxyCredentials(id, accessToken);
-        if ('error' in creds) {
-          return [id, { error: creds.error }];
-        }
-
-        const first = await fetchRuntimeResourceSnapshot({
-          fetchFn,
-          proxyUrl: creds.proxy.url,
-          proxyToken: creds.proxy.token,
-          accessToken,
-        });
-        if (first.ok) {
-          return [id, first.snapshot];
-        }
-
-        if (first.status === 401 || first.status === 403) {
-          const refreshed = await refreshProxyCache(accessToken);
-          const nextProxy = proxyCache.get(id);
-          if (!nextProxy) {
-            return [id, { error: refreshed.ok ? 'Runtime not found' : (refreshed.error ?? first.error) }];
-          }
-          const second = await fetchRuntimeResourceSnapshot({
-            fetchFn,
-            proxyUrl: nextProxy.url,
-            proxyToken: nextProxy.token,
-            accessToken,
-          });
-          return [id, second.ok ? second.snapshot : { error: second.error }];
-        }
-
-        return [id, { error: first.error }];
-      };
-
-      const gen = authGeneration;
-      const entries = await Promise.all(requestedIds.map(fetchOne));
-      const account = lastAccountInfo;
+      const auth = await ensureValidTokens(orca);
+      const empty = { resources: {}, account: null, fetchedAt };
+      if (!auth.tokens) return empty;
+      const tokens = auth.tokens;
+      const signal = sessionSignal(ctx?.signal);
+      const request = cancellableFetch(fetchFn, signal);
+      const entries = await Promise.all(requestedIds.map(async id => {
+        const result = await requestWithProxy(id, tokens, signal, proxy => fetchRuntimeResourceSnapshot({
+          fetchFn: request, proxyUrl: proxy.url, proxyToken: proxy.token, accessToken: tokens.accessToken,
+        }));
+        const value = result.ok ? result.snapshot : { error: result.error };
+        return [id, value] as [string, typeof value];
+      }));
+      if (signal.aborted) return empty;
       const hardwareProfiles = await recordSpecObservations(orca, entries);
-
-      const resources: Record<string, ResourceSnapshot | { error: string }> = {};
+      if (signal.aborted) return empty;
       for (const [id, value] of entries) {
-        resources[id] = value;
-        if (gen === authGeneration && !('error' in value)) {
-          lastResources.set(id, value);
-        }
+        if (!('error' in value) && runtimeMetaCache.has(id)) lastResources.set(id, value);
       }
-
-      return { resources, account, hardwareProfiles, fetchedAt };
+      return { resources: Object.fromEntries(entries), account: lastAccountInfo, hardwareProfiles, fetchedAt };
     });
 
-    orca.panels.handle('colab.runtimes.restart', async input => {
-      const obj = asRecord(input);
-      const id = typeof obj.id === 'string' ? obj.id.trim() : '';
-      if (!id) {
-        emitLog(orca, 'warn', 'runtimes.restart.rejected', { reason: 'missing_id' });
-        return {
-          ok: false,
-          restartedCount: 0,
-          failedCount: 0,
-          message: 'Missing runtime ID',
-          error: 'Missing runtime ID',
-        };
-      }
-
-      const settings = await loadSettings(orca);
-      const auth = await ensureValidTokens(orca, settings);
-      if (!auth.tokens) {
-        const error = auth.error ?? 'Not signed in';
-        emitLog(orca, 'warn', 'runtimes.restart.rejected', { id, reason: 'not_signed_in', error });
-        return {
-          ok: false,
-          restartedCount: 0,
-          failedCount: 0,
-          message: error,
-          error,
-        };
-      }
-      const accessToken = auth.tokens.accessToken;
-
-      const creds = await ensureProxyCredentials(id, accessToken);
-      if ('error' in creds) {
-        emitLog(orca, 'warn', 'runtimes.restart.failed', { id, outcome: 'error', error: creds.error });
-        return {
-          ok: false,
-          restartedCount: 0,
-          failedCount: 0,
-          message: creds.error,
-          error: creds.error,
-        };
-      }
-
-      let res = await restartRuntimeKernels({
-        fetchFn,
-        proxyUrl: creds.proxy.url,
-        proxyToken: creds.proxy.token,
-      });
-
-      if (!res.ok && res.restartedCount === 0 && (res.status === 401 || res.status === 403)) {
-        const refreshed = await refreshProxyCache(accessToken);
-        const nextProxy = proxyCache.get(id);
-        if (!nextProxy) {
-          const error = refreshed.ok ? 'Runtime not found' : (refreshed.error ?? res.error ?? 'Runtime not found');
-          emitLog(orca, 'warn', 'runtimes.restart.failed', {
-            id,
-            outcome: 'error',
-            ...(res.status !== undefined ? { status: res.status } : {}),
-            error,
-          });
-          return {
-            ok: false,
-            restartedCount: 0,
-            failedCount: 0,
-            message: error,
-            error,
-          };
-        }
-        res = await restartRuntimeKernels({
-          fetchFn,
-          proxyUrl: nextProxy.url,
-          proxyToken: nextProxy.token,
-        });
-      }
+    orca.panels.handle('colab.runtimes.restart', async (input, ctx) => {
+      const { id: rawId } = asRecord(input);
+      const id = typeof rawId === 'string' ? rawId.trim() : '';
+      const failed = (error: string) => ({ ok: false, restartedCount: 0, failedCount: 0, message: error, error });
+      if (!id) return failed('Missing runtime ID');
+      const auth = await ensureValidTokens(orca);
+      if (!auth.tokens) return failed(auth.error ?? 'Not signed in');
+      const signal = sessionSignal(ctx?.signal);
+      const res = await requestWithProxy(id, auth.tokens, signal, proxy => restartRuntimeKernels({
+        fetchFn: cancellableFetch(fetchFn, signal), proxyUrl: proxy.url, proxyToken: proxy.token,
+      }), result => result.restartedCount === 0);
+      if (!('restartedCount' in res)) return failed(res.error);
 
       emitLog(orca, res.ok ? 'info' : 'warn', res.ok ? 'runtimes.restart.ok' : 'runtimes.restart.failed', {
         id,
@@ -3427,7 +2987,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     orca.panels.handle('colab.runtimes.start', async input => {
       const obj = asRecord(input);
       const settings = await loadSettings(orca);
-      const auth = await ensureValidTokens(orca, settings);
+      const auth = await ensureValidTokens(orca);
       if (!auth.tokens) {
         const error = auth.error ?? 'Not signed in';
         emitLog(orca, 'warn', 'runtimes.start.rejected', { reason: 'not_signed_in', error });
@@ -3437,8 +2997,10 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
           error,
         };
       }
+      const signal = sessionSignal();
       const accessToken = auth.tokens.accessToken;
       const accountInfo = lastAccountInfo ?? await loadAccountInfoSafe(accessToken);
+      signal.throwIfAborted();
 
       const requestedHw = typeof obj.hw === 'string' && obj.hw.trim() ? obj.hw.trim() : settings.hw;
       const hasExplicitHighRam = typeof obj.highRam === 'boolean';
@@ -3468,7 +3030,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       }
 
       const settings = await loadSettings(orca);
-      const auth = await ensureValidTokens(orca, settings);
+      const auth = await ensureValidTokens(orca);
       if (!auth.tokens) {
         const error = auth.error ?? 'Not signed in';
         emitLog(orca, 'warn', 'runtimes.restartContainer.rejected', { oldId: id, reason: 'not_signed_in', error });
@@ -3479,6 +3041,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         };
       }
       const accessToken = auth.tokens.accessToken;
+      const signal = sessionSignal();
 
       const hasInputHw = typeof obj.hw === 'string' && obj.hw.trim().length > 0;
       const hasInputHighRam = typeof obj.highRam === 'boolean';
@@ -3511,7 +3074,8 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
 
       const existingAliases = await loadRuntimeAliases(orca);
       const inheritedAlias = existingAliases[id] ?? '';
-      const releaseRes = await unassignRuntime({ fetchFn, accessToken, endpoint: id });
+      const releaseRes = await unassignRuntime({ fetchFn: cancellableFetch(fetchFn, signal), accessToken, endpoint: id });
+      signal.throwIfAborted();
       if (!releaseRes.ok && releaseRes.status !== 404 && releaseRes.notFound !== true) {
         const error = releaseRes.error ?? 'Failed to release runtime';
         emitLog(orca, 'warn', 'runtimes.restartContainer.failed', {
@@ -3529,16 +3093,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         };
       }
 
-      proxyCache.delete(id);
-      firstSeenAtMap.delete(id);
-      runtimeMetaCache.delete(id);
-      lastResources.delete(id);
-      if (lastRuntimes) {
-        lastRuntimes = lastRuntimes.filter(rt => rt.id !== id);
-        updateStatusBar(orca, lastRuntimes.length);
-      }
-      await removeScheduledRelease(orca, id);
-      revokeTerminalSessionsForRuntime(id);
+      await forgetRuntime(orca, id);
 
       emitLog(orca, 'info', 'runtimes.restartContainer.released', {
         oldId: id,
@@ -3551,6 +3106,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       const accountInfo = usedSettingsDefaultHighRam
         ? (lastAccountInfo ?? await loadAccountInfoSafe(accessToken))
         : lastAccountInfo;
+      signal.throwIfAborted();
 
       const prov = await provisionRuntime({
         orca,
@@ -3565,18 +3121,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       });
 
       if (!prov.ok) {
-        let runtimes = prov.runtimes;
-        let account = prov.account;
-        if (!account) {
-          const [runtimeRes, refreshedAccount] = await Promise.all([
-            loadRuntimesSafe(accessToken, orca),
-            loadAccountInfoSafe(accessToken),
-          ]);
-          if (runtimeRes.ok) {
-            runtimes = runtimeRes.runtimes;
-          }
-          account = refreshedAccount;
-        }
+        const { runtimes } = prov;
         emitLog(orca, 'warn', 'runtimes.restartContainer.failed', {
           oldId: id,
           step: 'assign',
@@ -3588,21 +3133,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
           error: prov.error,
         });
         return {
-          ok: false,
-          releasedOld: true,
-          oldId: id,
-          outcome: prov.outcome,
-          ...(prov.status !== undefined ? { status: prov.status } : {}),
-          ...(prov.shouldPromptRecaptcha ? { shouldPromptRecaptcha: true } : {}),
-          ...(prov.released !== undefined ? { released: prov.released } : {}),
-          ...(prov.mismatchReason ? { mismatchReason: prov.mismatchReason } : {}),
-          ...(prov.actualSpec ? { actualSpec: prov.actualSpec } : {}),
-          ...(runtimes !== undefined ? { runtimes } : {}),
-          ...(account ? { account } : {}),
-          hardwareProfiles: prov.hardwareProfiles,
-          runtimeAliases: prov.runtimeAliases,
-          scheduledReleases: cloneScheduledReleases(scheduledReleasesCache),
-          error: prov.error,
+          ...prov, releasedOld: true, oldId: id, scheduledReleases: { ...scheduledReleasesCache },
         };
       }
 
@@ -3613,7 +3144,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         await saveRuntimeAliases(orca, aliases);
       }
       await persistRuntimeTracking(orca);
-      const finalAliases = cloneRuntimeAliases(await loadRuntimeAliases(orca));
+      const finalAliases = { ...await loadRuntimeAliases(orca) };
 
       emitLog(orca, 'info', 'runtimes.restartContainer.ok', {
         oldId: id,
@@ -3625,15 +3156,8 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       });
 
       return {
-        ok: true,
-        oldId: id,
-        runtime: prov.runtime,
-        runtimes: prov.runtimes,
-        account: prov.account,
-        hardwareProfiles: prov.hardwareProfiles,
-        runtimeAliases: finalAliases,
-        scheduledReleases: cloneScheduledReleases(scheduledReleasesCache),
-        ...(prov.notice ? { notice: prov.notice } : {}),
+        ...prov, oldId: id, runtimeAliases: finalAliases,
+        scheduledReleases: { ...scheduledReleasesCache },
       };
     });
 
@@ -3645,79 +3169,15 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         return { ok: false, error: 'Invalid runtime ID' };
       }
 
-      const settings = await loadSettings(orca);
-      const auth = await ensureValidTokens(orca, settings);
-      if (!auth.tokens) {
-        const error = auth.error ?? 'Not signed in';
-        emitLog(orca, 'warn', 'runtimes.release.rejected', { id, reason: 'not_signed_in', error });
-        return { ok: false, error };
+      if (releasingScheduledIds.has(id)) return { ok: false, error: '容器正在释放' };
+      const gen = authGeneration;
+      releasingScheduledIds.add(id);
+      try {
+        return await releaseRuntime(orca, id, gen, false);
+      } finally {
+        if (gen === authGeneration) releasingScheduledIds.delete(id);
+        armScheduleTimer(orca);
       }
-      const accessToken = auth.tokens.accessToken;
-
-      const res = await unassignRuntime({ fetchFn, accessToken, endpoint: id });
-      if (res.ok || res.status === 404 || res.notFound === true) {
-        proxyCache.delete(id);
-        revokeTerminalSessionsForRuntime(id);
-        firstSeenAtMap.delete(id);
-        await removeScheduledRelease(orca, id);
-        const gen = authGeneration;
-        const [runtimeRes, account] = await Promise.all([
-          loadRuntimesSafe(accessToken, orca),
-          loadAccountInfoSafe(accessToken),
-        ]);
-        const hardwareProfiles = runtimeRes.ok
-          ? await recordBurnRateObservation(orca, gen, runtimeRes.runtimes, account)
-          : cloneHardwareProfiles(await loadHardwareProfiles(orca));
-        if (!runtimeRes.ok) {
-          const aliases = await loadRuntimeAliases(orca);
-          if (Object.prototype.hasOwnProperty.call(aliases, id)) {
-            delete aliases[id];
-            await saveRuntimeAliases(orca, aliases);
-          }
-          await persistRuntimeTracking(orca);
-        }
-        const runtimeAliases = cloneRuntimeAliases(await loadRuntimeAliases(orca));
-        if (res.ok) {
-          emitLog(orca, 'info', 'runtimes.release.ok', {
-            id,
-            outcome: 'ok',
-            ...(res.status !== undefined ? { status: res.status } : {}),
-            syncedRuntimeCount: runtimeRes.ok ? runtimeRes.runtimes.length : null,
-          });
-          return {
-            ok: true,
-            ...(runtimeRes.ok ? { runtimes: runtimeRes.runtimes } : {}),
-            ...(account ? { account } : {}),
-            hardwareProfiles,
-            runtimeAliases,
-            scheduledReleases: cloneScheduledReleases(scheduledReleasesCache),
-          };
-        }
-        emitLog(orca, 'warn', 'runtimes.release.not_found', {
-          id,
-          outcome: 'not_found',
-          status: res.status ?? 404,
-          syncedRuntimeCount: runtimeRes.ok ? runtimeRes.runtimes.length : null,
-        });
-        return {
-          ok: false,
-          ...(runtimeRes.ok ? { runtimes: runtimeRes.runtimes } : {}),
-          ...(account ? { account } : {}),
-          hardwareProfiles,
-          runtimeAliases,
-          scheduledReleases: cloneScheduledReleases(scheduledReleasesCache),
-          error: 'Runtime not found (HTTP 404)',
-        };
-      }
-
-      const error = res.error ?? 'Failed to release runtime';
-      emitLog(orca, 'warn', 'runtimes.release.failed', {
-        id,
-        outcome: 'error',
-        ...(res.status !== undefined ? { status: res.status } : {}),
-        error,
-      });
-      return { ok: false, error };
     });
 
     orca.panels.handle('colab.runtimes.rename', async input => {
@@ -3739,7 +3199,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         ok: true,
         id,
         ...(cleanName ? { name: cleanName } : {}),
-        runtimeAliases: cloneRuntimeAliases(aliases),
+        runtimeAliases: { ...aliases },
       };
     });
 
@@ -3781,75 +3241,42 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       }
     });
     orca.panels.handle('colab.scripts.pickLocal', (input, ctx) => requestLocalScript(orca, input, ctx.panel.id));
-    orca.panels.handle('colab.scripts.schedule', input => scheduleScript(orca, input));
+    orca.panels.handle('colab.scripts.schedule', (input, ctx) => scheduleScript(orca, input, sessionSignal(ctx?.signal)));
     orca.panels.handle('colab.scripts.cancel', input => cancelScript(orca, input));
 
-    orca.panels.handle('colab.schedule.release.set', async input => {
+    async function editRelease(input: unknown, clear: boolean) {
       const obj = asRecord(input);
       const id = typeof obj.id === 'string' ? obj.id.trim() : '';
-      if (!id || !isValidEndpoint(id)) {
-        return { ok: false, error: 'Invalid runtime ID' };
+      if (!isValidEndpoint(id)) return { ok: false, error: 'Invalid runtime ID' };
+      const gen = authGeneration;
+      if (!clear && !hasLogin(await loadTokens(orca))) return { ok: false, error: 'Not signed in' };
+      const at = clear ? undefined : Math.round(readPositiveFinite(obj.releaseAt) ?? 0);
+      if (at !== undefined && at <= nowFn()) return { ok: false, code: 'past_time', error: 'Release time must be in the future' };
+      if (disposed || gen !== authGeneration) return { ok: false, error: '登录状态已变化' };
+      if (releasingScheduledIds.has(id)) return { ok: false, error: '容器正在释放' };
+      try {
+        if (!await changeRelease(orca, id, at)) return { ok: false, error: '容器或账户已变化，定时任务未更新' };
+      } catch {
+        armScheduleTimer(orca);
+        if (clear) broadcastScheduleChanged(orca);
+        return saveFailure(clear);
       }
-      const tokens = await loadTokens(orca);
-      const hasToken = Boolean(tokens && (nowFn() < tokens.expiresAt || tokens.refreshToken));
-      if (!hasToken) {
-        return { ok: false, error: 'Not signed in' };
-      }
-      const releaseAt = readPositiveFinite(obj.releaseAt);
-      if (releaseAt === undefined || Math.round(releaseAt) <= nowFn()) {
-        return { ok: false, code: 'past_time', error: 'Release time must be in the future' };
-      }
-      await ensureSchedulesLoaded(orca);
-      scheduledReleasesCache[id] = Math.round(releaseAt);
-      await saveScheduledReleases(orca);
-      armScheduleTimer(orca);
-      emitLog(orca, 'info', 'schedule.release.set', { id, releaseAt: scheduledReleasesCache[id] });
+      if (disposed || gen !== authGeneration) return { ok: false, error: '登录状态已变化' };
+      emitLog(orca, 'info', clear ? 'schedule.release.clear' : 'schedule.release.set', { id, releaseAt: at });
       broadcastScheduleChanged(orca);
-      return {
-        ok: true,
-        scheduledReleases: cloneScheduledReleases(scheduledReleasesCache),
-        autoApply: autoApplySnapshot(),
-      };
-    });
-
-    orca.panels.handle('colab.schedule.release.clear', async input => {
-      const obj = asRecord(input);
-      const id = typeof obj.id === 'string' ? obj.id.trim() : '';
-      if (!id || !isValidEndpoint(id)) {
-        return { ok: false, error: 'Invalid runtime ID' };
-      }
-      const removed = await removeScheduledRelease(orca, id);
-      if (removed) {
-        emitLog(orca, 'info', 'schedule.release.clear', { id });
-        broadcastScheduleChanged(orca);
-      }
-      return {
-        ok: true,
-        scheduledReleases: cloneScheduledReleases(scheduledReleasesCache),
-        autoApply: autoApplySnapshot(),
-      };
-    });
+      return { ok: true, ...scheduleState() };
+    }
+    orca.panels.handle('colab.schedule.release.set', input => editRelease(input, false));
+    orca.panels.handle('colab.schedule.release.clear', input => editRelease(input, true));
 
     orca.panels.handle('colab.schedule.autoApply.start', async input => {
       const obj = asRecord(input);
       const gen = authGeneration;
-      const tokens = await loadTokens(orca);
-      const hasToken = Boolean(tokens && (nowFn() < tokens.expiresAt || tokens.refreshToken));
-      if (!hasToken) {
-        return { ok: false, error: 'Not signed in' };
-      }
+      if (!hasLogin(await loadTokens(orca))) return { ok: false, error: 'Not signed in' };
       await ensureSchedulesLoaded(orca);
       const settings = await loadSettings(orca);
       if (disposed || gen !== authGeneration) return { ok: false, error: '登录状态已变化' };
-      if (autoApply) {
-        return {
-          ok: false,
-          code: 'already_active',
-          error: 'Auto-apply is already active',
-          scheduledReleases: cloneScheduledReleases(scheduledReleasesCache),
-          autoApply: autoApplySnapshot(),
-        };
-      }
+      if (autoApply) return { ok: false, code: 'already_active', error: 'Auto-apply is already active', ...scheduleState() };
       const now = nowFn();
       let startAt: number | null = null;
       if (obj.startAt !== null && obj.startAt !== undefined) {
@@ -3859,84 +3286,57 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         }
         startAt = Math.round(parsed);
       }
-      const hw = typeof obj.hw === 'string' && obj.hw.trim()
-        ? normalizeTargetAccelerator(obj.hw.trim())
-        : normalizeTargetAccelerator(settings.hw);
-      const highRam = typeof obj.highRam === 'boolean' ? obj.highRam : settings.highRam;
-      const allowSpecMismatch = typeof obj.allowSpecMismatch === 'boolean'
-        ? obj.allowSpecMismatch
-        : settings.allowSpecMismatch;
-      const intervalSec = clampScheduleInt(
-        obj.intervalSec,
-        AUTO_APPLY_MIN_INTERVAL_SEC,
-        AUTO_APPLY_MAX_INTERVAL_SEC,
-        AUTO_APPLY_DEFAULT_INTERVAL_SEC
-      );
-      const maxAttempts = clampScheduleInt(
-        obj.maxAttempts,
-        AUTO_APPLY_MIN_ATTEMPTS,
-        AUTO_APPLY_MAX_ATTEMPTS,
-        AUTO_APPLY_DEFAULT_MAX_ATTEMPTS
-      );
-
-      const initial: AutoApplyState = {
-        ...createIdleAutoApply({ hw, highRam, allowSpecMismatch, intervalSec, maxAttempts }),
-        active: true, phase: 'scheduled', startAt: startAt ?? nowFn(),
-      };
-      const batch = createAutoApplyBatch(Array.from({ length: 2 }, () => ({ ...initial, nbh: generateNotebookHash() })));
+      const batch = startAutoApply(obj, settings, startAt ?? nowFn());
+      const { hw, highRam, intervalSec, maxAttempts } = batch.jobs[0];
       autoApply = batch;
-      if (startAt !== null) {
-        const saved = saveAutoApplyState(orca);
-        armScheduleTimer(orca);
-        emitLog(orca, 'info', 'schedule.autoApply.scheduled', { hw, highRam, intervalSec, maxAttempts, startAt });
-        broadcastScheduleChanged(orca);
-        await saved;
-      } else {
-        emitLog(orca, 'info', 'schedule.autoApply.started', { hw, highRam, intervalSec, maxAttempts });
-        await startDueAutoApplyJobs(orca, batch, nowFn());
+      try {
+        if (startAt !== null) {
+          schedulingBatch = batch;
+          await saveAutoApplyState(orca);
+          if (autoApply !== batch) return { ok: false, error: '申请已取消' };
+          schedulingBatch = null;
+          armScheduleTimer(orca);
+          broadcastScheduleChanged(orca);
+        } else {
+          await startDueAutoApplyJobs(orca, batch, nowFn());
+        }
+      } catch {
+        stopUnsavedBatch(orca, batch);
+        return saveFailure();
+      } finally {
+        if (schedulingBatch === batch) schedulingBatch = null;
       }
-      return {
-        ok: true,
-        scheduledReleases: cloneScheduledReleases(scheduledReleasesCache),
-        autoApply: autoApplySnapshot(),
-      };
+      emitLog(orca, 'info', startAt === null ? 'schedule.autoApply.started' : 'schedule.autoApply.scheduled',
+        { hw, highRam, intervalSec, maxAttempts, startAt });
+      return { ok: true, ...scheduleState() };
     });
 
     orca.panels.handle('colab.schedule.autoApply.stop', async () => {
       await ensureSchedulesLoaded(orca);
-      if (autoApply) {
-        abortAutoApply();
-        const saved = saveAutoApplyState(orca);
-        armScheduleTimer(orca);
-        emitLog(orca, 'info', 'schedule.autoApply.stopped', {});
-        broadcastScheduleChanged(orca);
-        await saved;
-      }
-      return {
-        ok: true,
-        stoppedImmediately: true,
-        scheduledReleases: cloneScheduledReleases(scheduledReleasesCache),
-        autoApply: autoApplySnapshot(),
-      };
+      abortAutoApply();
+      armScheduleTimer(orca);
+      broadcastScheduleChanged(orca);
+      try { await saveAutoApplyState(orca); }
+      catch { return saveFailure(true); }
+      emitLog(orca, 'info', 'schedule.autoApply.stopped');
+      return { ok: true, stoppedImmediately: true, ...scheduleState() };
     });
 
-    orca.panels.handle('colab.runtimes.mountDrive', async input => {
+    orca.panels.handle('colab.runtimes.mountDrive', (input, ctx) => {
       const obj = asRecord(input);
       const id = typeof obj.id === 'string' ? obj.id.trim() : '';
-      return await mountDriveForRuntime(orca, id, { skipDryRun: Boolean(obj.skipDryRun) });
+      return mountDriveForRuntime(orca, id, obj.skipDryRun === true, ctx?.signal);
     });
 
-    orca.panels.handle('colab.files.list', async input => {
+    orca.panels.handle('colab.files.list', async (input, ctx) => {
       const obj = asRecord(input);
       const id = typeof obj.id === 'string' ? obj.id.trim() : '';
-      const rawPath = obj.path === undefined ? '' : obj.path;
-      const cleanPath = sanitizeColabFilePath(rawPath);
-      if (cleanPath === null) {
-        return { ok: false, code: 'invalid_path', error: 'Invalid file path' };
-      }
-      return await runWithRuntimeProxy(orca, id, proxy =>
-        listColabFiles({ fetchFn, proxyUrl: proxy.url, proxyToken: proxy.token, path: cleanPath })
-      );
+      const path = sanitizeColabFilePath(obj.path === undefined ? '' : obj.path);
+      if (path === null) return { ok: false, code: 'invalid_path', error: 'Invalid file path' };
+      const signal = sessionSignal(ctx?.signal);
+      return runFileRequest(orca, id, proxy => listColabFiles({
+        fetchFn: cancellableFetch(fetchFn, signal), proxyUrl: proxy.url, proxyToken: proxy.token, path,
+      }), signal);
     });
 
     orca.panels.handle('colab.files.read', async (input, ctx) => {
@@ -3950,158 +3350,72 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       if (mode !== 'text' && mode !== 'base64') {
         return { ok: false, code: 'invalid_content', error: 'Invalid read mode' };
       }
-      const rawReqId = typeof obj.requestId === 'string' ? obj.requestId.trim() : '';
-      const requestId = rawReqId.length >= 1 && rawReqId.length <= 128 ? rawReqId : null;
+      const requestId = fileRequestId(obj.requestId);
       const controller = new AbortController();
-      const ctxSignal = ctx?.signal;
-      const onCtxAbort = () => controller.abort(ctxSignal?.reason);
-      if (ctxSignal) {
-        if (ctxSignal.aborted) {
-          controller.abort(ctxSignal.reason);
-        } else {
-          ctxSignal.addEventListener('abort', onCtxAbort, { once: true });
-        }
-      }
+      const signal = AbortSignal.any([controller.signal, sessionSignal(ctx?.signal)]);
       if (requestId) {
-        const prev = activeFileReads.get(requestId);
-        if (prev) prev.controller.abort();
-        activeFileReads.set(requestId, { controller });
+        activeFileReads.get(requestId)?.abort();
+        activeFileReads.set(requestId, controller);
       }
       try {
-        if (controller.signal.aborted) {
-          return { ok: false, code: 'cancelled', error: 'File read cancelled' };
-        }
-        return await runWithRuntimeProxy(
-          orca,
-          id,
-          proxy => readColabFile({
-            fetchFn,
-            proxyUrl: proxy.url,
-            proxyToken: proxy.token,
-            path: cleanPath,
-            mode,
-            signal: controller.signal,
-            ...(requestId ? {
-              onProgress: ({ loaded, total }) => {
-                if (controller.signal.aborted || disposed) return;
-                try {
-                  orca.panels.post('colab.files.progress', {
-                    requestId,
-                    id,
-                    path: cleanPath,
-                    loaded,
-                    total: typeof total === 'number' && Number.isFinite(total) ? total : null,
-                  });
-                } catch {
-                  // Ignore when no panel is open.
-                }
-              },
-            } : {}),
-          }),
-          undefined,
-          controller.signal
-        );
+        return await runFileRequest(orca, id, proxy => readColabFile({
+          fetchFn, proxyUrl: proxy.url, proxyToken: proxy.token, path: cleanPath, mode, signal,
+          onProgress: ({ loaded, total }) => {
+            if (!requestId || signal.aborted || disposed) return;
+            try {
+              orca.panels.post('colab.files.progress', {
+                requestId, id, path: cleanPath, loaded, total: Number.isFinite(total) ? total : null,
+              });
+            } catch { /* Panel closed. */ }
+          },
+        }), signal);
       } finally {
-        ctxSignal?.removeEventListener('abort', onCtxAbort);
-        if (requestId && activeFileReads.get(requestId)?.controller === controller) {
-          activeFileReads.delete(requestId);
+        if (requestId && activeFileReads.get(requestId) === controller) activeFileReads.delete(requestId);
+      }
+    });
+
+    function fileRequestId(value: unknown) {
+      const id = typeof value === 'string' ? value.trim() : '';
+      return id.length <= 128 ? id : '';
+    }
+
+    orca.panels.handle('colab.files.cancel', input => {
+      const key = fileRequestId(asRecord(input).requestId);
+      const controller = activeFileReads.get(key);
+      controller?.abort();
+      activeFileReads.delete(key);
+      return { ok: true, cancelled: !!controller };
+    });
+
+    for (const method of ['write', 'mkdir', 'rename', 'delete'] as const) {
+      orca.panels.handle('colab.files.' + method, async (input, ctx) => {
+        const obj = asRecord(input);
+        const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+        const path = sanitizeColabFilePath(obj.path);
+        const newPath = method === 'rename' ? sanitizeColabFilePath(obj.newPath) : path;
+        if (!path || !newPath) return { ok: false, code: 'invalid_path', error: 'Invalid or empty file path' };
+        const createOnly = obj.createOnly === true;
+        const format = obj.format === undefined ? 'text' : obj.format;
+        if (method === 'write' && format !== 'text' && format !== 'base64') {
+          return { ok: false, code: 'invalid_content', error: 'Invalid file format' };
         }
-      }
-    });
-
-    orca.panels.handle('colab.files.cancel', async input => {
-      const obj = asRecord(input);
-      const rawReqId = typeof obj.requestId === 'string' ? obj.requestId.trim() : '';
-      const requestId = rawReqId.length >= 1 && rawReqId.length <= 128 ? rawReqId : '';
-      if (!requestId) {
-        return { ok: true, cancelled: false };
-      }
-      const entry = activeFileReads.get(requestId);
-      if (!entry) {
-        return { ok: true, cancelled: false };
-      }
-      activeFileReads.delete(requestId);
-      entry.controller.abort();
-      return { ok: true, cancelled: true };
-    });
-
-    orca.panels.handle('colab.files.write', async input => {
-      const obj = asRecord(input);
-      const id = typeof obj.id === 'string' ? obj.id.trim() : '';
-      const cleanPath = sanitizeColabFilePath(obj.path);
-      if (!cleanPath) {
-        return { ok: false, code: 'invalid_path', error: 'Invalid or empty file path' };
-      }
-      const format = obj.format === undefined ? 'text' : obj.format;
-      if (format !== 'text' && format !== 'base64') {
-        return { ok: false, code: 'invalid_content', error: 'Invalid file format' };
-      }
-      if (typeof obj.content !== 'string') {
-        return { ok: false, code: 'invalid_content', error: 'File content must be a string' };
-      }
-      const content = obj.content;
-      const isNotebook = obj.isNotebook === true;
-      return await runWithRuntimeProxy(
-        orca,
-        id,
-        proxy => writeColabFile({
-          fetchFn,
-          proxyUrl: proxy.url,
-          proxyToken: proxy.token,
-          path: cleanPath,
-          format,
-          content,
-          isNotebook,
-        }),
-        () => {
-          const check = prepareColabFileWrite({ path: cleanPath, format, content, isNotebook });
-          return check.ok ? null : { ok: false, code: check.code, error: check.error };
-        }
-      );
-    });
-
-    orca.panels.handle('colab.files.mkdir', async input => {
-      const obj = asRecord(input);
-      const id = typeof obj.id === 'string' ? obj.id.trim() : '';
-      const cleanPath = sanitizeColabFilePath(obj.path);
-      if (!cleanPath) {
-        return { ok: false, code: 'invalid_path', error: 'Invalid or empty directory path' };
-      }
-      return await runWithRuntimeProxy(orca, id, proxy =>
-        mkdirColab({ fetchFn, proxyUrl: proxy.url, proxyToken: proxy.token, path: cleanPath })
-      );
-    });
-
-    orca.panels.handle('colab.files.rename', async input => {
-      const obj = asRecord(input);
-      const id = typeof obj.id === 'string' ? obj.id.trim() : '';
-      const cleanPath = sanitizeColabFilePath(obj.path);
-      const cleanNewPath = sanitizeColabFilePath(obj.newPath);
-      if (!cleanPath || !cleanNewPath) {
-        return { ok: false, code: 'invalid_path', error: 'Invalid or empty file path' };
-      }
-      return await runWithRuntimeProxy(orca, id, proxy =>
-        renameColabFile({
-          fetchFn,
-          proxyUrl: proxy.url,
-          proxyToken: proxy.token,
-          path: cleanPath,
-          newPath: cleanNewPath,
-        })
-      );
-    });
-
-    orca.panels.handle('colab.files.delete', async input => {
-      const obj = asRecord(input);
-      const id = typeof obj.id === 'string' ? obj.id.trim() : '';
-      const cleanPath = sanitizeColabFilePath(obj.path);
-      if (!cleanPath) {
-        return { ok: false, code: 'invalid_path', error: 'Invalid or empty file path' };
-      }
-      return await runWithRuntimeProxy(orca, id, proxy =>
-        deleteColabFile({ fetchFn, proxyUrl: proxy.url, proxyToken: proxy.token, path: cleanPath })
-      );
-    });
+        const signal = sessionSignal(ctx?.signal);
+        const paths = path === newPath ? [path] : [path, newPath];
+        return withLocks(paths.map(p => fileKey(id, p)), () => {
+          const prepared = method === 'write' ? prepareColabFileWrite({
+            path, format: format === 'base64' ? 'base64' : 'text', content: obj.content, isNotebook: obj.isNotebook === true,
+          }) : null;
+          if (prepared && !prepared.ok) return Promise.resolve(prepared);
+          return runFileRequest(orca, id, proxy => {
+            const target = { fetchFn: cancellableFetch(fetchFn, signal), proxyUrl: proxy.url, proxyToken: proxy.token, path };
+            if (prepared) return putPreparedFile(target, prepared, createOnly);
+            if (method === 'mkdir') return mkdirColab({ ...target, createOnly });
+            if (method === 'rename') return renameColabFile({ ...target, newPath });
+            return deleteColabFile(target);
+          }, signal);
+        });
+      });
+    }
 
     orca.panels.handle('colab.connectivity.check', async () => {
       lastConnectivity = await probeColabConnectivity({ fetchFn });
@@ -4137,6 +3451,9 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
 
     orca.panels.handle('colab.auth.start', async input => {
       const obj = asRecord(input);
+      const attempt = await cancelPendingAuth();
+      const stale = () => disposed || authAttempt !== attempt;
+      const cancelled = { ok: false, code: 'cancelled' };
       const settings = await loadSettings(orca);
       const { authMode, config } = await resolveOAuthConfig(orca, settings, obj);
       const includeDrive = typeof obj.includeDrive === 'boolean' ? obj.includeDrive : settings.mountDrive;
@@ -4145,10 +3462,14 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       }
       const lang = obj.lang === 'en' ? 'en' : (obj.lang === 'zh' ? 'zh' : (settings.lang ?? 'zh'));
 
-      await cancelPendingAuth();
-
+      if (stale()) return cancelled;
       const pkce = generatePkcePair();
       const server = await startLoopback({ expectedState: pkce.state, lang });
+      if (stale()) {
+        void server.waitForCallback.catch(() => {});
+        await server.close().catch(() => {});
+        return cancelled;
+      }
       const scopes = getRequestedScopes(includeDrive);
       const authUrl = buildGoogleAuthUrl({
         clientId: config.clientId,
@@ -4160,9 +3481,11 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
 
       const currentSession = { server, authUrl };
       pendingAuth = currentSession;
+      const current = () => !disposed && pendingAuth === currentSession;
 
       void server.waitForCallback
         .then(async ({ code }) => {
+          if (!current()) return;
           const tokens = await exchangeCodeForTokens({
             fetchFn,
             config,
@@ -4172,6 +3495,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
             redirectUri: server.redirectUri,
             nowFn,
           });
+          if (!current()) return;
           const userInfo = await fetchUserProfile({ fetchFn, accessToken: tokens.accessToken });
           const profile: StoredProfile = {
             email: userInfo.email,
@@ -4179,24 +3503,22 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
             scopes: tokens.scope ? parseScopes(tokens.scope) : scopes,
             updatedAt: nowFn(),
           };
-          if (pendingAuth !== currentSession || disposed) return;
+          if (!current()) return;
           const session = await sessions.signIn(tokens, authMode === 'custom' ? config.clientSecret : undefined);
+          if (!current()) return;
           const resume = Boolean(pendingOrcaLoginEmail && pendingOrcaLoginEmail === profile.email);
           pendingOrcaLoginEmail = undefined;
           if (!resume) await clearLocalAuth(orca);
+          if (!current()) return;
           await rememberSession(orca, session);
+          if (!current()) return;
           await orca.storage.set(STORAGE_PROFILE_KEY, profile as unknown as JsonValue);
           if (resume) await restoreSchedulesIfSignedIn(orca);
+          if (!current()) return;
           const gen = authGeneration;
-          const [account, runtimeRes] = await Promise.all([
-            loadAccountInfoSafe(tokens.accessToken),
-            loadRuntimesSafe(tokens.accessToken, orca),
-          ]);
-          const hardwareProfiles = runtimeRes.ok
-            ? await recordBurnRateObservation(orca, gen, runtimeRes.runtimes, account)
-            : cloneHardwareProfiles(await loadHardwareProfiles(orca));
-          const runtimeAliases = cloneRuntimeAliases(await loadRuntimeAliases(orca));
-          if (pendingAuth === currentSession) pendingAuth = null;
+          const { account, runtimeRes, hardwareProfiles, runtimeAliases } = await loadRuntimeView(orca, tokens.accessToken);
+          if (!current() || gen !== authGeneration) return;
+          pendingAuth = null;
           orca.panels.post('colab.auth.changed', {
             signedIn: true,
             profile,
@@ -4206,19 +3528,17 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
             runtimesError: runtimeRes.error,
             hardwareProfiles: hardwareProfiles as unknown as JsonValue,
             runtimeAliases: runtimeAliases as unknown as JsonValue,
-            scheduledReleases: cloneScheduledReleases(scheduledReleasesCache),
-            autoApply: autoApplySnapshot() as unknown as JsonValue,
-            scriptTasks: scriptSnapshot(),
+            ...taskState(),
           });
         })
         .catch(async err => {
-          if (pendingAuth === currentSession) pendingAuth = null;
+          if (!current()) return;
           const message = err instanceof Error ? err.message : String(err);
-          if (message === 'OAuth sign-in cancelled') return;
-          orca.log(`OAuth flow error: ${message}`);
           const existing = await loadTokens(orca).catch(() => null);
-          const hasValidSession = Boolean(existing && (nowFn() < existing.expiresAt || existing.refreshToken));
-          if (hasValidSession) return;
+          if (!current()) return;
+          pendingAuth = null;
+          if (message === 'OAuth sign-in cancelled' || hasLogin(existing)) return;
+          orca.log(`OAuth flow error: ${message}`);
           orca.panels.post('colab.auth.changed', {
             signedIn: false,
             profile: null,

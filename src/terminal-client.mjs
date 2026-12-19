@@ -12,6 +12,9 @@
  * Credentials are never passed on CLI or env; they are claimed once from the
  * plugin worker's 127.0.0.1 loopback server using a short-lived ticket.
  */
+import { writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 const REFRESH_BUFFER_MS = 5 * 60 * 1000;
 const REFRESH_RETRY_MS = 30 * 1000;
@@ -61,6 +64,7 @@ export async function runTerminalClient(options) {
   const {
     port,
     ticket,
+    terminalExitDir = tmpdir(),
     stdin = process.stdin,
     stdout = process.stdout,
     fetchFn = globalThis.fetch,
@@ -92,6 +96,7 @@ export async function runTerminalClient(options) {
   let proxyToken = '';
   let expiresAt = 0;
   let refreshSecret = '';
+  let exitMarker = '';
   let clientAgent = 'vscode';
   let label = 'Colab';
   let ws = null;
@@ -178,6 +183,25 @@ export async function runTerminalClient(options) {
     }
   };
 
+  const notifyExit = async () => {
+    if (!refreshRevoked) {
+      const res = await fetchFn(baseUrl + '/terminal-ended', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + refreshSecret },
+        signal: AbortSignal.timeout(2000),
+        redirect: 'error',
+      }).catch(() => null);
+      void res?.body?.cancel().catch(() => {});
+      if (res?.ok) return;
+    }
+    // A reload closes the old worker's bridge. Leave only an empty, exclusive
+    // marker for this launch, after stdin has been returned to the shell.
+    if (/^[\w-]{32}$/.test(exitMarker)) {
+      const path = resolve(terminalExitDir, 'orca-colab-plugin-' + exitMarker + '.exit');
+      await writeFile(path, '', { flag: 'wx', mode: 0o600 });
+    }
+  };
+
   const cleanup = (exitCode = 0) => {
     if (closing) return;
     closing = true;
@@ -208,15 +232,7 @@ export async function runTerminalClient(options) {
       } catch {}
       ws = null;
     }
-    if (refreshSecret && !refreshRevoked && !runtimeGone) {
-      // Let the plugin distinguish an idle shell from a connected Colab TTY.
-      void fetchFn(baseUrl + '/terminal-ended', {
-        method: 'POST',
-        headers: { Authorization: 'Bearer ' + refreshSecret },
-        signal: AbortSignal.timeout(2000),
-        redirect: 'error',
-      }).then(res => res.body?.cancel()).catch(() => {});
-    }
+    if (refreshSecret && !runtimeGone) void notifyExit().catch(() => {});
     onExit(exitCode);
   };
 
@@ -249,28 +265,22 @@ export async function runTerminalClient(options) {
   const onResize = () => sendCurrentSize();
   const onSignal = () => cleanup(0);
 
-  const armRefreshTimer = (overrideDelayMs = null) => {
+  const armRefreshTimer = (refreshAt) => {
     if (refreshTimer !== null) {
       clearTimeoutFn(refreshTimer);
       refreshTimer = null;
     }
     if (closing || refreshRevoked || runtimeGone || !refreshSecret) return;
-    let delay;
-    if (typeof overrideDelayMs === 'number' && Number.isFinite(overrideDelayMs)) {
-      delay = Math.max(0, Math.min(overrideDelayMs, MAX_TIMEOUT_MS));
-    } else {
-      const target = expiresAt - REFRESH_BUFFER_MS;
-      delay = Math.max(0, Math.min(target - nowFn(), MAX_TIMEOUT_MS));
-    }
+    const now = nowFn();
+    const ttl = expiresAt - now;
+    const target = Number.isFinite(refreshAt) && refreshAt > now
+      ? refreshAt : now + Math.max(10_000, ttl / 2, ttl - REFRESH_BUFFER_MS);
     refreshTimer = setTimeoutFn(() => {
       refreshTimer = null;
       if (closing || refreshRevoked || runtimeGone) return;
-      if (overrideDelayMs === null && expiresAt - nowFn() > REFRESH_BUFFER_MS) {
-        armRefreshTimer();
-        return;
-      }
-      void refreshCredentials(false);
-    }, delay);
+      if (target > nowFn()) armRefreshTimer(target);
+      else void refreshCredentials(false);
+    }, Math.min(target - now, MAX_TIMEOUT_MS));
   };
 
   const refreshCredentials = async (force = false) => {
@@ -297,7 +307,7 @@ export async function runTerminalClient(options) {
           return false;
         }
         if (!res.ok) {
-          armRefreshTimer(REFRESH_RETRY_MS);
+          armRefreshTimer(nowFn() + REFRESH_RETRY_MS);
           return false;
         }
         const data = await res.json();
@@ -306,10 +316,10 @@ export async function runTerminalClient(options) {
         if (typeof data?.proxyToken === 'string' && data.proxyToken) proxyToken = data.proxyToken;
         if (typeof data?.expiresAt === 'number' && Number.isFinite(data.expiresAt)) expiresAt = data.expiresAt;
         if (typeof data?.clientAgent === 'string' && data.clientAgent) clientAgent = data.clientAgent;
-        armRefreshTimer();
+        armRefreshTimer(data?.refreshAt);
         return true;
       } catch {
-        if (!closing) armRefreshTimer(REFRESH_RETRY_MS);
+        if (!closing) armRefreshTimer(nowFn() + REFRESH_RETRY_MS);
         return false;
       }
     })();
@@ -449,6 +459,7 @@ export async function runTerminalClient(options) {
     proxyToken = String(info?.proxyToken ?? '');
     expiresAt = Number(info?.expiresAt ?? 0);
     refreshSecret = String(info?.refreshSecret ?? '');
+    exitMarker = String(info?.exitMarker ?? '');
     clientAgent = typeof info?.clientAgent === 'string' && info.clientAgent ? info.clientAgent : 'vscode';
     label = typeof info?.label === 'string' && info.label ? info.label : 'Colab';
     if (!wsUrl || !proxyToken || !refreshSecret || !Number.isFinite(expiresAt)) {

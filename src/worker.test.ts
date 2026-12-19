@@ -1,9 +1,11 @@
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { mkdir, mkdtemp, rm, rmdir, unlink, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { mkdir, mkdtemp, readdir, readFile, rm, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { JsonValue, OrcaWorkerApi, PanelRequestContext } from 'orca/worker';
 import { assert, describe, mockHost, mountWorker, test } from 'orca/testing';
 import {
   BUILTIN_OAUTH_CONFIG,
@@ -36,13 +38,29 @@ import {
   verifyOrReleaseAssignment,
   type ListedAssignment,
 } from './colab-runtime.ts';
-import { createWorkerRuntime, deactivate, type TimerHandle, type WorkerDeps } from './worker.ts';
+import { listenLoopback } from './loopback.ts';
+import { autoApplySnapshot, restoreAutoApply, startAutoApply, DEFAULT_RUNTIME } from './auto-apply.ts';
+import { createWorkerRuntime as createRuntime, deactivate, type TimerHandle, type WorkerDeps } from './worker.ts';
 // @ts-expect-error -- pure JS ESM module loaded directly by Node 24
 import { runTerminalClient } from './terminal-client.mjs';
 
 import { createSessionStore } from './colab-session.ts';
 // @ts-expect-error -- use the same ESM bundle that is installed on the host.
 import { main as runSkill } from '../skills/colab-skill/scripts/colab.mjs';
+
+// A normal activation deploys into the real Orca home. Keep every worker fixture isolated.
+const createWorkerRuntime = (deps: WorkerDeps = {}) =>
+  createRuntime({ installSkill: async () => ({}), ...deps });
+
+// Orca's test client does not expose the caller's AbortSignal. Keep its
+// normal request dispatch, replacing only the signal for the requested method.
+function withSignal(runtime: ReturnType<typeof createWorkerRuntime>, method: string, source: { signal?: AbortSignal }) {
+  return (orca: OrcaWorkerApi) => {
+    const handle = (name: string, fn: (input: JsonValue | undefined, ctx: PanelRequestContext) => unknown) =>
+      orca.panels.handle(name, (input, ctx) => fn(input, name === method && source.signal ? { ...ctx, signal: source.signal } : ctx));
+    return runtime(Object.create(orca, { panels: { value: { ...orca.panels, handle } } }));
+  };
+}
 
 function xssiJson(value: unknown, status = 200): Response {
   return new Response(`)]}'\n${JSON.stringify(value)}`, {
@@ -59,7 +77,7 @@ function makeSignedInHost(options: {
   email?: string;
   includeProfile?: boolean;
   profileScopes?: string[];
-  storage?: Record<string, unknown>;
+  storage?: Record<string, JsonValue>;
 } = {}) {
   const scope = options.scope ?? 'openid email https://www.googleapis.com/auth/colaboratory';
   const tokenPayload: Record<string, unknown> = {
@@ -74,7 +92,7 @@ function makeSignedInHost(options: {
   } else {
     tokenPayload.refreshToken = 'live-refresh-token';
   }
-  const storage: Record<string, unknown> = { ...(options.storage ?? {}) };
+  const storage: Record<string, JsonValue> = { ...(options.storage ?? {}) };
   if (options.includeProfile !== false) {
     storage['colab.auth.profile'] = {
       email: options.email ?? 'pro-user@example.com',
@@ -85,7 +103,7 @@ function makeSignedInHost(options: {
   }
   return mockHost({
     secrets: { 'colab.oauth.tokens': JSON.stringify(tokenPayload) },
-    storage: storage as Record<string, never>,
+    storage,
   });
 }
 
@@ -1380,7 +1398,7 @@ describe('colab worker handlers', () => {
     } finally { await worker.deactivate(); }
   });
 
-  test('Harness installs on demand, selects exact IDs, and never copies names or credentials', async () => {
+  test('Harness installs at startup, rechecks on demand, selects exact IDs, and never copies names or credentials', async () => {
     const host = makeSignedInHost({
       storage: { 'colab.runtimeAliases.v1': { 'm-a': 'alias injected text' } },
     });
@@ -1409,7 +1427,7 @@ describe('colab worker handlers', () => {
       for (const invalid of ['relative', '/a/../b', '/bad\nlogin', '/x\u2028new', 'C:\\project']) {
         assert.equal((await request('m-a', 'zh', invalid)).code, 'invalid_cwd');
       }
-      assert.equal(installs, 0);
+      assert.equal(installs, 1);
       const zh = (await request('m-a')).prompt ?? '';
       const en = (await request('m-b', 'en', '  ')).prompt ?? '';
       assert.ok(zh.includes('m-a') && !zh.includes('m-b') && zh.includes('容器'));
@@ -1517,6 +1535,94 @@ describe('colab worker handlers', () => {
     } finally {
       await worker.deactivate();
     }
+  });
+
+  test('cancelling while the OAuth listener opens closes it and never advertises its URL', async () => {
+    let ready!: () => void, start!: () => void, closed = 0;
+    const starting = new Promise<void>(resolve => { start = resolve; });
+    const worker = await mountWorker({
+      default: createWorkerRuntime({
+        startLoopback: async () => {
+          start();
+          await new Promise<void>(resolve => { ready = resolve; });
+          let cancel!: (error: Error) => void;
+          return {
+            port: 43212, redirectUri: 'http://127.0.0.1:43212',
+            waitForCallback: new Promise((_, reject) => { cancel = reject; }),
+            close: async () => { closed++; cancel(new Error('OAuth sign-in cancelled')); },
+          };
+        },
+      }), deactivate,
+    }, { host: mockHost() });
+    try {
+      const pending = worker.request('colab.auth.start');
+      await starting;
+      await worker.request('colab.auth.cancel');
+      ready();
+      assert.deepEqual(await pending, { ok: false, code: 'cancelled' });
+      assert.equal(closed, 1);
+      const boot = await worker.request('colab.bootstrap', { fast: true }) as { pendingAuthUrl: string | null };
+      assert.equal(boot.pendingAuthUrl, null);
+      assert.equal(worker.posts.some(p => p.event === 'colab.auth.changed'), false);
+    } finally { await worker.deactivate(); }
+  });
+
+  test('sign-out wins over the delayed runtime lookup of an OAuth callback', async () => {
+    let signIn!: (result: { code: string }) => void;
+    let finishList!: (response: Response) => void;
+    const worker = await mountWorker({
+      default: createWorkerRuntime({
+        startLoopback: async () => ({
+          port: 43212, redirectUri: 'http://127.0.0.1:43212',
+          waitForCallback: new Promise(resolve => { signIn = resolve; }), close: async () => {},
+        }),
+        fetchFn: async input => {
+          const url = String(input);
+          if (url.includes('/token')) return Response.json({ access_token: 'mock', expires_in: 3600 });
+          if (url.includes('userinfo')) return Response.json({ email: 'demo@example.invalid' });
+          if (url.includes('/assignments')) return new Promise(resolve => { finishList = resolve; });
+          return xssiJson({});
+        },
+      }), deactivate,
+    }, { host: mockHost() });
+    try {
+      await worker.request('colab.bootstrap', { fast: true });
+      await worker.request('colab.auth.start');
+      signIn({ code: 'only-for-test' });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(typeof finishList, 'function');
+      await worker.request('colab.auth.signout');
+      finishList(xssiJson({ assignments: [{ endpoint: 'm-late' }] }));
+      await new Promise(resolve => setImmediate(resolve));
+      const events = worker.posts.filter(p => p.event === 'colab.auth.changed');
+      assert.deepEqual(events.map(p => (p.payload as { signedIn: boolean }).signedIn), [false]);
+      const state = await worker.request('colab.bootstrap', { fast: true }) as { signedIn: boolean; runtimes: unknown[] };
+      assert.equal(state.signedIn, false);
+      assert.deepEqual(state.runtimes, []);
+    } finally { await worker.deactivate(); }
+  });
+
+  test('a failed startup deployment is retried on demand without exposing the filesystem error', async () => {
+    let calls = 0;
+    const host = makeSignedInHost();
+    const worker = await mountWorker({
+      default: createWorkerRuntime({
+        installSkill: async () => {
+          if (++calls === 1) throw new Error('private path');
+          return { 'SKILL.md': 'ok' };
+        },
+        fetchFn: async input => String(input).includes('/assignments')
+          ? xssiJson({ assignments: [{ endpoint: 'm-skill', accelerator: 'NONE' }] }) : xssiJson({}),
+      }), deactivate,
+    }, { host });
+    try {
+      await worker.request('colab.runtimes.list');
+      assert.equal(calls, 1);
+      const result = await worker.request('colab.harness.prompt', { id: 'm-skill', lang: 'zh' }) as { ok: boolean };
+      assert.equal(result.ok, true);
+      assert.equal(calls, 2);
+      assert.equal(JSON.stringify(result).includes('private path'), false);
+    } finally { await worker.deactivate(); }
   });
 
   test('auth flow exchanges code, emits runtimes on auth.changed, and sign-out clears caches', async () => {
@@ -2062,12 +2168,16 @@ describe('colab worker handlers', () => {
       assert.equal(resourceCalls, callsBeforeUntrusted);
       assert.match(untrustedRes.resources['m-1'].error ?? '', /untrusted/i);
 
-      // Proactive refresh when <= 5 min to expiry.
+      // A two-minute credential is refreshed at its midpoint, not on every poll.
       proxyUrlHost = '8080-m-1.prod.colab.dev';
       proxyTtl = 120; // 2 min
       await worker.request('colab.runtimes.list');
       assert.equal(assignmentsCalls, 5);
       proxyTtl = 3600;
+      now += 59_999;
+      await worker.request('colab.runtimes.resources', { ids: ['m-1'] });
+      assert.equal(assignmentsCalls, 5);
+      now++;
       await worker.request('colab.runtimes.resources', { ids: ['m-1'] });
       assert.equal(assignmentsCalls, 6);
 
@@ -2099,11 +2209,43 @@ describe('colab worker handlers', () => {
     }
   });
 
+  test('a delayed 401 from a resource poll cannot refresh an old account after sign-out', async () => {
+    let reply!: (res: Response) => void;
+    let lists = 0;
+    const host = makeSignedInHost();
+    const worker = await mountWorker({
+      default: createWorkerRuntime({ fetchFn: async input => {
+        const path = new URL(String(input)).pathname;
+        if (path.endsWith('/assignments')) {
+          lists++;
+          return xssiJson({ assignments: [{ endpoint: 'm-old', runtimeProxyInfo: {
+            url: 'https://8080-m-old.prod.colab.dev', token: 'mock-proxy', tokenExpiresInSeconds: 3600,
+          } }] });
+        }
+        if (path.endsWith('/api/colab/resources')) return new Promise(resolve => { reply = resolve; });
+        return xssiJson([]);
+      } }), deactivate,
+    }, { host });
+    try {
+      await worker.request('colab.runtimes.list');
+      const pending = worker.request('colab.runtimes.resources', { ids: ['m-old'] });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(typeof reply, 'function');
+      await worker.request('colab.auth.signout');
+      reply(new Response(null, { status: 401 }));
+      assert.deepEqual((await pending as { resources: unknown }).resources, {});
+      assert.equal(lists, 1);
+      const boot = await worker.request('colab.bootstrap', { fast: true }) as { runtimes: unknown[] };
+      assert.deepEqual(boot.runtimes, []);
+    } finally { await worker.deactivate(); }
+  });
+
   test('runtimes.restart RPC handles 403 single refresh, vanished endpoint, 0 kernels, and list prunes firstSeenAt', async () => {
     let now = 1_700_000_000_000;
     let active = ['m-1'];
     let proxyVersion = 1;
     let force403Once = true;
+    let firstKernelRestarts = 0;
     let kernels: Array<{ id: string; name: string }> = [{ id: 'k-1', name: 'python3' }];
     let assignmentsCalls = 0;
 
@@ -2140,7 +2282,9 @@ describe('colab worker handlers', () => {
               }
               return xssiJson(kernels);
             }
+            if (url.endsWith('/api/kernels/k-2/restart')) return new Response(null, { status: 403 });
             if (url.endsWith('/api/kernels/k-1/restart') && method === 'POST') {
+              firstKernelRestarts++;
               return new Response(JSON.stringify({ id: 'k-1' }), { status: 200 });
             }
             return new Response('', { status: 404 });
@@ -2176,6 +2320,16 @@ describe('colab worker handlers', () => {
       assert.equal(restartOk.failedCount, 0);
       assert.equal('status' in restartOk, false);
       assertNoUndefinedValues(restartOk);
+      // An auth error on the second kernel must not replay the first restart.
+      kernels.push({ id: 'k-2', name: 'python3' });
+      const partial = await worker.request('colab.runtimes.restart', { id: 'm-1' }) as {
+        ok: boolean; restartedCount: number; failedCount: number;
+      };
+      assert.equal(partial.ok, false);
+      assert.equal(partial.restartedCount, 1);
+      assert.equal(partial.failedCount, 1);
+      assert.equal(firstKernelRestarts, 2);
+      assert.equal(assignmentsCalls, 3);
 
       // 0 kernels succeeds with expected message.
       kernels = [];
@@ -3920,7 +4074,7 @@ describe('colab worker handlers', () => {
   test('scheduled release sets, caps timer at 60s, cancels, persists, catches up overdue, and handles failures', async () => {
     const baseNow = 1_700_000_000_000;
     const clock = makeFakeClock(baseNow);
-    const storage: Record<string, unknown> = {};
+    const storage: Record<string, JsonValue> = {};
     const host = makeSignedInHost({ expiresAt: baseNow + 3_600_000, storage });
     let unassignMode: 'ok' | '404' | '500' = 'ok';
     const unassigned: string[] = [];
@@ -4034,6 +4188,28 @@ describe('colab worker handlers', () => {
     } finally {
       await worker2.deactivate();
     }
+  });
+
+  test('restored jobs use the same limits, do not expose notebook IDs or repeat in-flight requests', () => {
+    const input = { intervalSec: '1', maxAttempts: 300, hw: 'CPU', highRam: false };
+    const batch = startAutoApply(input, DEFAULT_RUNTIME, 10_000);
+    const state = autoApplySnapshot(batch);
+    assert.equal(batch.jobs.length, 2);
+    assert.equal(state.hw, 'NONE');
+    assert.equal(state.intervalSec, 10);
+    assert.equal(state.maxAttempts, 100);
+    assert.equal('nbh' in state, false);
+    const legacy = restoreAutoApply({ ...state, ...input });
+    assert.equal(legacy?.jobs.length, 1);
+    assert.deepEqual(autoApplySnapshot(legacy), state);
+    const waiting = { ...batch.jobs[1], phase: 'waiting', attempt: 1, nextAttemptAt: 30_000 };
+    const resumed = restoreAutoApply({ jobs: [{ ...batch.jobs[0], phase: 'requesting' }, waiting, waiting] });
+    assert.equal(resumed?.jobs.length, 1);
+    assert.equal(resumed?.jobs[0].startAt, null);
+    assert.equal(resumed?.jobs[0].nbh, waiting.nbh);
+    assert.equal(restoreAutoApply({ ...waiting, attempt: 100 }), null);
+    const twins = restoreAutoApply({ jobs: [waiting, waiting] });
+    assert.notEqual(twins?.jobs[0].nbh, twins?.jobs[1].nbh);
   });
 
   test('scheduled auto-apply supports immediate retry, scheduled start, grace catch-up, expiry >5m, stop, and signout clear', async () => {
@@ -4212,6 +4388,86 @@ describe('colab worker handlers', () => {
     }
   });
 
+  test('failed persistence blocks execution and retries cancellation across restart', async () => {
+    const now = 1_700_000_000_000;
+    const clock = makeFakeClock(now);
+    const script = { id: 'stop', runtimeId: 'm-persist', source: 'remote', command: 'train.py',
+      path: 'content/train.py', startAt: now + 5_000, release: true, phase: 'scheduled' };
+    const host = makeSignedInHost({ expiresAt: now + 3_600_000, storage: { 'colab.scriptTasks.v1': [script] } });
+    let mode = 'ok', requests = 0;
+    const mount = () => mountWorker({
+      default: orca => {
+        const storage = { ...orca.storage };
+        storage.set = async (key, value) => {
+          if (mode === 'blocked') throw new Error('write unavailable');
+          return orca.storage.set(key, value);
+        };
+        storage.delete = async key => {
+          if (mode !== 'ok') throw new Error('delete unavailable');
+          return orca.storage.delete(key);
+        };
+        return createWorkerRuntime({ ...clock, fetchFn: async () => {
+          requests++;
+          return new Response(null, { status: 503 });
+        } })(Object.create(orca, { storage: { value: storage } }));
+      },
+      deactivate,
+    }, { host });
+    let worker = await mount();
+    const id = 'm-persist';
+    const check = async (expected: boolean) => {
+      const state = await worker.request('colab.bootstrap', { fast: true }) as {
+        scheduledReleases: Record<string, number>; autoApply: { active: boolean };
+      };
+      assert.equal(!!state.scheduledReleases[id], expected);
+      assert.equal(state.autoApply.active, expected);
+    };
+    const configure = async (delay: number, expected: boolean) => {
+      const when = clock.nowFn() + delay;
+      const release = await worker.request('colab.schedule.release.set', { id, releaseAt: when });
+      const start = await worker.request('colab.schedule.autoApply.start', { hw: 'T4', startAt: when });
+      for (const result of [release, start]) assert.equal((result as { ok: boolean }).ok, expected);
+    };
+    try {
+      await check(false);
+      mode = 'blocked';
+      const tasks = async () => (await worker.request('colab.bootstrap', { fast: true }) as { scriptTasks: unknown[] }).scriptTasks;
+      assert.equal((await tasks()).length, 1);
+      const cancelled = await worker.request('colab.scripts.cancel', { id: script.id }) as { ok: boolean; code: string };
+      assert.equal(cancelled.ok, false);
+      assert.equal(cancelled.code, 'storage_failed');
+      assert.deepEqual(await tasks(), []);
+      await configure(50_000, false);
+      const immediate = await worker.request('colab.schedule.autoApply.start', { hw: 'T4' }) as { ok: boolean };
+      assert.equal(immediate.ok, false);
+      await check(false);
+      mode = 'ok';
+      await configure(50_000, true);
+      await check(true);
+      mode = 'blocked';
+      for (const op of ['release.clear', 'autoApply.stop']) {
+        const result = await worker.request('colab.schedule.' + op, { id }) as { ok: boolean; code: string };
+        assert.equal(result.ok, false);
+        assert.equal(result.code, 'storage_failed');
+      }
+      await check(false);
+      mode = 'delete-only-failure';
+      clock.setNow(now + 10_000);
+      await clock.flushDue();
+      await worker.deactivate();
+      worker = await mount();
+      await check(false);
+      assert.deepEqual(await tasks(), []);
+      mode = 'ok';
+      await configure(1_000, true);
+      mode = 'blocked';
+      clock.setNow(now + 11_000);
+      await clock.flushDue();
+      await check(false);
+      assert.equal(requests, 0, 'no assignment or release until the in-flight state is durable');
+    } finally { await worker.deactivate(); }
+  });
+
   async function parallelApplyFixture(maxAttempts = 3) {
     const now = 1_700_000_000_000;
     const clock = makeFakeClock(now);
@@ -4219,8 +4475,8 @@ describe('colab worker handlers', () => {
     type Pending = { nbh: string; signal: AbortSignal; reply: (response: Response) => void };
     const posts: Pending[] = [];
     const checks: Pending[] = [];
-    const releases: string[] = [];
-    const control = { holdList: false, listed: [] as string[], preflights: 0 };
+    const releases: string[] = [], releaseChecks: Pending[] = [];
+    const control = { holdList: false, holdRelease: false, listed: [] as string[], preflights: 0, recovered: '' };
     const spec = (endpoint: string) => ({ endpoint, accelerator: 'T4', variant: 1, machineShape: 0 });
     const fetchFn = async (input: string | URL | Request, init?: RequestInit) => {
       const url = new URL(input instanceof Request ? input.url : String(input));
@@ -4231,13 +4487,20 @@ describe('colab worker handlers', () => {
       if (url.pathname.endsWith('/assign')) {
         if (init?.method === 'POST') return hold(posts);
         control.preflights++;
+        if (control.recovered && url.searchParams.get('nbh') === posts[0]?.nbh) {
+          return xssiJson({ ...spec(control.recovered), accelerator: 'NONE', variant: 0 });
+        }
         return xssiJson({ token: 'xsrf' });
       }
       if (url.pathname.endsWith('/assignments')) {
         if (control.holdList) return hold(checks);
         return xssiJson({ assignments: control.listed.map(spec) });
       }
-      if (url.pathname.includes('/unassign/')) releases.push(url.pathname);
+      if (url.pathname.includes('/unassign/')) {
+        releases.push(init?.method ?? 'GET');
+        if (init?.method === 'POST') return new Response(null, { status: 204 });
+        return control.holdRelease ? hold(releaseChecks) : xssiJson({ token: 'xsrf' });
+      }
       return xssiJson({ currentBalance: 10, assignmentsCount: control.listed.length });
     };
     const mount = () => mountWorker({
@@ -4248,6 +4511,8 @@ describe('colab worker handlers', () => {
     const snapshot = () => worker.request('colab.bootstrap', { fast: true }) as Promise<{
       autoApply: { active: boolean; phase: string; attempt: number; nextAttemptAt: number | null };
       runtimes: { id: string }[];
+      scheduledReleases: Record<string, number>;
+      scheduleNotice?: { outcome: string; released?: boolean };
     }>;
     const settle = () => new Promise<void>(resolve => setImmediate(resolve));
     const start = async () => {
@@ -4270,8 +4535,132 @@ describe('colab worker handlers', () => {
       await settle();
     };
     await snapshot();
-    return { now, control, posts, checks, releases, spec, start, stop, tick, settle, snapshot, restart, close: () => worker.deactivate() };
+    return { get worker() { return worker; }, now, control, posts, checks, releaseChecks, releases, spec, start, stop, tick, settle, snapshot, restart, close: () => worker.deactivate() };
   }
+
+  test('a pending release timer cannot reappear after its runtime vanished during a write', async () => {
+    let unblock!: () => void;
+    let listed = true;
+    const id = 'm-disappearing', key = 'colab.scheduledReleases.v1';
+    const host = makeSignedInHost();
+    const worker = await mountWorker({
+      default: orca => {
+        const storage = { ...orca.storage };
+        storage.set = async (name, value) => {
+          if (name === key && value) await new Promise<void>(resolve => { unblock = resolve; });
+          await orca.storage.set(name, value);
+        };
+        return createWorkerRuntime({ fetchFn: async url => String(url).includes('/assignments')
+          ? xssiJson({ assignments: listed ? [{ endpoint: id }] : [] }) : xssiJson({}) })(
+          Object.create(orca, { storage: { value: storage } }));
+      }, deactivate,
+    }, { host });
+    try {
+      await worker.request('colab.runtimes.list');
+      const pending = worker.request('colab.schedule.release.set', { id, releaseAt: Date.now() + 60_000 });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(typeof unblock, 'function');
+      listed = false;
+      await worker.request('colab.runtimes.list');
+      unblock();
+      assert.equal((await pending as { ok: boolean }).ok, false);
+      const state = await worker.request('colab.bootstrap', { fast: true }) as { scheduledReleases: unknown };
+      assert.deepEqual(state.scheduledReleases, {});
+      assert.ok(!host.data().storage[key]);
+    } finally { await worker.deactivate(); }
+  });
+
+  test('a delayed full bootstrap does not return the old profile or runtimes after sign-out', async () => {
+    const f = await parallelApplyFixture(1);
+    try {
+      f.control.holdList = true;
+      const pending = f.worker.request('colab.bootstrap');
+      await f.settle();
+      assert.equal(f.checks.length, 1);
+      await f.worker.request('colab.auth.signout');
+      f.checks[0].reply(xssiJson({ assignments: [f.spec('m-old')] }));
+      const boot = await pending as {
+        signedIn: boolean; profile: unknown; account: unknown; runtimes: unknown[]; scriptTasks: unknown[];
+      };
+      assert.equal(boot.signedIn, false);
+      assert.equal(boot.profile, null);
+      assert.equal(boot.account, null);
+      assert.deepEqual(boot.runtimes, []);
+      assert.deepEqual(boot.scriptTasks, []);
+    } finally { await f.close(); }
+  });
+
+  test('a late list response cannot remove newly assigned runtimes or their timers', async () => {
+    const f = await parallelApplyFixture(1);
+    try {
+      f.control.holdList = true;
+      const stale = f.worker.request('colab.runtimes.list');
+      await f.settle();
+      assert.equal(f.checks.length, 1);
+      f.control.holdList = false;
+      await f.start();
+      const id = 'm-new';
+      f.control.listed = [id];
+      f.posts[0].reply(xssiJson(f.spec(id)));
+      f.posts[1].reply(new Response(null, { status: 412 }));
+      await f.settle();
+      const releaseAt = f.now + 60_000;
+      await f.worker.request('colab.schedule.release.set', { id, releaseAt });
+      f.checks[0].reply(xssiJson({ assignments: [] }));
+      const reply = await stale as { runtimes: { id: string }[] };
+      assert.deepEqual(reply.runtimes.map(item => item.id), [id]);
+      assert.deepEqual((await f.snapshot()).scheduledReleases, { [id]: releaseAt });
+      await f.restart();
+      assert.deepEqual((await f.snapshot()).scheduledReleases, { [id]: releaseAt });
+    } finally { await f.close(); }
+  });
+
+  test('retrying an ambiguous assignment never releases an already visible runtime on mismatch', async () => {
+    const f = await parallelApplyFixture(2);
+    try {
+      await f.start();
+      const id = 'm-already-used';
+      f.control.listed = [id];
+      f.posts[0].reply(new Response(null, { status: 503 }));
+      f.posts[1].reply(new Response(null, { status: 412 }));
+      await f.settle();
+      assert.equal((await f.snapshot()).autoApply.phase, 'waiting');
+      f.control.recovered = id;
+      await f.worker.request('colab.schedule.release.set', { id, releaseAt: f.now + 60_000 });
+      await f.tick(10_000);
+      assert.equal((await f.snapshot()).autoApply.active, false);
+      assert.equal(f.posts.length, 2);
+      assert.deepEqual(f.releases, []);
+      assert.equal((await f.snapshot()).scheduledReleases[id], f.now + 60_000);
+      assert.equal((await f.snapshot()).scheduleNotice?.released, false);
+    } finally { await f.close(); }
+  });
+
+  test('mismatch cleanup rechecks runtime use after its preflight and reports the actual release outcome', async () => {
+    for (const taken of [false, true]) {
+      const f = await parallelApplyFixture(1);
+      try {
+        f.control.holdRelease = true;
+        await f.start();
+        f.posts[1].reply(new Response(null, { status: 412 }));
+        await f.settle();
+        const id = 'm-candidate';
+        f.posts[0].reply(xssiJson({ ...f.spec(id), accelerator: 'A100' }));
+        await f.settle();
+        assert.deepEqual(f.releases, ['GET']);
+        if (taken) {
+          f.control.listed = [id];
+          await f.worker.request('colab.runtimes.list');
+        }
+        f.releaseChecks[0].reply(xssiJson({ token: 'xsrf' }));
+        await f.settle();
+        assert.deepEqual(f.releases, taken ? ['GET'] : ['GET', 'POST']);
+        const state = await f.snapshot();
+        assert.equal(state.scheduleNotice?.outcome, 'mismatch');
+        assert.equal(state.scheduleNotice?.released, !taken);
+      } finally { await f.close(); }
+    }
+  });
 
   test('two simultaneous assignments track distinct notebooks, resume only the unfinished job and count each endpoint once', async () => {
     const f = await parallelApplyFixture();
@@ -4392,6 +4781,8 @@ describe('colab worker handlers', () => {
     const host = makeSignedInHost({ expiresAt: now + 3600_000 });
     const terminals: string[] = [];
     const uploads: Array<{ path: string; content: string }> = [];
+    const copies = new Map<string, string>();
+    const deleted: string[] = [];
     const released: string[] = [];
     const starts: string[] = [];
     const sockets: ScriptKernel[] = [];
@@ -4461,7 +4852,7 @@ describe('colab worker handlers', () => {
     const sent: Array<{ terminalId: string; text: string; enter?: boolean }> = [];
     const focused: string[] = [];
     const lists: string[] = [];
-    const controls = { reject: false };
+    const controls: { reject: boolean; signal?: AbortSignal; uploading?: (signal?: AbortSignal | null) => void } = { reject: false };
     host.respond('terminal.list', ({ workspaceId }: { workspaceId: string }) => {
       lists.push(workspaceId);
       return { terminals: [...live].map(([id, title]) => ({ id, title })), truncated: false };
@@ -4496,14 +4887,29 @@ describe('colab worker handlers', () => {
       if (path.includes('/unassign/')) {
         if (init?.method !== 'POST') return xssiJson({ token: 'xsrf' });
         released.push(path.split('/').pop()!);
-        return new Response('ok');
+        return new Response(null, { status: 204 });
       }
       if (path === '/api/kernels') return Response.json([{ id: 'python-kernel', execution_state: 'idle' }]);
       if (path.includes('/api/contents/')) {
+        const name = path.slice('/api/contents/'.length);
         if (init?.method === 'PUT') {
-          uploads.push(JSON.parse(String(init.body)));
+          const file = JSON.parse(String(init.body));
+          uploads.push(file);
+          copies.set(name, file.content);
+          controls.uploading?.(init.signal);
           if (uploadMs) clock.setNow(clock.nowFn() + uploadMs);
           return new Response('{}');
+        }
+        if (name.startsWith('content/orca-')) {
+          if (init?.method === 'DELETE') {
+            deleted.push(name);
+            copies.delete(name);
+            return new Response(null, { status: 204 });
+          }
+          const content = copies.get(name);
+          if (!content) return new Response(null, { status: 404 });
+          return Response.json({ type: 'file', format: 'base64', name: name.split('/').at(-1), path: name,
+            size: Buffer.byteLength(content, 'base64'), content: url.searchParams.get('content') === '0' ? null : content });
         }
         if (path === '/api/contents/content/drive/MyDrive') {
           return Response.json({ type: 'directory', content: [
@@ -4516,8 +4922,10 @@ describe('colab worker handlers', () => {
       if (path.endsWith('/ccu-info')) return xssiJson({ currentBalance: 50, assignmentsCount: 2 });
       return new Response('ok');
     };
-    const mount = () => mountWorker({
-      default: createWorkerRuntime({ fetchFn, pickLocalScript, WebSocketImpl: ScriptKernel, nowFn: clock.nowFn, setTimeoutFn: clock.setTimeoutFn, clearTimeoutFn: clock.clearTimeoutFn }),
+    const mount = (terminalExitDir?: string) => mountWorker({
+      default: withSignal(createWorkerRuntime({
+        ...clock, fetchFn, pickLocalScript, terminalExitDir, WebSocketImpl: ScriptKernel,
+      }), 'colab.scripts.schedule', controls),
       deactivate,
     }, { host });
     const advance = async (delta: number) => {
@@ -4562,7 +4970,7 @@ describe('colab worker handlers', () => {
       return { base, ticket, socket, argv, events, output, wsUrl: socket.url, report, finish, closeDisplay: () => response.body!.cancel() };
     };
     const remote = { id: 'one', runtimeId: 'm-python', source: 'remote', command: 'python /content/train.py', startAt: now + 10_000, release: true };
-    return { mount, advance, now, ticketFor, waitForKernel, claim, remote, uploads, released, starts, terminals, commands, live, sent, lists, focused, controls };
+    return { mount, advance, now, ticketFor, waitForKernel, claim, remote, uploads, deleted, copies, released, starts, terminals, commands, live, sent, lists, focused, controls };
   }
 
   test('explicit local paths are checked on each run and timers use only the uploaded copy', async () => {
@@ -4915,6 +5323,34 @@ describe('colab worker handlers', () => {
     } finally { await worker.deactivate(); }
   });
 
+  test('a late successful upload after the panel cancels cannot schedule, launch, or release anything', async () => {
+    const f = scriptFixture(31_000);
+    const worker = await f.mount();
+    try {
+      const controller = new AbortController();
+      f.controls.signal = controller.signal;
+      let linked = false;
+      f.controls.uploading = signal => {
+        controller.abort();
+        linked = signal?.aborted === true;
+      };
+      await worker.request('colab.bootstrap');
+      const result = await worker.request('colab.scripts.schedule', {
+        ...f.remote, startAt: f.now + 60_000, source: 'local', fileName: 'test.py', content: 'YWJj', command: 'python test.py',
+      }) as { ok: boolean; code: string };
+      assert.equal(result.ok, false);
+      assert.equal(result.code, 'cancelled');
+      assert.equal(linked, true);
+      await new Promise(resolve => setImmediate(resolve));
+      await f.advance(80_000);
+      const state = await worker.request('colab.bootstrap', { fast: true }) as { scriptTasks: unknown[] };
+      assert.deepEqual(state.scriptTasks, []);
+      assert.deepEqual(f.deleted, [f.uploads[0].path]);
+      assert.deepEqual(f.terminals, []);
+      assert.deepEqual(f.released, []);
+    } finally { await worker.deactivate(); }
+  });
+
   test('past Python times are silently skipped, including a deadline passed during upload', async () => {
     const f = scriptFixture(2000);
     const worker = await f.mount();
@@ -4927,11 +5363,43 @@ describe('colab worker handlers', () => {
       }
       assert.equal(f.uploads.length, 1);
       await f.advance(30_000);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(f.deleted, [f.uploads[0].path]);
       const state = await worker.request('colab.bootstrap', { fast: true }) as { scriptTasks: unknown[] };
       assert.deepEqual(state.scriptTasks, []);
       assert.deepEqual(f.terminals, []);
       assert.deepEqual(f.released, []);
       assert.deepEqual(f.starts, []);
+    } finally { await worker.deactivate(); }
+  });
+
+  test('only owned, unchanged local copies are cleaned after cancellation or a confirmed exit', async () => {
+    const f = scriptFixture();
+    let worker = await f.mount();
+    const local = { ...f.remote, source: 'local', release: false, command: 'python train.py', fileName: 'train.py', content: 'YWJj' };
+    try {
+      await worker.request('colab.bootstrap');
+      const response = await worker.request('colab.scripts.schedule', local);
+      assert.equal(JSON.stringify(response).includes('uploadHash'), false);
+      await worker.deactivate();
+      worker = await f.mount();
+      await worker.request('colab.bootstrap', { fast: true });
+      await worker.request('colab.scripts.cancel', { id: local.id });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(f.deleted, [f.uploads[0].path]);
+
+      for (const [index, code] of [0, 1, 0, null].entries()) {
+        await worker.request('colab.scripts.schedule', { ...local, startAt: null });
+        const run = await f.claim(index);
+        const path = f.uploads[index + 1].path;
+        assert.ok(f.copies.has(path));
+        if (index === 2) f.copies.set(path, 'ZGVm');
+        await run.report(code);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(f.copies.has(path), index >= 2);
+      }
+      assert.deepEqual(f.deleted, f.uploads.slice(0, 3).map(item => item.path));
+      assert.deepEqual(f.released, []);
     } finally { await worker.deactivate(); }
   });
 
@@ -5421,6 +5889,73 @@ describe('colab worker handlers', () => {
     } finally { await worker.deactivate(); }
   });
 
+  test('the terminal and OAuth listener retries ports rejected by fetch and stops after bounded failures', async () => {
+    const server = createServer();
+    const ports = [6000, 6667, 10080, 49001];
+    server.address = () => ({ address: '127.0.0.1', family: 'IPv4', port: ports.shift() ?? 6000 });
+    try {
+      assert.equal(await listenLoopback(server), 49001);
+      await new Promise<void>(done => server.close(() => done()));
+      await assert.rejects(listenLoopback(server), /fetch-compatible/);
+      assert.equal(server.listening, false);
+    } finally {
+      if (server.listening) server.close();
+    }
+  });
+
+  class IdleTerminalSocket extends EventEmitter {
+    addEventListener = this.on;
+    readyState = 1;
+    close() { this.readyState = 3; }
+  }
+
+  test('a reloaded worker only reconnects after its own client returns stdin, consuming the exit marker once', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orca-terminal-test-'));
+    const f = scriptFixture();
+    let worker = await f.mount(dir);
+    const open = () => worker.request('colab.runtimes.openTerminal', { id: 'm-python' });
+    const stdin = new EventEmitter();
+    let readersAtExit: number | undefined;
+    try {
+      await worker.request('colab.bootstrap');
+      await open();
+      await runTerminalClient({
+        ...f.ticketFor(0), terminalExitDir: dir, stdin, stdout: { write() {} },
+        nowFn: () => f.now, registerSignals: false, onExit() {}, WebSocketImpl: IdleTerminalSocket,
+        fetchFn: async (url: string, init: RequestInit) => {
+          if (url.endsWith('/claim')) return fetch(url, init);
+          readersAtExit = stdin.listenerCount('data');
+          throw new Error('worker stopped');
+        },
+      });
+      await worker.deactivate();
+      worker = await f.mount(dir);
+      await worker.request('colab.bootstrap');
+      await open();
+      assert.equal(stdin.listenerCount('data'), 1);
+      assert.equal(f.sent.length, 0);
+      stdin.emit('end');
+      assert.equal(readersAtExit, 0);
+      let files: string[] = [];
+      for (let i = 0; !files.length && i < 30; i++) files = await readdir(dir);
+      assert.equal(files.length, 1);
+      assert.match(files[0], /^orca-colab-plugin-[\w-]{32}\.exit$/);
+      const marker = join(dir, files[0]);
+      assert.equal((await readFile(marker)).length, 0);
+      await Promise.all([open(), open()]);
+      assert.equal(f.sent.length, 1);
+      assert.equal(f.terminals.length, 1);
+      assert.deepEqual(await readdir(dir), []);
+      await writeFile(marker, '');
+      await open();
+      assert.equal(f.sent.length, 1, 'a previous launch cannot authorize another send');
+    } finally {
+      stdin.emit('end');
+      await worker.deactivate();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test('openTerminal picks local workspace, reuses terminal, hides secrets from CLI, and handles /claim & /refresh', async () => {
     const baseNow = 1_700_000_000_000;
     const clock = makeFakeClock(baseNow);
@@ -5450,7 +5985,7 @@ describe('colab worker handlers', () => {
           updatedAt: baseNow,
         },
         'colab.runtimeAliases.v1': { 'm-term-1': '训练机T' },
-      } as Record<string, never>,
+      },
       results: {
         'statusBar.update': { ok: true },
         'workspace.list': () => ({
@@ -5605,7 +6140,7 @@ describe('colab worker handlers', () => {
         if (assignmentCalls === 2) {
           return new Response('unavailable', { status: 503 });
         }
-        const ttl = assignmentCalls === 1 ? 600 : 3600;
+        const ttl = assignmentCalls === 1 ? 600 : assignmentCalls === 3 ? 120 : 0;
         const tok = assignmentCalls === 1 ? 'tok-initial' : 'tok-renewed';
         return xssiJson({
           assignments: [{
@@ -5617,6 +6152,7 @@ describe('colab worker handlers', () => {
           }],
         });
       }
+      if (url.endsWith('/api/colab/resources')) return new Response('', { status: 401 });
       return new Response('ok', { status: 200 });
     };
 
@@ -5641,15 +6177,53 @@ describe('colab worker handlers', () => {
       // +5 min 29s: still waiting for 30s retry.
       clock.setNow(baseNow + 5 * 60_000 + 29_000);
       await clock.flushDue();
+      await worker.request('colab.runtimes.resources', { ids: ['m-ref-1'] });
       assert.equal(assignmentCalls, 2);
 
       // +5 min 30s: retry succeeds with renewed token.
       clock.setNow(baseNow + 5 * 60_000 + 30_000);
       await clock.flushDue();
       assert.equal(assignmentCalls, 3);
+      assert.deepEqual(clock.activeDelays(), [60_000]);
+
+      // Even a provider repeatedly returning an expired token must not spin.
+      clock.setNow(baseNow + 390_000);
+      await clock.flushDue();
+      assert.equal(assignmentCalls, 4);
+      assert.deepEqual(clock.activeDelays(), [10_000]);
+      await worker.request('colab.runtimes.resources', { ids: ['m-ref-1'] });
+      assert.equal(assignmentCalls, 4);
     } finally {
       await worker.deactivate();
     }
+  });
+
+  test('terminal client waits before refreshing short, expired and failed credentials', async () => {
+    const clock = makeFakeClock(0);
+    const stdin = new EventEmitter();
+    let refreshes = 0;
+    await runTerminalClient({
+      ...clock, port: 34567, ticket: 'test', registerSignals: false, stdin,
+      stdout: { write() {} }, onExit() {}, WebSocketImpl: IdleTerminalSocket,
+      fetchFn: async (url: string) => {
+        if (url.endsWith('/claim')) return Response.json({
+          wsUrl: 'wss://example.invalid', expiresAt: 120_000, refreshSecret: 'fake', proxyToken: 'fake',
+        });
+        if (url.endsWith('/terminal-ended')) return Response.json({ ok: true });
+        return ++refreshes === 1 ? Response.json({ expiresAt: 0 }) : new Response('', { status: 503 });
+      },
+    });
+    assert.deepEqual(clock.activeDelays(), [60_000]);
+    clock.setNow(60_000);
+    await clock.flushDue();
+    assert.equal(refreshes, 1);
+    assert.deepEqual(clock.activeDelays(), [10_000]);
+    clock.setNow(70_000);
+    await clock.flushDue();
+    assert.equal(refreshes, 2);
+    assert.deepEqual(clock.activeDelays(), [30_000]);
+    stdin.emit('end');
+    assert.deepEqual(clock.activeDelays(), []);
   });
 
   test('terminal-client sends colab/tty JSON frames, refreshes early, reconnects with new token, and exits cleanly', async () => {
@@ -5965,7 +6539,7 @@ describe('colab worker handlers', () => {
           scopes: ['openid', 'email', 'https://www.googleapis.com/auth/colaboratory'],
           updatedAt: now,
         },
-      } as Record<string, never>,
+      },
       results: {
         'statusBar.update': { ok: true },
         'workspace.list': () => ({ workspaces: [{ id: 'ws-local', kind: 'folder', name: 'local', path: '/tmp', branch: null, hostId: 'local' }], truncated: false }),
@@ -6245,7 +6819,8 @@ describe('colab worker handlers', () => {
       };
       nextContentsHandler = () => jsonRes(rootPayload);
 
-      for (const payload of [{ id: runtimeId }, { id: runtimeId, path: '' }, { id: runtimeId, path: '/' }]) {
+      const roots: Record<string, string>[] = [{ id: runtimeId }, { id: runtimeId, path: '' }, { id: runtimeId, path: '/' }];
+      for (const payload of roots) {
         contentsCalls.length = 0;
         const res = (await worker.request('colab.files.list', payload)) as {
           ok: boolean;
@@ -6752,6 +7327,48 @@ describe('colab worker handlers', () => {
     }
   });
 
+  test('create-only file and directory writes serialize the same destination without blocking a different file', async () => {
+    const id = 'm-files';
+    const names = new Set<string>();
+    const methods: string[] = [];
+    let finish!: () => void;
+    const worker = await mountWorker({
+      default: createWorkerRuntime({
+        fetchFn: async (input, init) => {
+          const path = new URL(String(input)).pathname;
+          if (path.endsWith('/assignments')) return xssiJson({ assignments: [{
+            endpoint: id, accelerator: 'NONE',
+            runtimeProxyInfo: { url: 'https://test.colab.dev', token: 'mock', tokenExpiresInSeconds: 3600 },
+          }] });
+          const name = path.split('/').pop()!;
+          methods.push(init?.method + ' ' + name);
+          if (init?.method === 'GET') {
+            return names.has(name) ? Response.json({ type: 'file' }) : new Response(null, { status: 404 });
+          }
+          if (name === 'same.py' && !names.has(name)) await new Promise<void>(resolve => { finish = resolve; });
+          names.add(name);
+          return Response.json({});
+        },
+      }), deactivate,
+    }, { host: makeSignedInHost() });
+    try {
+      const draft = { id, path: 'same.py', content: 'first', createOnly: true };
+      const first = worker.request('colab.files.write', draft);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(typeof finish, 'function');
+      const second = worker.request('colab.files.write', { ...draft, content: 'second' });
+      const directory = worker.request('colab.files.mkdir', { id, path: 'same.py', createOnly: true });
+      await worker.request('colab.files.write', { ...draft, path: 'other.py' });
+      assert.deepEqual(methods, ['GET same.py', 'PUT same.py', 'GET other.py', 'PUT other.py']);
+      finish();
+      const results = await Promise.all([first, second, directory]) as Array<{ ok: boolean; code?: string }>;
+      assert.deepEqual(results.map(result => result.ok || result.code), [true, 'already_exists', 'already_exists']);
+      assert.equal(methods.filter(value => value === 'PUT same.py').length, 1);
+      await worker.request('colab.files.write', { ...draft, createOnly: false });
+      assert.equal(methods.filter(value => value === 'PUT same.py').length, 2);
+    } finally { finish?.(); await worker.deactivate(); }
+  });
+
   test('colab.files rejects path traversal, injection, and invalid runtime IDs without calling proxy', async () => {
     const now = 1_700_003_100_000;
     const runtimeId = 'm-files-sec';
@@ -6793,7 +7410,7 @@ describe('colab worker handlers', () => {
     try {
       const badPaths = ['../etc/passwd', 'content/../secret', 'a\\b', 'a\0b', '.'];
       for (const bad of badPaths) {
-        const cases: Array<{ method: string; payload: Record<string, unknown>; requireCode: boolean }> = [
+        const cases: Array<{ method: string; payload: Record<string, string>; requireCode: boolean }> = [
           { method: 'colab.files.list', payload: { id: runtimeId, path: bad }, requireCode: false },
           { method: 'colab.files.read', payload: { id: runtimeId, path: bad, mode: 'text' }, requireCode: true },
           { method: 'colab.files.write', payload: { id: runtimeId, path: bad, format: 'text', content: 'x' }, requireCode: false },
@@ -7161,7 +7778,7 @@ describe('colab worker handlers', () => {
     };
 
     let nextDataResponse!: () => Response;
-    let capturedReadHandler: ((input: unknown, ctx?: { signal?: AbortSignal }) => Promise<unknown>) | undefined;
+    const caller: { signal?: AbortSignal } = {};
     const host = makeSignedInHost({ accessToken, expiresAt: now + 86_400_000 });
     const runtime = createWorkerRuntime({
       nowFn: () => now,
@@ -7190,39 +7807,7 @@ describe('colab worker handlers', () => {
         return new Response('', { status: 404 });
       },
     });
-    const worker = await mountWorker(
-      {
-        default: orca => {
-          const panelsProxy = new Proxy(
-            {},
-            {
-              get(_t, pProp) {
-                if (pProp === 'handle') {
-                  return (name: string, fn: (input: unknown, ctx?: { signal?: AbortSignal }) => Promise<unknown>) => {
-                    if (name === 'colab.files.read') capturedReadHandler = fn;
-                    return (orca.panels.handle as (n: string, f: typeof fn) => unknown).call(orca.panels, name, fn);
-                  };
-                }
-                const val = Reflect.get(orca.panels, pProp, orca.panels);
-                return typeof val === 'function' ? val.bind(orca.panels) : val;
-              },
-            }
-          );
-          const wrapped = new Proxy(
-            {},
-            {
-              get(_t, prop) {
-                if (prop === 'panels') return panelsProxy;
-                const val = Reflect.get(orca, prop, orca);
-                return typeof val === 'function' ? val.bind(orca) : val;
-              },
-            }
-          ) as typeof orca;
-          return runtime(wrapped);
-        },
-      },
-      { host }
-    );
+    const worker = await mountWorker({ default: withSignal(runtime, 'colab.files.read', caller), deactivate }, { host });
 
     try {
       // 2a. Emits colab.files.progress when requestId is set; none when omitted.
@@ -7295,17 +7880,16 @@ describe('colab worker handlers', () => {
       assert.deepEqual(await worker.request('colab.files.cancel', { requestId: 'req-dup' }), { ok: true, cancelled: false });
 
       // 2d. ctx.signal abort cancels read handler cleanly (mid-flight and pre-aborted).
-      assert.ok(capturedReadHandler, 'Expected colab.files.read handler to be registered');
-      const preCtx = new AbortController();
-      preCtx.abort();
+      caller.signal = AbortSignal.abort();
       assert.deepEqual(
-        await capturedReadHandler({ id: runtimeId, path: 'a.txt' }, { signal: preCtx.signal }),
+        await worker.request('colab.files.read', { id: runtimeId, path: 'a.txt' }),
         { ok: false, code: 'cancelled', error: 'File read cancelled' }
       );
       const ctxStream = makeControlledResponse();
       nextDataResponse = () => ctxStream.response;
       const ctxAc = new AbortController();
-      const ctxReq = capturedReadHandler({ id: runtimeId, path: 'a.txt', requestId: 'req-ctx' }, { signal: ctxAc.signal });
+      caller.signal = ctxAc.signal;
+      const ctxReq = worker.request('colab.files.read', { id: runtimeId, path: 'a.txt', requestId: 'req-ctx' });
       await ctxStream.stream.started;
       ctxAc.abort();
       assert.deepEqual(await ctxReq, { ok: false, code: 'cancelled', error: 'File read cancelled' });

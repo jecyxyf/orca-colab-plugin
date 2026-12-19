@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import http from 'node:http';
+import { listenLoopback } from './loopback.ts';
 
 export type AuthMode = 'builtin' | 'custom';
 
@@ -185,6 +186,7 @@ export async function startLoopbackAuthServer(options: {
     void close();
   });
 
+  const port = await listenLoopback(server);
   const timer = setTimeout(() => {
     settle({ ok: false, error: new Error('OAuth sign-in timed out') });
     void close();
@@ -204,23 +206,9 @@ export async function startLoopbackAuthServer(options: {
     });
   };
 
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      server.removeListener('error', reject);
-      resolve();
-    });
-  });
-
-  const addr = server.address();
-  if (!addr || typeof addr === 'string') {
-    await close();
-    throw new Error('Failed to bind local OAuth callback port');
-  }
-
   return {
-    port: addr.port,
-    redirectUri: `http://127.0.0.1:${addr.port}`,
+    port,
+    redirectUri: `http://127.0.0.1:${port}`,
     waitForCallback,
     close,
   };

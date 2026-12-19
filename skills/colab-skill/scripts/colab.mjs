@@ -9,6 +9,42 @@ import { promisify } from "node:util";
 // src/colab-oauth.ts
 import { createHash, randomBytes } from "node:crypto";
 import http from "node:http";
+
+// src/loopback.ts
+import { once } from "node:events";
+var BLOCKED_PORTS = /* @__PURE__ */ new Set([
+  1719,
+  1720,
+  1723,
+  2049,
+  3659,
+  4045,
+  4190,
+  5060,
+  5061,
+  6e3,
+  6566,
+  6665,
+  6666,
+  6667,
+  6668,
+  6669,
+  6679,
+  6697,
+  10080
+]);
+async function listenLoopback(server) {
+  for (let attempt = 0; attempt < 8; attempt++) {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const addr = server.address();
+    if (addr && typeof addr !== "string" && addr.port >= 1024 && !BLOCKED_PORTS.has(addr.port)) return addr.port;
+    await new Promise((done) => server.close(() => done()));
+  }
+  throw new Error("Failed to bind a fetch-compatible loopback port");
+}
+
+// src/colab-oauth.ts
 var BUILTIN_OAUTH_CONFIG = {
   clientId: "764086051850-6qr4p6gpi6hn506pt8ejuq83di341hur.apps.googleusercontent.com",
   clientSecret: "d-FL95Q19q7MQmFpd7hHD0Ty"
@@ -105,6 +141,7 @@ async function startLoopbackAuthServer(options) {
     settle({ ok: true, code });
     void close();
   });
+  const port = await listenLoopback(server);
   const timer = setTimeout(() => {
     settle({ ok: false, error: new Error("OAuth sign-in timed out") });
     void close();
@@ -122,21 +159,9 @@ async function startLoopbackAuthServer(options) {
       server.closeAllConnections?.();
     });
   };
-  await new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      server.removeListener("error", reject);
-      resolve();
-    });
-  });
-  const addr = server.address();
-  if (!addr || typeof addr === "string") {
-    await close();
-    throw new Error("Failed to bind local OAuth callback port");
-  }
   return {
-    port: addr.port,
-    redirectUri: `http://127.0.0.1:${addr.port}`,
+    port,
+    redirectUri: `http://127.0.0.1:${port}`,
     waitForCallback,
     close
   };
@@ -641,86 +666,71 @@ async function listAssignments(params) {
     return { ok: false, assignments: [], error: errorMessage(err) };
   }
 }
-async function listKernels(params) {
+async function requestKernel(params, operation) {
   const base = normalizeTrustedProxyBase(params.proxyUrl);
-  if (!base) {
-    return { ok: false, kernels: [], error: "Untrusted runtime proxy URL" };
-  }
+  if (!base) return { ok: false, error: "Untrusted runtime proxy URL" };
   const fetchFn = params.fetchFn ?? fetch;
-  const timeoutMs = params.timeoutMs ?? 1e4;
+  const timeoutMs = params.timeoutMs ?? (operation === "create" ? 2e4 : 1e4);
+  const headers = buildProxyHeaders(params.proxyToken);
+  if (operation !== "list") headers["Content-Type"] = "application/json";
   try {
-    const res = await fetchFn(`${base}/api/kernels`, {
-      method: "GET",
-      headers: buildProxyHeaders(params.proxyToken),
+    const restart = typeof operation === "object";
+    const suffix = restart ? `/${encodeURIComponent(operation.restart)}/restart` : "";
+    const request = (body) => fetchFn(`${base}/api/kernels${suffix}`, {
+      method: operation === "list" ? "GET" : "POST",
+      headers,
+      body,
       signal: AbortSignal.timeout(timeoutMs)
     });
-    if (!res.ok) {
+    let res = await request(operation === "create" ? JSON.stringify({ name: "python3" }) : void 0);
+    if (restart && res.status === 411) {
       await res.body?.cancel().catch(() => {
       });
-      return { ok: false, kernels: [], status: res.status, error: `HTTP ${res.status}` };
+      res = await request("{}");
     }
-    const data = await parseColabJsonValueSafe(res);
-    if (!Array.isArray(data)) {
-      return { ok: false, kernels: [], status: res.status, error: "Invalid kernels JSON" };
-    }
-    const kernels = [];
-    for (const entry of data) {
-      if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
-      const item = entry;
-      const id = typeof item.id === "string" ? item.id.trim() : "";
-      if (!id) continue;
-      kernels.push({
-        id,
-        name: typeof item.name === "string" ? item.name : "",
-        executionState: typeof item.execution_state === "string" ? item.execution_state : null,
-        connections: readFiniteNumber(item.connections)
-      });
-    }
-    return { ok: true, kernels };
-  } catch (err) {
-    return { ok: false, kernels: [], error: errorMessage(err) };
-  }
-}
-async function ensureKernel(params) {
-  const listed = await listKernels(params);
-  if (!listed.ok) {
-    return { ok: false, status: listed.status, error: listed.error ?? "Failed to list kernels" };
-  }
-  if (listed.ok && listed.kernels.length > 0) {
-    return { ok: true, kernelId: listed.kernels[0].id, created: false };
-  }
-  const base = normalizeTrustedProxyBase(params.proxyUrl);
-  if (!base) {
-    return { ok: false, error: "Untrusted runtime proxy URL" };
-  }
-  const fetchFn = params.fetchFn ?? fetch;
-  const timeoutMs = params.timeoutMs ?? 2e4;
-  try {
-    const res = await fetchFn(`${base}/api/kernels`, {
-      method: "POST",
-      headers: {
-        ...buildProxyHeaders(params.proxyToken),
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({ name: "python3" }),
-      signal: AbortSignal.timeout(timeoutMs)
+    if (!res.ok || restart) await res.body?.cancel().catch(() => {
     });
-    if (!res.ok) {
-      await res.body?.cancel().catch(() => {
-      });
-      return { ok: false, status: res.status, error: `HTTP ${res.status}` };
-    }
-    const json = await parseColabJsonSafe(res);
-    const id = typeof json?.id === "string" ? json.id.trim() : "";
-    if (!id) {
-      return { ok: false, status: res.status, error: "Missing kernel ID" };
-    }
-    return { ok: true, kernelId: id, created: true };
+    if (!res.ok) return { ok: false, status: res.status, error: `HTTP ${res.status}` };
+    return { ok: true, status: res.status, data: restart ? null : await parseColabJsonValueSafe(res) };
   } catch (err) {
     return { ok: false, error: errorMessage(err, [params.proxyToken]) };
   }
 }
+async function listKernels(params) {
+  const result = await requestKernel(params, "list");
+  if (!result.ok) return { ...result, kernels: [] };
+  if (!Array.isArray(result.data)) {
+    return { ok: false, kernels: [], status: result.status, error: "Invalid kernels JSON" };
+  }
+  const kernels = [];
+  for (const entry of result.data) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const item = entry;
+    const id = typeof item.id === "string" ? item.id.trim() : "";
+    if (!id) continue;
+    kernels.push({
+      id,
+      name: typeof item.name === "string" ? item.name : "",
+      executionState: typeof item.execution_state === "string" ? item.execution_state : null,
+      connections: readFiniteNumber(item.connections)
+    });
+  }
+  return { ok: true, kernels };
+}
+async function ensureKernel(params) {
+  const listed = await listKernels(params);
+  if (!listed.ok) return { ok: false, status: listed.status, error: listed.error ?? "Failed to list kernels" };
+  if (listed.kernels.length) return { ok: true, kernelId: listed.kernels[0].id, created: false };
+  const result = await requestKernel(params, "create");
+  if (!result.ok) return result;
+  const id = result.data?.id;
+  if (typeof id !== "string" || !id.trim()) {
+    return { ok: false, status: result.status, error: "Missing kernel ID" };
+  }
+  return { ok: true, kernelId: id.trim(), created: true };
+}
 var SCRIPT_PENDING = -2;
+var KERNEL_REQUEST_TIMEOUT_MS = 3e4;
 async function executeKernelCode(params) {
   const base = normalizeTrustedProxyBase(params.proxyUrl);
   if (!base) {
@@ -747,8 +757,8 @@ async function executeKernelCode(params) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (completionTimer) clearTimeout(completionTimer);
-      if (pollTimer) clearTimeout(pollTimer);
+      clearTimeout(requestTimer);
+      clearTimeout(pollTimer);
       params.signal?.removeEventListener("abort", abort);
       if (ws) {
         try {
@@ -759,17 +769,14 @@ async function executeKernelCode(params) {
       }
       resolve(result);
     };
-    const abort = () => finish({ ok: false, stdout, stderr, error: "Kernel connection cancelled" });
-    let completionTimer;
+    const fail = (error) => finish({ ok: false, stdout, stderr, error });
+    const abort = () => fail("Kernel connection cancelled");
+    let requestTimer;
     let pollTimer;
-    const timer = setTimeout(() => {
-      finish({ ok: false, stdout, stderr, error: "Kernel execution timed out" });
-    }, timeoutMs || 3e4);
+    const timer = setTimeout(() => fail("Kernel execution timed out"), timeoutMs || KERNEL_REQUEST_TIMEOUT_MS);
+    timer.unref?.();
     if (params.signal?.aborted) return abort();
     params.signal?.addEventListener("abort", abort, { once: true });
-    if (typeof timer.unref === "function") {
-      timer.unref();
-    }
     try {
       ws = new WsCtor(url.toString(), {
         headers: {
@@ -778,9 +785,29 @@ async function executeKernelCode(params) {
         }
       });
     } catch (err) {
-      finish({ ok: false, stdout, stderr, error: errorMessage(err, [params.proxyToken]) });
-      return;
+      return fail(errorMessage(err, [params.proxyToken]));
     }
+    const send = (type, content, parentHeader = {}) => {
+      const execute = type === "execute_request";
+      try {
+        ws?.send(JSON.stringify({
+          header: {
+            msg_id: execute ? msgId : randomUUID2(),
+            username: "username",
+            session: sessionId,
+            date: (/* @__PURE__ */ new Date()).toISOString(),
+            msg_type: type,
+            version: execute ? "5.3" : "5.0"
+          },
+          parent_header: parentHeader,
+          metadata: {},
+          content,
+          channel: execute ? "shell" : "stdin"
+        }));
+      } catch (err) {
+        fail(errorMessage(err, [params.proxyToken]));
+      }
+    };
     const sendRequest = (code) => {
       if (settled || !ws) return;
       msgId = randomUUID2();
@@ -788,31 +815,20 @@ async function executeKernelCode(params) {
       reply = void 0;
       exitCode = void 0;
       execError = "";
-      try {
-        ws.send(JSON.stringify({
-          header: {
-            msg_id: msgId,
-            username: "username",
-            session: sessionId,
-            date: (/* @__PURE__ */ new Date()).toISOString(),
-            msg_type: "execute_request",
-            version: "5.3"
-          },
-          parent_header: {},
-          metadata: {},
-          content: {
-            code,
-            silent: false,
-            store_history: false,
-            user_expressions: params.exitCodeVariable ? { exitCode: "globals().pop(" + JSON.stringify(params.exitCodeVariable) + ")" } : {},
-            allow_stdin: Boolean(params.onAuthRequest),
-            stop_on_error: true
-          },
-          channel: "shell"
-        }));
-      } catch (err) {
-        finish({ ok: false, stdout, stderr, error: errorMessage(err, [params.proxyToken]) });
+      if (params.exitCodeVariable) {
+        requestTimer = setTimeout(() => {
+          fail(idle || reply !== void 0 ? "Incomplete kernel response" : "Kernel execution timed out");
+        }, KERNEL_REQUEST_TIMEOUT_MS);
+        requestTimer.unref?.();
       }
+      send("execute_request", {
+        code,
+        silent: false,
+        store_history: false,
+        user_expressions: params.exitCodeVariable ? { exitCode: "globals().pop(" + JSON.stringify(params.exitCodeVariable) + ")" } : {},
+        allow_stdin: Boolean(params.onAuthRequest),
+        stop_on_error: true
+      });
     };
     ws.addEventListener("open", () => {
       if (timeoutMs === 0) clearTimeout(timer);
@@ -828,46 +844,36 @@ async function executeKernelCode(params) {
       } catch {
         return;
       }
-      if (params.exitCodeVariable && (!msgId || msg.parent_header?.msg_id !== msgId)) return;
-      if (msg.header?.msg_type === "colab_request" && msg.metadata?.colab_request_type === "request_auth") {
+      if (!msgId || !msg?.header) return;
+      const parent = msg.parent_header;
+      if (parent?.session && parent.session !== sessionId) return;
+      if (parent?.msg_id && parent.msg_id !== msgId) return;
+      const msgType = msg.header.msg_type;
+      if (msgType === "colab_request" && msg.metadata?.colab_request_type === "request_auth") {
+        if (!params.onAuthRequest && !parent?.session && !parent?.msg_id) return;
+        const requestId = msgId;
         const colabMsgId = msg.metadata.colab_msg_id;
-        const reqObj = msg.content?.request;
-        const authType = reqObj?.authType === "auth_user_ephemeral" ? "auth_user_ephemeral" : "dfs_ephemeral";
+        const request = msg.content?.request;
+        const authType = request?.authType === "auth_user_ephemeral" ? "auth_user_ephemeral" : "dfs_ephemeral";
         const sendReply = (err) => {
-          if (settled || !ws || ws.readyState !== 1) return;
-          ws.send(JSON.stringify({
-            header: {
-              msg_id: randomUUID2(),
-              msg_type: "input_reply",
-              session: sessionId,
-              date: (/* @__PURE__ */ new Date()).toISOString(),
-              username: "username",
-              version: "5.0"
-            },
-            parent_header: msg.header && typeof msg.header === "object" ? msg.header : {},
-            metadata: {},
-            channel: "stdin",
-            content: {
-              value: {
-                type: "colab_reply",
-                colab_msg_id: colabMsgId,
-                ...err ? { error: err instanceof Error ? err.message : String(err) } : {}
-              }
+          if (settled || ws?.readyState !== 1 || requestId !== msgId) return;
+          send("input_reply", {
+            value: {
+              type: "colab_reply",
+              colab_msg_id: colabMsgId,
+              ...err ? { error: errorMessage(err, [params.proxyToken]) } : {}
             }
-          }));
+          }, msg.header);
         };
-        if (!params.onAuthRequest) {
-          sendReply(new Error("No auth handler registered"));
-          return;
+        if (!params.onAuthRequest) return sendReply(new Error("No auth handler registered"));
+        try {
+          Promise.resolve(params.onAuthRequest(authType)).then(() => sendReply(), sendReply);
+        } catch (err) {
+          sendReply(err);
         }
-        Promise.resolve(params.onAuthRequest(authType)).then(
-          () => sendReply(),
-          (err) => sendReply(err)
-        );
         return;
       }
-      if (msg.parent_header?.msg_id !== msgId) return;
-      const msgType = msg.header?.msg_type;
+      if (parent?.msg_id !== msgId) return;
       if (msgType === "stream") {
         const chunk = typeof msg.content?.text === "string" ? msg.content.text : "";
         params.onStream?.(msg.content?.name === "stderr" ? "stderr" : "stdout", chunk);
@@ -893,8 +899,7 @@ async function executeKernelCode(params) {
           } else if (reply && value?.status === "ok" && typeof rawCode === "string" && /^(?:-1|0|[1-9]\d{0,2})$/.test(rawCode) && Number(rawCode) <= 255) {
             exitCode = Number(rawCode);
           } else {
-            finish({ ok: false, stdout, stderr, error: execError || "Missing script exit code" });
-            return;
+            return fail(execError || "Missing script exit code");
           }
         }
         if (!reply && !execError && typeof msg.content?.evalue === "string") {
@@ -905,8 +910,7 @@ async function executeKernelCode(params) {
         const pollCode = params.pollCode;
         if (exitCode === SCRIPT_PENDING && pollCode) {
           msgId = "";
-          if (completionTimer) clearTimeout(completionTimer);
-          completionTimer = void 0;
+          clearTimeout(requestTimer);
           pollTimer = setTimeout(() => sendRequest(pollCode), 350);
           return;
         }
@@ -917,23 +921,16 @@ async function executeKernelCode(params) {
           ...exitCode !== void 0 ? { exitCode } : {},
           ...!reply ? { error: execError || "Kernel execution failed" } : {}
         });
-      } else if (params.exitCodeVariable && (idle || reply !== void 0) && !completionTimer) {
-        completionTimer = setTimeout(() => {
-          finish({ ok: false, stdout, stderr, error: "Incomplete kernel response" });
-        }, 3e4);
-        completionTimer.unref?.();
       }
     });
     ws.addEventListener("error", (ev) => {
       if (settled) return;
       const msg = ev?.message || ev?.error?.message || "Kernel WebSocket error";
       execError = redactSensitiveText(msg, [params.proxyToken]);
-      if (params.exitCodeVariable) finish({ ok: false, stdout, stderr, error: execError });
+      if (params.exitCodeVariable) fail(execError);
     });
     ws.addEventListener("close", () => {
-      if (!settled) {
-        finish({ ok: false, stdout, stderr, error: execError || "Kernel WebSocket closed before completion" });
-      }
+      fail(execError || "Kernel WebSocket closed before completion");
     });
   });
 }
@@ -956,6 +953,11 @@ function splitColabFilePath(raw) {
   }
   return segments;
 }
+function normalizeColabFilePath(raw) {
+  const segments = splitColabFilePath(raw);
+  if (segments === null) return null;
+  return segments.map(encodeURIComponent).join("/");
+}
 function sanitizeColabFilePath(raw) {
   const segments = splitColabFilePath(raw);
   if (segments === null) return null;
@@ -965,6 +967,8 @@ function buildContentsUrl(base, encodedPath, query) {
   const params = new URLSearchParams({ authuser: "0", ...query ?? {} });
   return `${base}/api/contents/${encodedPath}?${params.toString()}`;
 }
+var DRIVE_ROOT = "/content/drive";
+var DRIVE_HOME = `${DRIVE_ROOT}/MyDrive`;
 function inspectBase64Content(raw) {
   if (raw.length > FILE_BINARY_MAX_RAW_BASE64_CHARS) {
     return { ok: false, code: "too_large", error: `File exceeds ${FILE_BINARY_MAX_BYTES} bytes limit` };
@@ -1112,31 +1116,9 @@ async function listColabFiles(params) {
     return { ok: false, error: errorMessage(err, [params.proxyToken]) };
   }
 }
-function createLinkedAbortSignal(timeoutMs, external) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => {
-    const err = new Error("Request timed out");
-    err.name = "TimeoutError";
-    controller.abort(err);
-  }, timeoutMs);
-  if (typeof timer.unref === "function") {
-    timer.unref();
-  }
-  const onExternalAbort = () => controller.abort(external?.reason);
-  if (external) {
-    if (external.aborted) {
-      controller.abort(external.reason);
-    } else {
-      external.addEventListener("abort", onExternalAbort, { once: true });
-    }
-  }
-  return {
-    signal: controller.signal,
-    cleanup: () => {
-      clearTimeout(timer);
-      external?.removeEventListener("abort", onExternalAbort);
-    }
-  };
+function fileDeadline(timeoutMs, external) {
+  const deadline = AbortSignal.timeout(timeoutMs);
+  return external ? AbortSignal.any([external, deadline]) : deadline;
 }
 async function readColabFile(params) {
   const cancelledFailure = () => ({
@@ -1164,25 +1146,17 @@ async function readColabFile(params) {
   const maxBytes = mode === "base64" ? FILE_BINARY_MAX_BYTES : FILE_TEXT_MAX_BYTES;
   const headers = buildProxyHeaders(params.proxyToken);
   try {
-    let meta = null;
-    const metaSig = createLinkedAbortSignal(Math.min(timeoutMs, 15e3), params.signal);
-    try {
-      const metaRes = await fetchFn(buildContentsUrl(base, encodedPath, { content: "0" }), {
-        method: "GET",
-        headers,
-        signal: metaSig.signal
-      });
-      if (params.signal?.aborted) return cancelledFailure();
-      if (!metaRes.ok) {
-        return await contentsHttpFailure(metaRes, params.proxyToken);
-      }
-      meta = await parseColabJsonSafe(metaRes);
-      if (params.signal?.aborted) return cancelledFailure();
-      if (!meta) {
-        return { ok: false, status: metaRes.status, error: "Invalid contents response JSON" };
-      }
-    } finally {
-      metaSig.cleanup();
+    const metaRes = await fetchFn(buildContentsUrl(base, encodedPath, { content: "0" }), {
+      method: "GET",
+      headers,
+      signal: fileDeadline(Math.min(timeoutMs, 15e3), params.signal)
+    });
+    if (params.signal?.aborted) return cancelledFailure();
+    if (!metaRes.ok) return await contentsHttpFailure(metaRes, params.proxyToken);
+    const meta = await parseColabJsonSafe(metaRes);
+    if (params.signal?.aborted) return cancelledFailure();
+    if (!meta) {
+      return { ok: false, status: metaRes.status, error: "Invalid contents response JSON" };
     }
     if (meta.type === "directory") {
       return { ok: false, code: "is_directory", error: "Path is a directory" };
@@ -1196,108 +1170,81 @@ async function readColabFile(params) {
       };
     }
     let data = null;
-    let dataStatus = 200;
-    const dataSig = createLinkedAbortSignal(timeoutMs, params.signal);
-    try {
-      const query = mode === "base64" ? { type: "file", format: "base64", content: "1" } : { content: "1" };
-      const dataRes = await fetchFn(buildContentsUrl(base, encodedPath, query), {
-        method: "GET",
-        headers,
-        signal: dataSig.signal
-      });
-      dataStatus = dataRes.status;
-      if (params.signal?.aborted) return cancelledFailure();
-      if (!dataRes.ok) {
-        return await contentsHttpFailure(dataRes, params.proxyToken);
-      }
-      const encoding = dataRes.headers?.get("content-encoding")?.trim().toLowerCase() ?? "";
-      const rawLen = dataRes.headers?.get("content-length")?.trim() ?? "";
-      const parsedLen = /^\d+$/.test(rawLen) ? Number(rawLen) : NaN;
-      const hasTrustedLen = (!encoding || encoding === "identity") && Number.isFinite(parsedLen) && parsedLen > 0;
-      const estimatedTotal = hasTrustedLen ? parsedLen : metaSize !== null && metaSize > 0 ? mode === "base64" ? Math.ceil(metaSize / 3) * 4 : metaSize : null;
-      let lastEmittedLoaded = -1;
-      const emitProgress = (loaded) => {
-        if (!params.onProgress || params.signal?.aborted) return;
-        lastEmittedLoaded = loaded;
-        const total = estimatedTotal !== null && loaded > estimatedTotal ? null : estimatedTotal;
-        params.onProgress({ loaded, total });
+    const query = mode === "base64" ? { type: "file", format: "base64", content: "1" } : { content: "1" };
+    const signal = fileDeadline(timeoutMs, params.signal);
+    const dataRes = await fetchFn(buildContentsUrl(base, encodedPath, query), { method: "GET", headers, signal });
+    if (params.signal?.aborted) return cancelledFailure();
+    if (!dataRes.ok) return await contentsHttpFailure(dataRes, params.proxyToken);
+    const encoding = dataRes.headers?.get("content-encoding")?.trim().toLowerCase() ?? "";
+    const rawLen = dataRes.headers?.get("content-length")?.trim() ?? "";
+    const parsedLen = /^\d+$/.test(rawLen) ? Number(rawLen) : NaN;
+    const hasTrustedLen = (!encoding || encoding === "identity") && Number.isFinite(parsedLen) && parsedLen > 0;
+    const estimatedTotal = hasTrustedLen ? parsedLen : metaSize !== null && metaSize > 0 ? mode === "base64" ? Math.ceil(metaSize / 3) * 4 : metaSize : null;
+    let lastEmittedLoaded = -1;
+    const emitProgress = (loaded) => {
+      if (!params.onProgress || params.signal?.aborted) return;
+      lastEmittedLoaded = loaded;
+      const total = estimatedTotal !== null && loaded > estimatedTotal ? null : estimatedTotal;
+      params.onProgress({ loaded, total });
+    };
+    emitProgress(0);
+    if (typeof dataRes.body?.getReader === "function") {
+      const reader = dataRes.body.getReader();
+      const maxWireBytes = FILE_BINARY_MAX_BYTES * 2;
+      const chunks = [];
+      let loaded = 0;
+      let lastEmitAt = Date.now();
+      const onReaderAbort = () => {
+        void reader.cancel().catch(() => {
+        });
       };
-      emitProgress(0);
-      if (typeof dataRes.body?.getReader === "function") {
-        const reader = dataRes.body.getReader();
-        const maxWireBytes = FILE_BINARY_MAX_BYTES * 2;
-        const chunks = [];
-        let loaded = 0;
-        let lastEmitAt = Date.now();
-        const onReaderAbort = () => {
-          void reader.cancel().catch(() => {
-          });
-        };
-        if (dataSig.signal.aborted) {
-          onReaderAbort();
-        } else {
-          dataSig.signal.addEventListener("abort", onReaderAbort, { once: true });
-        }
-        try {
-          while (true) {
-            if (params.signal?.aborted) {
+      if (signal.aborted) onReaderAbort();
+      else signal.addEventListener("abort", onReaderAbort, { once: true });
+      try {
+        while (true) {
+          signal.throwIfAborted();
+          const step = await reader.read();
+          if (step.done) break;
+          const value = step.value;
+          if (value && value.byteLength > 0) {
+            loaded += value.byteLength;
+            if (loaded > maxWireBytes) {
               await reader.cancel().catch(() => {
               });
-              return cancelledFailure();
+              return { ok: false, code: "too_large", error: `File exceeds ${maxBytes} bytes limit` };
             }
-            if (dataSig.signal.aborted) {
-              await reader.cancel().catch(() => {
-              });
-              throw dataSig.signal.reason ?? Object.assign(new Error("Request timed out"), { name: "TimeoutError" });
-            }
-            const step = await reader.read();
-            if (step.done) break;
-            const value = step.value;
-            if (value && value.byteLength > 0) {
-              loaded += value.byteLength;
-              if (loaded > maxWireBytes) {
-                await reader.cancel().catch(() => {
-                });
-                return { ok: false, code: "too_large", error: `File exceeds ${maxBytes} bytes limit` };
-              }
-              chunks.push(value);
-              const now = Date.now();
-              if (now - lastEmitAt >= FILE_PROGRESS_THROTTLE_MS) {
-                lastEmitAt = now;
-                emitProgress(loaded);
-              }
+            chunks.push(value);
+            const now = Date.now();
+            if (now - lastEmitAt >= FILE_PROGRESS_THROTTLE_MS) {
+              lastEmitAt = now;
+              emitProgress(loaded);
             }
           }
-        } finally {
-          dataSig.signal.removeEventListener("abort", onReaderAbort);
-          try {
-            reader.releaseLock();
-          } catch {
-          }
         }
-        if (params.signal?.aborted) return cancelledFailure();
-        if (dataSig.signal.aborted) {
-          throw dataSig.signal.reason ?? Object.assign(new Error("Request timed out"), { name: "TimeoutError" });
-        }
-        if (loaded !== lastEmittedLoaded) {
-          emitProgress(loaded);
-        }
+      } finally {
+        signal.removeEventListener("abort", onReaderAbort);
         try {
-          const cleaned = stripXssiPrefix(Buffer.concat(chunks).toString("utf8")).trim();
-          const parsed = cleaned ? JSON.parse(cleaned) : null;
-          data = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+          reader.releaseLock();
         } catch {
-          data = null;
         }
-      } else {
-        data = await parseColabJsonSafe(dataRes);
-        if (params.signal?.aborted) return cancelledFailure();
       }
-    } finally {
-      dataSig.cleanup();
+      signal.throwIfAborted();
+      if (loaded !== lastEmittedLoaded) {
+        emitProgress(loaded);
+      }
+      try {
+        const cleaned = stripXssiPrefix(Buffer.concat(chunks).toString("utf8")).trim();
+        const parsed = cleaned ? JSON.parse(cleaned) : null;
+        data = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+      } catch {
+        data = null;
+      }
+    } else {
+      data = await parseColabJsonSafe(dataRes);
+      if (params.signal?.aborted) return cancelledFailure();
     }
     if (!data) {
-      return { ok: false, status: dataStatus, error: "Invalid contents response JSON" };
+      return { ok: false, status: dataRes.status, error: "Invalid contents response JSON" };
     }
     if (data.type === "directory") {
       return { ok: false, code: "is_directory", error: "Path is a directory" };
@@ -1356,132 +1303,82 @@ async function readColabFile(params) {
     return { ok: false, error: errorMessage(err, [params.proxyToken]) };
   }
 }
-async function writeColabFile(params) {
+async function changeContents(params, change) {
   const base = normalizeTrustedProxyBase(params.proxyUrl);
-  if (!base) {
-    return { ok: false, error: "Untrusted runtime proxy URL" };
-  }
-  const prepared = prepareColabFileWrite(params);
-  if (!prepared.ok) {
-    return prepared;
-  }
+  if (!base) return { ok: false, error: "Untrusted runtime proxy URL" };
   const fetchFn = params.fetchFn ?? fetch;
-  const timeoutMs = params.timeoutMs ?? FILE_TRANSFER_DEFAULT_TIMEOUT_MS;
+  const headers = buildProxyHeaders(params.proxyToken);
   try {
-    const res = await fetchFn(buildContentsUrl(base, prepared.encodedPath), {
-      method: "PUT",
-      headers: {
-        ...buildProxyHeaders(params.proxyToken),
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify(prepared.payload),
-      signal: AbortSignal.timeout(timeoutMs)
-    });
-    if (!res.ok) {
-      return await contentsHttpFailure(res, params.proxyToken);
+    const signal = AbortSignal.timeout(params.timeoutMs ?? 15e3);
+    if (change.createOnly) {
+      const meta = await fetchFn(buildContentsUrl(base, change.encodedPath, { content: "0" }), {
+        method: "GET",
+        headers,
+        signal,
+        cache: "no-store",
+        redirect: "error"
+      });
+      if (meta.status !== 404) {
+        if (!meta.ok) return await contentsHttpFailure(meta, params.proxyToken);
+        const entry = await parseColabJsonSafe(meta);
+        if (entry?.type === "directory") {
+          return { ok: false, status: 409, code: "is_directory", error: "Path is a directory" };
+        }
+        return { ok: false, status: 409, code: "already_exists", error: "File or directory already exists" };
+      }
+      await meta.body?.cancel().catch(() => {
+      });
+      signal.throwIfAborted();
     }
+    const res = await fetchFn(buildContentsUrl(base, change.encodedPath), {
+      method: change.method,
+      headers: change.payload ? { ...headers, "Content-Type": "application/json" } : headers,
+      body: JSON.stringify(change.payload),
+      signal,
+      redirect: "error"
+    });
+    if (!res.ok) return await contentsHttpFailure(res, params.proxyToken);
     await res.body?.cancel().catch(() => {
     });
-    return { ok: true, path: prepared.path };
+    return { ok: true, path: change.path };
   } catch (err) {
     return { ok: false, error: errorMessage(err, [params.proxyToken]) };
   }
+}
+async function writeColabFile(params) {
+  const prepared = prepareColabFileWrite(params);
+  if (!prepared.ok) return prepared;
+  return putPreparedFile(params, prepared, params.createOnly);
+}
+function putPreparedFile(params, prepared, createOnly = false) {
+  return changeContents(
+    { ...params, timeoutMs: params.timeoutMs ?? FILE_TRANSFER_DEFAULT_TIMEOUT_MS },
+    { ...prepared, method: "PUT", createOnly }
+  );
 }
 async function mkdirColab(params) {
-  const base = normalizeTrustedProxyBase(params.proxyUrl);
-  if (!base) {
-    return { ok: false, error: "Untrusted runtime proxy URL" };
-  }
-  const segments = splitColabFilePath(params.path);
-  if (segments === null || segments.length === 0) {
-    return { ok: false, code: "invalid_path", error: "Invalid or empty directory path" };
-  }
-  const cleanPath = segments.join("/");
-  const encodedPath = segments.map(encodeURIComponent).join("/");
-  const fetchFn = params.fetchFn ?? fetch;
-  const timeoutMs = params.timeoutMs ?? 15e3;
-  try {
-    const res = await fetchFn(buildContentsUrl(base, encodedPath), {
-      method: "PUT",
-      headers: {
-        ...buildProxyHeaders(params.proxyToken),
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({ type: "directory" }),
-      signal: AbortSignal.timeout(timeoutMs)
-    });
-    if (!res.ok) {
-      return await contentsHttpFailure(res, params.proxyToken);
-    }
-    await res.body?.cancel().catch(() => {
-    });
-    return { ok: true, path: cleanPath };
-  } catch (err) {
-    return { ok: false, error: errorMessage(err, [params.proxyToken]) };
-  }
+  const path = sanitizeColabFilePath(params.path);
+  const encodedPath = normalizeColabFilePath(params.path);
+  if (!path || !encodedPath) return { ok: false, code: "invalid_path", error: "Invalid or empty directory path" };
+  return changeContents(params, {
+    method: "PUT",
+    path,
+    encodedPath,
+    payload: { type: "directory" },
+    createOnly: params.createOnly
+  });
 }
 async function renameColabFile(params) {
-  const base = normalizeTrustedProxyBase(params.proxyUrl);
-  if (!base) {
-    return { ok: false, error: "Untrusted runtime proxy URL" };
-  }
-  const segments = splitColabFilePath(params.path);
-  const newSegments = splitColabFilePath(params.newPath);
-  if (segments === null || segments.length === 0 || newSegments === null || newSegments.length === 0) {
-    return { ok: false, code: "invalid_path", error: "Invalid or empty file path" };
-  }
-  const encodedPath = segments.map(encodeURIComponent).join("/");
-  const cleanNewPath = newSegments.join("/");
-  const fetchFn = params.fetchFn ?? fetch;
-  const timeoutMs = params.timeoutMs ?? 15e3;
-  try {
-    const res = await fetchFn(buildContentsUrl(base, encodedPath), {
-      method: "PATCH",
-      headers: {
-        ...buildProxyHeaders(params.proxyToken),
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({ path: cleanNewPath }),
-      signal: AbortSignal.timeout(timeoutMs)
-    });
-    if (!res.ok) {
-      return await contentsHttpFailure(res, params.proxyToken);
-    }
-    await res.body?.cancel().catch(() => {
-    });
-    return { ok: true, path: cleanNewPath };
-  } catch (err) {
-    return { ok: false, error: errorMessage(err, [params.proxyToken]) };
-  }
+  const path = sanitizeColabFilePath(params.newPath);
+  const encodedPath = normalizeColabFilePath(params.path);
+  if (!path || !encodedPath) return { ok: false, code: "invalid_path", error: "Invalid or empty file path" };
+  return changeContents(params, { method: "PATCH", path, encodedPath, payload: { path } });
 }
 async function deleteColabFile(params) {
-  const base = normalizeTrustedProxyBase(params.proxyUrl);
-  if (!base) {
-    return { ok: false, error: "Untrusted runtime proxy URL" };
-  }
-  const segments = splitColabFilePath(params.path);
-  if (segments === null || segments.length === 0) {
-    return { ok: false, code: "invalid_path", error: "Invalid or empty file path" };
-  }
-  const cleanPath = segments.join("/");
-  const encodedPath = segments.map(encodeURIComponent).join("/");
-  const fetchFn = params.fetchFn ?? fetch;
-  const timeoutMs = params.timeoutMs ?? 15e3;
-  try {
-    const res = await fetchFn(buildContentsUrl(base, encodedPath), {
-      method: "DELETE",
-      headers: buildProxyHeaders(params.proxyToken),
-      signal: AbortSignal.timeout(timeoutMs)
-    });
-    if (!res.ok) {
-      return await contentsHttpFailure(res, params.proxyToken);
-    }
-    await res.body?.cancel().catch(() => {
-    });
-    return { ok: true, path: cleanPath };
-  } catch (err) {
-    return { ok: false, error: errorMessage(err, [params.proxyToken]) };
-  }
+  const path = sanitizeColabFilePath(params.path);
+  const encodedPath = normalizeColabFilePath(params.path);
+  if (!path || !encodedPath) return { ok: false, code: "invalid_path", error: "Invalid or empty file path" };
+  return changeContents(params, { method: "DELETE", path, encodedPath });
 }
 
 // skills/colab-skill/src/workdir.ts

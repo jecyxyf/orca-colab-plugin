@@ -212,6 +212,11 @@ export function parseAccelerator(raw: unknown): string {
   return normalizeAcceleratorModel(raw) ?? 'NONE';
 }
 
+export function normalizeTargetAccelerator(raw: unknown): string {
+  const parsed = parseAccelerator(raw);
+  return parsed === 'CPU' ? 'NONE' : parsed;
+}
+
 /** Array-safe JSON parser that strips Colab's optional XSSI prefix first. */
 export async function parseColabJsonValueSafe(res: Response): Promise<unknown | null> {
   try {
@@ -429,17 +434,6 @@ async function probeAssignedRuntime(params: {
   }
 }
 
-async function tryRecoverAssignedRuntime(params: {
-  fetchFn: FetchLike;
-  url: string;
-  headers: Record<string, string>;
-  timeoutMs: number;
-  nowFn: () => number;
-}): Promise<AssignRuntimeResult | null> {
-  const probe = await probeAssignedRuntime(params);
-  return probe.recovered;
-}
-
 /** List currently assigned Colab tunnel runtimes. */
 export async function listAssignments(params: {
   fetchFn?: FetchLike;
@@ -524,6 +518,7 @@ export async function assignRuntime(params: {
     highRam: Boolean(params.highRam),
   });
   const headers = buildTunnelHeaders(params.accessToken);
+  const probe = () => probeAssignedRuntime({ fetchFn, url: assignUrl, headers, timeoutMs: recoveryTimeoutMs, nowFn });
   let xsrfToken = '';
   let postAttempted = false;
 
@@ -579,13 +574,7 @@ export async function assignRuntime(params: {
 
     if (isTosStatus(postRes.status)) {
       await postRes.body?.cancel().catch(() => {});
-      const recovered = await tryRecoverAssignedRuntime({
-        fetchFn,
-        url: assignUrl,
-        headers,
-        timeoutMs: recoveryTimeoutMs,
-        nowFn,
-      });
+      const { recovered } = await probe();
       return recovered ?? tosErrorResult(postRes.status);
     }
 
@@ -623,28 +612,12 @@ export async function assignRuntime(params: {
     // A user cancellation must not start the transport-failure recovery probes.
     params.signal?.throwIfAborted();
     if (postAttempted) {
-      const firstProbe = await probeAssignedRuntime({
-        fetchFn,
-        url: assignUrl,
-        headers,
-        timeoutMs: recoveryTimeoutMs,
-        nowFn,
-      });
-      if (firstProbe.recovered) {
-        return firstProbe.recovered;
-      }
-      if (firstProbe.retryable) {
+      const first = await probe();
+      if (first.recovered) return first.recovered;
+      if (first.retryable) {
         await delay(recoveryDelayMs, undefined, { signal: params.signal });
-        const secondRecovered = await tryRecoverAssignedRuntime({
-          fetchFn,
-          url: assignUrl,
-          headers,
-          timeoutMs: recoveryTimeoutMs,
-          nowFn,
-        });
-        if (secondRecovered) {
-          return secondRecovered;
-        }
+        const { recovered } = await probe();
+        if (recovered) return recovered;
       }
     }
     return {
@@ -661,6 +634,7 @@ export async function unassignRuntime(params: {
   accessToken: string;
   endpoint: string;
   timeoutMs?: number;
+  canRelease?: () => boolean;
 }): Promise<UnassignResult> {
   const endpoint = params.endpoint.trim();
   if (!isValidEndpoint(endpoint)) {
@@ -693,6 +667,8 @@ export async function unassignRuntime(params: {
       return { ok: false, status: getRes.status, error: 'Missing XSRF token' };
     }
 
+    // The runtime may have become active while we waited for the XSRF token.
+    if (params.canRelease && !params.canRelease()) return { ok: false, error: 'Runtime now in use' };
     const postRes = await fetchFn(url, {
       method: 'POST',
       headers: buildTunnelPostHeaders(params.accessToken, xsrfToken),
@@ -729,113 +705,75 @@ export async function unassignRuntime(params: {
   }
 }
 
-/** List Jupyter kernels running inside a Colab runtime proxy. */
-export async function listKernels(params: {
+type ProxyRequest = {
   fetchFn?: FetchLike;
   proxyUrl: string;
   proxyToken: string;
   timeoutMs?: number;
-}): Promise<{ ok: boolean; kernels: KernelInfo[]; status?: number; error?: string }> {
+};
+
+type ProxyFailure = { ok: false; status?: number; error: string };
+
+async function requestKernel(
+  params: ProxyRequest,
+  operation: 'list' | 'create' | { restart: string }
+): Promise<{ ok: true; status: number; data: unknown } | ProxyFailure> {
   const base = normalizeTrustedProxyBase(params.proxyUrl);
-  if (!base) {
-    return { ok: false, kernels: [], error: 'Untrusted runtime proxy URL' };
-  }
-
+  if (!base) return { ok: false, error: 'Untrusted runtime proxy URL' };
   const fetchFn = params.fetchFn ?? fetch;
-  const timeoutMs = params.timeoutMs ?? 10_000;
-
+  const timeoutMs = params.timeoutMs ?? (operation === 'create' ? 20_000 : 10_000);
+  const headers = buildProxyHeaders(params.proxyToken);
+  if (operation !== 'list') headers['Content-Type'] = 'application/json';
   try {
-    const res = await fetchFn(`${base}/api/kernels`, {
-      method: 'GET',
-      headers: buildProxyHeaders(params.proxyToken),
+    const restart = typeof operation === 'object';
+    const suffix = restart ? `/${encodeURIComponent(operation.restart)}/restart` : '';
+    const request = (body?: string) => fetchFn(`${base}/api/kernels${suffix}`, {
+      method: operation === 'list' ? 'GET' : 'POST',
+      headers,
+      body,
       signal: AbortSignal.timeout(timeoutMs),
     });
-    if (!res.ok) {
+    let res = await request(operation === 'create' ? JSON.stringify({ name: 'python3' }) : undefined);
+    if (restart && res.status === 411) {
       await res.body?.cancel().catch(() => {});
-      return { ok: false, kernels: [], status: res.status, error: `HTTP ${res.status}` };
+      res = await request('{}');
     }
-    const data = await parseColabJsonValueSafe(res);
-    if (!Array.isArray(data)) {
-      return { ok: false, kernels: [], status: res.status, error: 'Invalid kernels JSON' };
-    }
-    const kernels: KernelInfo[] = [];
-    for (const entry of data) {
-      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
-      const item = entry as Record<string, unknown>;
-      const id = typeof item.id === 'string' ? item.id.trim() : '';
-      if (!id) continue;
-      kernels.push({
-        id,
-        name: typeof item.name === 'string' ? item.name : '',
-        executionState: typeof item.execution_state === 'string' ? item.execution_state : null,
-        connections: readFiniteNumber(item.connections),
-      });
-    }
-    return { ok: true, kernels };
+    if (!res.ok || restart) await res.body?.cancel().catch(() => {});
+    if (!res.ok) return { ok: false, status: res.status, error: `HTTP ${res.status}` };
+    return { ok: true, status: res.status, data: restart ? null : await parseColabJsonValueSafe(res) };
   } catch (err) {
-    return { ok: false, kernels: [], error: errorMessage(err) };
+    return { ok: false, error: errorMessage(err, [params.proxyToken]) };
   }
 }
 
-async function restartSingleKernel(params: {
-  fetchFn: FetchLike;
-  base: string;
-  proxyToken: string;
-  kernelId: string;
-  timeoutMs: number;
-}): Promise<{ ok: boolean; status?: number; error?: string }> {
-  const url = `${params.base}/api/kernels/${encodeURIComponent(params.kernelId)}/restart`;
-  const headers = {
-    ...buildProxyHeaders(params.proxyToken),
-    'Content-Type': 'application/json',
-  };
-
-  try {
-    let res = await params.fetchFn(url, {
-      method: 'POST',
-      headers,
-      signal: AbortSignal.timeout(params.timeoutMs),
-    });
-    if (res.status === 411) {
-      await res.body?.cancel().catch(() => {});
-      res = await params.fetchFn(url, {
-        method: 'POST',
-        headers,
-        body: '{}',
-        signal: AbortSignal.timeout(params.timeoutMs),
-      });
-    }
-    await res.body?.cancel().catch(() => {});
-    if (res.ok) {
-      return { ok: true, status: res.status };
-    }
-    return { ok: false, status: res.status, error: `HTTP ${res.status}` };
-  } catch (err) {
-    return { ok: false, error: errorMessage(err) };
+/** List Jupyter kernels running inside a Colab runtime proxy. */
+export async function listKernels(
+  params: ProxyRequest
+): Promise<{ ok: boolean; kernels: KernelInfo[]; status?: number; error?: string }> {
+  const result = await requestKernel(params, 'list');
+  if (!result.ok) return { ...result, kernels: [] };
+  if (!Array.isArray(result.data)) {
+    return { ok: false, kernels: [], status: result.status, error: 'Invalid kernels JSON' };
   }
+  const kernels: KernelInfo[] = [];
+  for (const entry of result.data) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const item = entry as Record<string, unknown>;
+    const id = typeof item.id === 'string' ? item.id.trim() : '';
+    if (!id) continue;
+    kernels.push({
+      id,
+      name: typeof item.name === 'string' ? item.name : '',
+      executionState: typeof item.execution_state === 'string' ? item.execution_state : null,
+      connections: readFiniteNumber(item.connections),
+    });
+  }
+  return { ok: true, kernels };
 }
 
 /** Restart all active Jupyter kernels on a runtime without creating a new kernel. */
-export async function restartRuntimeKernels(params: {
-  fetchFn?: FetchLike;
-  proxyUrl: string;
-  proxyToken: string;
-  timeoutMs?: number;
-}): Promise<RestartKernelsResult> {
-  const base = normalizeTrustedProxyBase(params.proxyUrl);
-  if (!base) {
-    return {
-      ok: false,
-      restartedCount: 0,
-      failedCount: 0,
-      message: 'Untrusted runtime proxy URL',
-      error: 'Untrusted runtime proxy URL',
-    };
-  }
-
-  const fetchFn = params.fetchFn ?? fetch;
-  const timeoutMs = params.timeoutMs ?? 10_000;
-  const listed = await listKernels({ fetchFn, proxyUrl: params.proxyUrl, proxyToken: params.proxyToken, timeoutMs });
+export async function restartRuntimeKernels(params: ProxyRequest): Promise<RestartKernelsResult> {
+  const listed = await listKernels(params);
   if (!listed.ok) {
     const err = listed.error ?? 'Failed to list kernels';
     return {
@@ -857,37 +795,11 @@ export async function restartRuntimeKernels(params: {
     };
   }
 
-  const settled = await Promise.allSettled(
-    listed.kernels.map(kernel =>
-      restartSingleKernel({
-        fetchFn,
-        base,
-        proxyToken: params.proxyToken,
-        kernelId: kernel.id,
-        timeoutMs,
-      })
-    )
-  );
-
-  let restartedCount = 0;
-  let failedCount = 0;
-  let firstError = '';
-  let authStatus: number | undefined;
-  for (const outcome of settled) {
-    if (outcome.status === 'fulfilled' && outcome.value.ok) {
-      restartedCount += 1;
-      continue;
-    }
-    failedCount += 1;
-    if (outcome.status === 'fulfilled') {
-      if (!firstError && outcome.value.error) firstError = outcome.value.error;
-      if (authStatus === undefined && (outcome.value.status === 401 || outcome.value.status === 403)) {
-        authStatus = outcome.value.status;
-      }
-    } else if (!firstError) {
-      firstError = errorMessage(outcome.reason);
-    }
-  }
+  const results = await Promise.all(listed.kernels.map(kernel => requestKernel(params, { restart: kernel.id })));
+  const failures = results.filter(result => !result.ok);
+  const failedCount = failures.length;
+  const restartedCount = results.length - failedCount;
+  const authStatus = failures.find(failure => failure.status === 401 || failure.status === 403)?.status;
 
   if (failedCount === 0) {
     return {
@@ -907,7 +819,7 @@ export async function restartRuntimeKernels(params: {
     failedCount,
     message,
     ...(authStatus !== undefined ? { status: authStatus } : {}),
-    error: firstError || message,
+    error: failures[0].error || message,
   };
 }
 
@@ -924,24 +836,15 @@ export function computeKernelCounts(kernels: readonly KernelInfo[]): {
   return { kernelCount: kernels.length, activeKernelCount };
 }
 
+type ResourceUsage = Omit<ResourceSnapshot, 'kernelCount' | 'activeKernelCount'>;
+
 async function fetchRawResources(params: {
   fetchFn: FetchLike;
   base: string;
   proxyToken: string;
   accessToken: string;
   timeoutMs: number;
-}): Promise<
-  | {
-      ok: true;
-      memoryUsedBytes: number | null;
-      memoryTotalBytes: number | null;
-      diskUsedBytes: number | null;
-      diskTotalBytes: number | null;
-      diskLabel: string | null;
-      gpus: GpuResourceSnapshot[];
-    }
-  | { ok: false; status?: number; error: string }
-> {
+}): Promise<({ ok: true } & ResourceUsage) | ProxyFailure> {
   try {
     const res = await params.fetchFn(`${params.base}/api/colab/resources`, {
       method: 'GET',
@@ -1014,18 +917,14 @@ async function fetchRawResources(params: {
       gpus,
     };
   } catch (err) {
-    return { ok: false, error: errorMessage(err) };
+    return { ok: false, error: errorMessage(err, [params.accessToken, params.proxyToken]) };
   }
 }
 
 /** Fetch combined resource telemetry and kernel idle state for one runtime proxy. */
-export async function fetchRuntimeResourceSnapshot(params: {
-  fetchFn?: FetchLike;
-  proxyUrl: string;
-  proxyToken: string;
-  accessToken: string;
-  timeoutMs?: number;
-}): Promise<FetchSnapshotResult> {
+export async function fetchRuntimeResourceSnapshot(
+  params: ProxyRequest & { accessToken: string }
+): Promise<FetchSnapshotResult> {
   const base = normalizeTrustedProxyBase(params.proxyUrl);
   if (!base) {
     return { ok: false, error: 'Untrusted runtime proxy URL' };
@@ -1034,19 +933,8 @@ export async function fetchRuntimeResourceSnapshot(params: {
   const fetchFn = params.fetchFn ?? fetch;
   const timeoutMs = params.timeoutMs ?? 10_000;
   const [rawRes, kernelsRes] = await Promise.all([
-    fetchRawResources({
-      fetchFn,
-      base,
-      proxyToken: params.proxyToken,
-      accessToken: params.accessToken,
-      timeoutMs,
-    }),
-    listKernels({
-      fetchFn,
-      proxyUrl: params.proxyUrl,
-      proxyToken: params.proxyToken,
-      timeoutMs,
-    }),
+    fetchRawResources({ ...params, fetchFn, base, timeoutMs }),
+    listKernels(params),
   ]);
 
   if (!rawRes.ok) {
@@ -1060,19 +948,8 @@ export async function fetchRuntimeResourceSnapshot(params: {
     };
   }
 
-  const kernelCounts = computeKernelCounts(kernelsRes.ok ? kernelsRes.kernels : []);
-  return {
-    ok: true,
-    snapshot: {
-      memoryUsedBytes: rawRes.memoryUsedBytes,
-      memoryTotalBytes: rawRes.memoryTotalBytes,
-      diskUsedBytes: rawRes.diskUsedBytes,
-      diskTotalBytes: rawRes.diskTotalBytes,
-      diskLabel: rawRes.diskLabel,
-      gpus: rawRes.gpus,
-      ...kernelCounts,
-    },
-  };
+  const { ok, ...usage } = rawRes;
+  return { ok, snapshot: { ...usage, ...computeKernelCounts(kernelsRes.kernels) } };
 }
 
 function extractActualSpec(src: AssignedRuntimeCandidate): VerifiedAssignmentSpec {
@@ -1121,7 +998,6 @@ function isSpecComplete(actual: VerifiedAssignmentSpec, needsVariant: boolean, n
 }
 
 /**
- * Post-assign guard helper (not wired to any assign handler in Phase 2).
  * Verifies an assigned runtime matches the requested accelerator, variant, and
  * (only for HIGH_MEM_MACHINES) high-RAM shape, consulting listAssignments with
  * one retry when required fields are omitted, and releasing on mismatch or
@@ -1133,6 +1009,7 @@ export async function verifyOrReleaseAssignment(params: {
   allowSpecMismatch: boolean;
   listAssignments: () => Promise<readonly AssignedRuntimeCandidate[]>;
   releaseRuntime: (endpoint: string) => Promise<UnassignResult>;
+  canRelease?: () => boolean;
   delayMs?: number;
   signal?: AbortSignal;
 }): Promise<VerifyAssignmentResult> {
@@ -1199,8 +1076,11 @@ export async function verifyOrReleaseAssignment(params: {
   let releaseError = '';
   for (let attempt = 0; attempt < 2; attempt += 1) {
     // Never release an assignment because Stop interrupted verification.
-    params.signal?.throwIfAborted();
     if (attempt > 0) await delay(retryDelayMs, undefined, { signal: params.signal });
+    params.signal?.throwIfAborted();
+    if (params.canRelease && !params.canRelease()) {
+      return { matched: false, released: false, reason: `${failureReason} (existing runtime preserved)`, actual };
+    }
     try {
       const res = await params.releaseRuntime(params.assigned.endpoint);
       if (res.ok) {
@@ -1354,48 +1234,19 @@ export async function propagateColabCredentials(params: {
 }
 
 /** Returns an existing Jupyter kernel ID or starts a new python3 kernel. */
-export async function ensureKernel(params: {
-  fetchFn?: FetchLike;
-  proxyUrl: string;
-  proxyToken: string;
-  timeoutMs?: number;
-}): Promise<{ ok: true; kernelId: string; created: boolean } | { ok: false; status?: number; error: string }> {
+export async function ensureKernel(
+  params: ProxyRequest
+): Promise<{ ok: true; kernelId: string; created: boolean } | ProxyFailure> {
   const listed = await listKernels(params);
-  if (!listed.ok) {
-    return { ok: false, status: listed.status, error: listed.error ?? 'Failed to list kernels' };
+  if (!listed.ok) return { ok: false, status: listed.status, error: listed.error ?? 'Failed to list kernels' };
+  if (listed.kernels.length) return { ok: true, kernelId: listed.kernels[0].id, created: false };
+  const result = await requestKernel(params, 'create');
+  if (!result.ok) return result;
+  const id = (result.data as { id?: unknown } | null)?.id;
+  if (typeof id !== 'string' || !id.trim()) {
+    return { ok: false, status: result.status, error: 'Missing kernel ID' };
   }
-  if (listed.ok && listed.kernels.length > 0) {
-    return { ok: true, kernelId: listed.kernels[0].id, created: false };
-  }
-  const base = normalizeTrustedProxyBase(params.proxyUrl);
-  if (!base) {
-    return { ok: false, error: 'Untrusted runtime proxy URL' };
-  }
-  const fetchFn = params.fetchFn ?? fetch;
-  const timeoutMs = params.timeoutMs ?? 20_000;
-  try {
-    const res = await fetchFn(`${base}/api/kernels`, {
-      method: 'POST',
-      headers: {
-        ...buildProxyHeaders(params.proxyToken),
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ name: 'python3' }),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (!res.ok) {
-      await res.body?.cancel().catch(() => {});
-      return { ok: false, status: res.status, error: `HTTP ${res.status}` };
-    }
-    const json = await parseColabJsonSafe(res);
-    const id = typeof json?.id === 'string' ? json.id.trim() : '';
-    if (!id) {
-      return { ok: false, status: res.status, error: 'Missing kernel ID' };
-    }
-    return { ok: true, kernelId: id, created: true };
-  } catch (err) {
-    return { ok: false, error: errorMessage(err, [params.proxyToken]) };
-  }
+  return { ok: true, kernelId: id.trim(), created: true };
 }
 
 export type KernelWebSocketLike = {
@@ -1413,6 +1264,15 @@ export type KernelWebSocketCtor = new (
 // Child exits are 0..255 and -1 means launch failed. This internal value
 // requests another output check, and must never reach release handling.
 const SCRIPT_PENDING = -2;
+const KERNEL_REQUEST_TIMEOUT_MS = 30_000;
+
+type KernelExecutionResult = {
+  ok: boolean;
+  stdout: string;
+  stderr: string;
+  exitCode?: number;
+  error?: string;
+};
 
 /**
  * Executes Python code on a Jupyter kernel over WebSocket and handles Colab's
@@ -1424,7 +1284,7 @@ export async function executeKernelCode(params: {
   proxyToken: string;
   kernelId: string;
   code: string;
-  /** Zero keeps the connection deadline but allows long-running scripts. */
+  /** Zero allows long-running jobs while each launch and poll still has a deadline. */
   timeoutMs?: number;
   exitCodeVariable?: string;
   /** Sent only after a confirmed pending result. Never resubmit the launch. */
@@ -1433,7 +1293,7 @@ export async function executeKernelCode(params: {
   /** Stream the full output and wait for both shell reply and IOPub idle. */
   onStream?: (name: 'stdout' | 'stderr', text: string) => void;
   onAuthRequest?: (authType: ColabCredentialAuthType) => Promise<void>;
-}): Promise<{ ok: boolean; stdout: string; stderr: string; exitCode?: number; error?: string }> {
+}): Promise<KernelExecutionResult> {
   const base = normalizeTrustedProxyBase(params.proxyUrl);
   if (!base) {
     return { ok: false, stdout: '', stderr: '', error: 'Untrusted runtime proxy URL' };
@@ -1457,12 +1317,12 @@ export async function executeKernelCode(params: {
 
   return await new Promise(resolve => {
     let ws: KernelWebSocketLike | null = null;
-    const finish = (result: { ok: boolean; stdout: string; stderr: string; exitCode?: number; error?: string }) => {
+    const finish = (result: KernelExecutionResult) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (completionTimer) clearTimeout(completionTimer);
-      if (pollTimer) clearTimeout(pollTimer);
+      clearTimeout(requestTimer);
+      clearTimeout(pollTimer);
       params.signal?.removeEventListener('abort', abort);
       if (ws) {
         try {
@@ -1473,17 +1333,14 @@ export async function executeKernelCode(params: {
       resolve(result);
     };
 
-    const abort = () => finish({ ok: false, stdout, stderr, error: 'Kernel connection cancelled' });
-    let completionTimer: ReturnType<typeof setTimeout> | undefined;
+    const fail = (error: string) => finish({ ok: false, stdout, stderr, error });
+    const abort = () => fail('Kernel connection cancelled');
+    let requestTimer: ReturnType<typeof setTimeout> | undefined;
     let pollTimer: ReturnType<typeof setTimeout> | undefined;
-    const timer = setTimeout(() => {
-      finish({ ok: false, stdout, stderr, error: 'Kernel execution timed out' });
-    }, timeoutMs || 30_000);
+    const timer = setTimeout(() => fail('Kernel execution timed out'), timeoutMs || KERNEL_REQUEST_TIMEOUT_MS);
+    timer.unref?.();
     if (params.signal?.aborted) return abort();
     params.signal?.addEventListener('abort', abort, { once: true });
-    if (typeof (timer as { unref?: () => void }).unref === 'function') {
-      (timer as { unref: () => void }).unref();
-    }
 
     try {
       ws = new WsCtor(url.toString(), {
@@ -1493,9 +1350,30 @@ export async function executeKernelCode(params: {
         },
       });
     } catch (err) {
-      finish({ ok: false, stdout, stderr, error: errorMessage(err, [params.proxyToken]) });
-      return;
+      return fail(errorMessage(err, [params.proxyToken]));
     }
+
+    const send = (type: 'execute_request' | 'input_reply', content: object, parentHeader: object = {}) => {
+      const execute = type === 'execute_request';
+      try {
+        ws?.send(JSON.stringify({
+          header: {
+            msg_id: execute ? msgId : randomUUID(),
+            username: 'username',
+            session: sessionId,
+            date: new Date().toISOString(),
+            msg_type: type,
+            version: execute ? '5.3' : '5.0',
+          },
+          parent_header: parentHeader,
+          metadata: {},
+          content,
+          channel: execute ? 'shell' : 'stdin',
+        }));
+      } catch (err) {
+        fail(errorMessage(err, [params.proxyToken]));
+      }
+    };
 
     const sendRequest = (code: string) => {
       if (settled || !ws) return;
@@ -1504,33 +1382,24 @@ export async function executeKernelCode(params: {
       reply = undefined;
       exitCode = undefined;
       execError = '';
-      try {
-        ws.send(JSON.stringify({
-          header: {
-            msg_id: msgId,
-            username: 'username',
-            session: sessionId,
-            date: new Date().toISOString(),
-            msg_type: 'execute_request',
-            version: '5.3',
-          },
-          parent_header: {},
-          metadata: {},
-          content: {
-            code,
-            silent: false,
-            store_history: false,
-            user_expressions: params.exitCodeVariable
-              ? { exitCode: 'globals().pop(' + JSON.stringify(params.exitCodeVariable) + ')' }
-              : {},
-            allow_stdin: Boolean(params.onAuthRequest),
-            stop_on_error: true,
-          },
-          channel: 'shell',
-        }));
-      } catch (err) {
-        finish({ ok: false, stdout, stderr, error: errorMessage(err, [params.proxyToken]) });
+      // Python runs in a background process. Only this short exchange has a
+      // deadline, armed before send so even a completely lost response expires.
+      if (params.exitCodeVariable) {
+        requestTimer = setTimeout(() => {
+          fail(idle || reply !== undefined ? 'Incomplete kernel response' : 'Kernel execution timed out');
+        }, KERNEL_REQUEST_TIMEOUT_MS);
+        requestTimer.unref?.();
       }
+      send('execute_request', {
+        code,
+        silent: false,
+        store_history: false,
+        user_expressions: params.exitCodeVariable
+          ? { exitCode: 'globals().pop(' + JSON.stringify(params.exitCodeVariable) + ')' }
+          : {},
+        allow_stdin: Boolean(params.onAuthRequest),
+        stop_on_error: true,
+      });
     };
 
     ws.addEventListener('open', () => {
@@ -1546,7 +1415,7 @@ export async function executeKernelCode(params: {
         : (ArrayBuffer.isView(raw) ? Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength).toString('utf8') : String(raw ?? ''));
       let msg: {
         header?: { msg_type?: string };
-        parent_header?: { msg_id?: string };
+        parent_header?: { session?: string; msg_id?: string };
         metadata?: { colab_request_type?: string; colab_msg_id?: number };
         content?: Record<string, unknown>;
       };
@@ -1556,49 +1425,39 @@ export async function executeKernelCode(params: {
         return;
       }
 
-      if (params.exitCodeVariable && (!msgId || msg.parent_header?.msg_id !== msgId)) return;
-      if (msg.header?.msg_type === 'colab_request' && msg.metadata?.colab_request_type === 'request_auth') {
+      if (!msgId || !msg?.header) return;
+      const parent = msg.parent_header;
+      if (parent?.session && parent.session !== sessionId) return;
+      if (parent?.msg_id && parent.msg_id !== msgId) return;
+      const msgType = msg.header.msg_type;
+      if (msgType === 'colab_request' && msg.metadata?.colab_request_type === 'request_auth') {
+        // Colab can route authorization by session alone. Legacy unaddressed
+        // broadcasts are for the mount handler only, never unrelated scripts.
+        if (!params.onAuthRequest && !parent?.session && !parent?.msg_id) return;
+        const requestId = msgId;
         const colabMsgId = msg.metadata.colab_msg_id;
-        const reqObj = msg.content?.request as { authType?: unknown } | undefined;
-        const authType: ColabCredentialAuthType = reqObj?.authType === 'auth_user_ephemeral'
-          ? 'auth_user_ephemeral'
-          : 'dfs_ephemeral';
+        const request = msg.content?.request as { authType?: unknown } | undefined;
+        const authType = request?.authType === 'auth_user_ephemeral' ? 'auth_user_ephemeral' : 'dfs_ephemeral';
         const sendReply = (err?: unknown) => {
-          if (settled || !ws || ws.readyState !== 1) return;
-          ws.send(JSON.stringify({
-            header: {
-              msg_id: randomUUID(),
-              msg_type: 'input_reply',
-              session: sessionId,
-              date: new Date().toISOString(),
-              username: 'username',
-              version: '5.0',
+          if (settled || ws?.readyState !== 1 || requestId !== msgId) return;
+          send('input_reply', {
+            value: {
+              type: 'colab_reply',
+              colab_msg_id: colabMsgId,
+              ...(err ? { error: errorMessage(err, [params.proxyToken]) } : {}),
             },
-            parent_header: msg.header && typeof msg.header === 'object' ? msg.header : {},
-            metadata: {},
-            channel: 'stdin',
-            content: {
-              value: {
-                type: 'colab_reply',
-                colab_msg_id: colabMsgId,
-                ...(err ? { error: err instanceof Error ? err.message : String(err) } : {}),
-              },
-            },
-          }));
+          }, msg.header);
         };
-        if (!params.onAuthRequest) {
-          sendReply(new Error('No auth handler registered'));
-          return;
+        if (!params.onAuthRequest) return sendReply(new Error('No auth handler registered'));
+        try {
+          Promise.resolve(params.onAuthRequest(authType)).then(() => sendReply(), sendReply);
+        } catch (err) {
+          sendReply(err);
         }
-        Promise.resolve(params.onAuthRequest(authType)).then(
-          () => sendReply(),
-          err => sendReply(err)
-        );
         return;
       }
 
-      if (msg.parent_header?.msg_id !== msgId) return;
-      const msgType = msg.header?.msg_type;
+      if (parent?.msg_id !== msgId) return;
       if (msgType === 'stream') {
         const chunk = typeof msg.content?.text === 'string' ? msg.content.text : '';
         params.onStream?.(msg.content?.name === 'stderr' ? 'stderr' : 'stdout', chunk);
@@ -1625,8 +1484,7 @@ export async function executeKernelCode(params: {
             && /^(?:-1|0|[1-9]\d{0,2})$/.test(rawCode) && Number(rawCode) <= 255) {
             exitCode = Number(rawCode);
           } else {
-            finish({ ok: false, stdout, stderr, error: execError || 'Missing script exit code' });
-            return;
+            return fail(execError || 'Missing script exit code');
           }
         }
         if (!reply && !execError && typeof msg.content?.evalue === 'string') {
@@ -1639,8 +1497,7 @@ export async function executeKernelCode(params: {
           // Keep one socket per run. Each short poll gets a new Jupyter request
           // ID so late output or replies from another run cannot finish it.
           msgId = '';
-          if (completionTimer) clearTimeout(completionTimer);
-          completionTimer = undefined;
+          clearTimeout(requestTimer);
           pollTimer = setTimeout(() => sendRequest(pollCode), 350);
           return;
         }
@@ -1651,13 +1508,6 @@ export async function executeKernelCode(params: {
           ...(exitCode !== undefined ? { exitCode } : {}),
           ...(!reply ? { error: execError || 'Kernel execution failed' } : {}),
         });
-      } else if (params.exitCodeVariable && (idle || reply !== undefined) && !completionTimer) {
-        // The kernel has already signalled completion on one channel. A lost
-        // counterpart must not leave the card running forever.
-        completionTimer = setTimeout(() => {
-          finish({ ok: false, stdout, stderr, error: 'Incomplete kernel response' });
-        }, 30_000);
-        completionTimer.unref?.();
       }
     });
 
@@ -1667,13 +1517,11 @@ export async function executeKernelCode(params: {
         || (ev as { error?: { message?: string } })?.error?.message
         || 'Kernel WebSocket error';
       execError = redactSensitiveText(msg, [params.proxyToken]);
-      if (params.exitCodeVariable) finish({ ok: false, stdout, stderr, error: execError });
+      if (params.exitCodeVariable) fail(execError);
     });
 
     ws.addEventListener('close', () => {
-      if (!settled) {
-        finish({ ok: false, stdout, stderr, error: execError || 'Kernel WebSocket closed before completion' });
-      }
+      fail(execError || 'Kernel WebSocket closed before completion');
     });
   });
 }
@@ -1692,6 +1540,7 @@ export type ColabFileErrorCode =
   | 'invalid_path'
   | 'not_signed_in'
   | 'not_found'
+  | 'already_exists'
   | 'is_directory'
   | 'binary'
   | 'too_large'
@@ -1902,12 +1751,33 @@ function buildContentsUrl(base: string, encodedPath: string, query?: Record<stri
   return `${base}/api/contents/${encodedPath}?${params.toString()}`;
 }
 
+const DRIVE_ROOT = '/content/drive';
+const DRIVE_HOME = `${DRIVE_ROOT}/MyDrive`;
+const DRIVE_FILESYSTEM = 'fuse.drive';
+
+/** Use the same mount point, filesystem and directory as the read-only probe. */
+export function driveMountCode(): string {
+  return `exec("""
+import os
+
+def mounted():
+    with open('/proc/mounts', encoding='utf-8', errors='replace') as mounts:
+        found = any(row.split()[1:3] == ['${DRIVE_ROOT}', '${DRIVE_FILESYSTEM}'] for row in mounts)
+    return found and os.path.isdir('${DRIVE_HOME}')
+
+if mounted():
+    print('__ORCA_DRV__:already_mounted')
+else:
+    from google.colab import drive
+    drive.mount('${DRIVE_ROOT}')
+    if not mounted():
+        raise RuntimeError('Google Drive mount verification failed')
+    print('__ORCA_DRV__:mounted_now')
+""", {})`;
+}
+
 /** Read-only check via Jupyter. null means the previous status should be kept. */
-export async function fetchDriveMountStatus(params: {
-  fetchFn?: FetchLike;
-  proxyUrl: string;
-  proxyToken: string;
-}): Promise<boolean | null> {
+export async function fetchDriveMountStatus(params: ProxyRequest): Promise<boolean | null> {
   const base = normalizeTrustedProxyBase(params.proxyUrl);
   if (!base) return null;
   const fetchFn = params.fetchFn ?? fetch;
@@ -1930,13 +1800,13 @@ export async function fetchDriveMountStatus(params: {
     const table = await parseColabJsonSafe(mounts);
     if (table?.type !== 'file' || table.format !== 'text' || typeof table.content !== 'string') return null;
     const rows = table.content.trim().split('\n').map(line => line.trim().split(/\s+/));
-    if (!rows.some(([, path, type]) => path === '/content/drive' && type === 'fuse.drive')) {
+    if (!rows.some(([, path, type]) => path === DRIVE_ROOT && type === DRIVE_FILESYSTEM)) {
       // An empty or malformed response is not evidence of an unmount.
       return rows.some(([, path, type]) => path === '/' && type) ? false : null;
     }
 
     // Check directory metadata only. Never list the user's Drive files.
-    const dir = await fetchFn(buildContentsUrl(base, 'content/drive/MyDrive', { content: '0' }), init);
+    const dir = await fetchFn(buildContentsUrl(base, DRIVE_HOME.slice(1), { content: '0' }), init);
     if (!dir.ok) {
       await dir.body?.cancel();
       return dir.status === 404 ? false : null;
@@ -2057,13 +1927,7 @@ export function prepareColabFileWrite(params: {
 }
 
 /** List directory entries from a Colab runtime via the Jupyter Contents API. */
-export async function listColabFiles(params: {
-  fetchFn?: FetchLike;
-  proxyUrl: string;
-  proxyToken: string;
-  path?: string;
-  timeoutMs?: number;
-}): Promise<ListColabFilesResult> {
+export async function listColabFiles(params: ProxyRequest & { path?: string }): Promise<ListColabFilesResult> {
   const base = normalizeTrustedProxyBase(params.proxyUrl);
   if (!base) {
     return { ok: false, error: 'Untrusted runtime proxy URL' };
@@ -2127,44 +1991,16 @@ export async function listColabFiles(params: {
   }
 }
 
-function createLinkedAbortSignal(
-  timeoutMs: number,
-  external?: AbortSignal
-): { signal: AbortSignal; cleanup: () => void } {
-  const controller = new AbortController();
-  const timer = setTimeout(() => {
-    const err = new Error('Request timed out');
-    err.name = 'TimeoutError';
-    controller.abort(err);
-  }, timeoutMs);
-  if (typeof (timer as { unref?: () => void }).unref === 'function') {
-    (timer as { unref: () => void }).unref();
-  }
-  const onExternalAbort = () => controller.abort(external?.reason);
-  if (external) {
-    if (external.aborted) {
-      controller.abort(external.reason);
-    } else {
-      external.addEventListener('abort', onExternalAbort, { once: true });
-    }
-  }
-  return {
-    signal: controller.signal,
-    cleanup: () => {
-      clearTimeout(timer);
-      external?.removeEventListener('abort', onExternalAbort);
-    },
-  };
+type FileTarget = ProxyRequest & { path: string };
+
+function fileDeadline(timeoutMs: number, external?: AbortSignal): AbortSignal {
+  const deadline = AbortSignal.timeout(timeoutMs);
+  return external ? AbortSignal.any([external, deadline]) : deadline;
 }
 
 /** Read a remote file as UTF-8 text (or formatted JSON notebook) or base64 via Jupyter Contents API. */
-export async function readColabFile(params: {
-  fetchFn?: FetchLike;
-  proxyUrl: string;
-  proxyToken: string;
-  path: string;
+export async function readColabFile(params: FileTarget & {
   mode?: 'text' | 'base64';
-  timeoutMs?: number;
   signal?: AbortSignal;
   onProgress?: (p: { loaded: number; total: number | null }) => void;
 }): Promise<ReadColabFileResult> {
@@ -2194,25 +2030,17 @@ export async function readColabFile(params: {
   const headers = buildProxyHeaders(params.proxyToken);
 
   try {
-    let meta: Record<string, unknown> | null = null;
-    const metaSig = createLinkedAbortSignal(Math.min(timeoutMs, 15_000), params.signal);
-    try {
-      const metaRes = await fetchFn(buildContentsUrl(base, encodedPath, { content: '0' }), {
-        method: 'GET',
-        headers,
-        signal: metaSig.signal,
-      });
-      if (params.signal?.aborted) return cancelledFailure();
-      if (!metaRes.ok) {
-        return await contentsHttpFailure(metaRes, params.proxyToken);
-      }
-      meta = await parseColabJsonSafe(metaRes);
-      if (params.signal?.aborted) return cancelledFailure();
-      if (!meta) {
-        return { ok: false, status: metaRes.status, error: 'Invalid contents response JSON' };
-      }
-    } finally {
-      metaSig.cleanup();
+    const metaRes = await fetchFn(buildContentsUrl(base, encodedPath, { content: '0' }), {
+      method: 'GET',
+      headers,
+      signal: fileDeadline(Math.min(timeoutMs, 15_000), params.signal),
+    });
+    if (params.signal?.aborted) return cancelledFailure();
+    if (!metaRes.ok) return await contentsHttpFailure(metaRes, params.proxyToken);
+    const meta = await parseColabJsonSafe(metaRes);
+    if (params.signal?.aborted) return cancelledFailure();
+    if (!meta) {
+      return { ok: false, status: metaRes.status, error: 'Invalid contents response JSON' };
     }
 
     if (meta.type === 'directory') {
@@ -2230,113 +2058,88 @@ export async function readColabFile(params: {
     }
 
     let data: Record<string, unknown> | null = null;
-    let dataStatus = 200;
-    const dataSig = createLinkedAbortSignal(timeoutMs, params.signal);
-    try {
-      const query = mode === 'base64'
-        ? { type: 'file', format: 'base64', content: '1' }
-        : { content: '1' };
-      const dataRes = await fetchFn(buildContentsUrl(base, encodedPath, query), {
-        method: 'GET',
-        headers,
-        signal: dataSig.signal,
-      });
-      dataStatus = dataRes.status;
-      if (params.signal?.aborted) return cancelledFailure();
-      if (!dataRes.ok) {
-        return await contentsHttpFailure(dataRes, params.proxyToken);
-      }
+    const query: Record<string, string> = mode === 'base64'
+      ? { type: 'file', format: 'base64', content: '1' }
+      : { content: '1' };
+    const signal = fileDeadline(timeoutMs, params.signal);
+    const dataRes = await fetchFn(buildContentsUrl(base, encodedPath, query), { method: 'GET', headers, signal });
+    if (params.signal?.aborted) return cancelledFailure();
+    if (!dataRes.ok) return await contentsHttpFailure(dataRes, params.proxyToken);
 
-      const encoding = dataRes.headers?.get('content-encoding')?.trim().toLowerCase() ?? '';
-      const rawLen = dataRes.headers?.get('content-length')?.trim() ?? '';
-      const parsedLen = /^\d+$/.test(rawLen) ? Number(rawLen) : NaN;
-      const hasTrustedLen = (!encoding || encoding === 'identity') && Number.isFinite(parsedLen) && parsedLen > 0;
-      const estimatedTotal = hasTrustedLen
-        ? parsedLen
-        : (metaSize !== null && metaSize > 0
-            ? (mode === 'base64' ? Math.ceil(metaSize / 3) * 4 : metaSize)
-            : null);
+    const encoding = dataRes.headers?.get('content-encoding')?.trim().toLowerCase() ?? '';
+    const rawLen = dataRes.headers?.get('content-length')?.trim() ?? '';
+    const parsedLen = /^\d+$/.test(rawLen) ? Number(rawLen) : NaN;
+    const hasTrustedLen = (!encoding || encoding === 'identity') && Number.isFinite(parsedLen) && parsedLen > 0;
+    const estimatedTotal = hasTrustedLen
+      ? parsedLen
+      : (metaSize !== null && metaSize > 0
+          ? (mode === 'base64' ? Math.ceil(metaSize / 3) * 4 : metaSize)
+          : null);
 
-      let lastEmittedLoaded = -1;
-      const emitProgress = (loaded: number) => {
-        if (!params.onProgress || params.signal?.aborted) return;
-        lastEmittedLoaded = loaded;
-        const total = estimatedTotal !== null && loaded > estimatedTotal ? null : estimatedTotal;
-        params.onProgress({ loaded, total });
+    let lastEmittedLoaded = -1;
+    const emitProgress = (loaded: number) => {
+      if (!params.onProgress || params.signal?.aborted) return;
+      lastEmittedLoaded = loaded;
+      const total = estimatedTotal !== null && loaded > estimatedTotal ? null : estimatedTotal;
+      params.onProgress({ loaded, total });
+    };
+    emitProgress(0);
+
+    if (typeof dataRes.body?.getReader === 'function') {
+      const reader = dataRes.body.getReader();
+      const maxWireBytes = FILE_BINARY_MAX_BYTES * 2;
+      const chunks: Uint8Array[] = [];
+      let loaded = 0;
+      let lastEmitAt = Date.now();
+      const onReaderAbort = () => {
+        void reader.cancel().catch(() => {});
       };
-      emitProgress(0);
-
-      if (typeof dataRes.body?.getReader === 'function') {
-        const reader = dataRes.body.getReader();
-        const maxWireBytes = FILE_BINARY_MAX_BYTES * 2;
-        const chunks: Uint8Array[] = [];
-        let loaded = 0;
-        let lastEmitAt = Date.now();
-        const onReaderAbort = () => {
-          void reader.cancel().catch(() => {});
-        };
-        if (dataSig.signal.aborted) {
-          onReaderAbort();
-        } else {
-          dataSig.signal.addEventListener('abort', onReaderAbort, { once: true });
-        }
-        try {
-          while (true) {
-            if (params.signal?.aborted) {
+      if (signal.aborted) onReaderAbort();
+      else signal.addEventListener('abort', onReaderAbort, { once: true });
+      try {
+        while (true) {
+          signal.throwIfAborted();
+          const step = await reader.read();
+          if (step.done) break;
+          const value = step.value;
+          if (value && value.byteLength > 0) {
+            loaded += value.byteLength;
+            if (loaded > maxWireBytes) {
               await reader.cancel().catch(() => {});
-              return cancelledFailure();
+              return { ok: false, code: 'too_large', error: `File exceeds ${maxBytes} bytes limit` };
             }
-            if (dataSig.signal.aborted) {
-              await reader.cancel().catch(() => {});
-              throw dataSig.signal.reason ?? Object.assign(new Error('Request timed out'), { name: 'TimeoutError' });
-            }
-            const step = await reader.read();
-            if (step.done) break;
-            const value = step.value;
-            if (value && value.byteLength > 0) {
-              loaded += value.byteLength;
-              if (loaded > maxWireBytes) {
-                await reader.cancel().catch(() => {});
-                return { ok: false, code: 'too_large', error: `File exceeds ${maxBytes} bytes limit` };
-              }
-              chunks.push(value);
-              const now = Date.now();
-              if (now - lastEmitAt >= FILE_PROGRESS_THROTTLE_MS) {
-                lastEmitAt = now;
-                emitProgress(loaded);
-              }
+            chunks.push(value);
+            const now = Date.now();
+            if (now - lastEmitAt >= FILE_PROGRESS_THROTTLE_MS) {
+              lastEmitAt = now;
+              emitProgress(loaded);
             }
           }
-        } finally {
-          dataSig.signal.removeEventListener('abort', onReaderAbort);
-          try { reader.releaseLock(); } catch {}
         }
-        if (params.signal?.aborted) return cancelledFailure();
-        if (dataSig.signal.aborted) {
-          throw dataSig.signal.reason ?? Object.assign(new Error('Request timed out'), { name: 'TimeoutError' });
-        }
-        if (loaded !== lastEmittedLoaded) {
-          emitProgress(loaded);
-        }
-        try {
-          const cleaned = stripXssiPrefix(Buffer.concat(chunks).toString('utf8')).trim();
-          const parsed: unknown = cleaned ? JSON.parse(cleaned) : null;
-          data = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-            ? (parsed as Record<string, unknown>)
-            : null;
-        } catch {
-          data = null;
-        }
-      } else {
-        data = await parseColabJsonSafe(dataRes);
-        if (params.signal?.aborted) return cancelledFailure();
+      } finally {
+        signal.removeEventListener('abort', onReaderAbort);
+        try { reader.releaseLock(); } catch {}
       }
-    } finally {
-      dataSig.cleanup();
+      signal.throwIfAborted();
+      if (loaded !== lastEmittedLoaded) {
+        emitProgress(loaded);
+      }
+      try {
+        const cleaned = stripXssiPrefix(Buffer.concat(chunks).toString('utf8')).trim();
+        const parsed: unknown = cleaned ? JSON.parse(cleaned) : null;
+        data = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+          ? (parsed as Record<string, unknown>)
+          : null;
+      } catch {
+        data = null;
+      }
+    } else {
+      data = await parseColabJsonSafe(dataRes);
+      if (params.signal?.aborted) return cancelledFailure();
     }
 
     if (!data) {
-      return { ok: false, status: dataStatus, error: 'Invalid contents response JSON' };
+      return { ok: false, status: dataRes.status, error: 'Invalid contents response JSON' };
     }
     if (data.type === 'directory') {
       return { ok: false, code: 'is_directory', error: 'Path is a directory' };
@@ -2408,165 +2211,97 @@ export async function readColabFile(params: {
   }
 }
 
-/** Write (create or overwrite) a remote file via Jupyter Contents API PUT. */
-export async function writeColabFile(params: {
-  fetchFn?: FetchLike;
-  proxyUrl: string;
-  proxyToken: string;
-  path: string;
+type ContentsChange = {
+  method: 'PUT' | 'PATCH' | 'DELETE';
+  path: string; // Canonical path returned to the caller, including the new name for PATCH.
+  encodedPath: string;
+  payload?: object;
+  createOnly?: boolean;
+};
+
+async function changeContents(params: ProxyRequest, change: ContentsChange): Promise<ColabFilePathResult> {
+  const base = normalizeTrustedProxyBase(params.proxyUrl);
+  if (!base) return { ok: false, error: 'Untrusted runtime proxy URL' };
+  const fetchFn = params.fetchFn ?? fetch;
+  const headers = buildProxyHeaders(params.proxyToken);
+  try {
+    const signal = AbortSignal.timeout(params.timeoutMs ?? 15_000);
+    if (change.createOnly) {
+      // Jupyter PUT overwrites. Check the exact path, never infer absence from
+      // a directory listing. The worker serializes local writers to this path.
+      const meta = await fetchFn(buildContentsUrl(base, change.encodedPath, { content: '0' }), {
+        method: 'GET',
+        headers,
+        signal,
+        cache: 'no-store',
+        redirect: 'error',
+      });
+      if (meta.status !== 404) {
+        if (!meta.ok) return await contentsHttpFailure(meta, params.proxyToken);
+        const entry = await parseColabJsonSafe(meta);
+        if (entry?.type === 'directory') {
+          return { ok: false, status: 409, code: 'is_directory', error: 'Path is a directory' };
+        }
+        return { ok: false, status: 409, code: 'already_exists', error: 'File or directory already exists' };
+      }
+      await meta.body?.cancel().catch(() => {});
+      signal.throwIfAborted();
+    }
+    const res = await fetchFn(buildContentsUrl(base, change.encodedPath), {
+      method: change.method,
+      headers: change.payload ? { ...headers, 'Content-Type': 'application/json' } : headers,
+      body: JSON.stringify(change.payload),
+      signal,
+      redirect: 'error',
+    });
+    if (!res.ok) return await contentsHttpFailure(res, params.proxyToken);
+    await res.body?.cancel().catch(() => {});
+    return { ok: true, path: change.path };
+  } catch (err) {
+    return { ok: false, error: errorMessage(err, [params.proxyToken]) };
+  }
+}
+
+/** PUT creates or replaces a file unless the caller explicitly requests create-only. */
+export async function writeColabFile(params: FileTarget & {
   format?: 'text' | 'base64';
   content: string;
   isNotebook?: boolean;
-  timeoutMs?: number;
+  createOnly?: boolean;
 }): Promise<ColabFilePathResult> {
-  const base = normalizeTrustedProxyBase(params.proxyUrl);
-  if (!base) {
-    return { ok: false, error: 'Untrusted runtime proxy URL' };
-  }
   const prepared = prepareColabFileWrite(params);
-  if (!prepared.ok) {
-    return prepared;
-  }
-  const fetchFn = params.fetchFn ?? fetch;
-  const timeoutMs = params.timeoutMs ?? FILE_TRANSFER_DEFAULT_TIMEOUT_MS;
-
-  try {
-    const res = await fetchFn(buildContentsUrl(base, prepared.encodedPath), {
-      method: 'PUT',
-      headers: {
-        ...buildProxyHeaders(params.proxyToken),
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(prepared.payload),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (!res.ok) {
-      return await contentsHttpFailure(res, params.proxyToken);
-    }
-    await res.body?.cancel().catch(() => {});
-    return { ok: true, path: prepared.path };
-  } catch (err) {
-    return { ok: false, error: errorMessage(err, [params.proxyToken]) };
-  }
+  if (!prepared.ok) return prepared;
+  return putPreparedFile(params, prepared, params.createOnly);
 }
 
-/** Create a remote directory via Jupyter Contents API PUT. */
-export async function mkdirColab(params: {
-  fetchFn?: FetchLike;
-  proxyUrl: string;
-  proxyToken: string;
-  path: string;
-  timeoutMs?: number;
-}): Promise<ColabFilePathResult> {
-  const base = normalizeTrustedProxyBase(params.proxyUrl);
-  if (!base) {
-    return { ok: false, error: 'Untrusted runtime proxy URL' };
-  }
-  const segments = splitColabFilePath(params.path);
-  if (segments === null || segments.length === 0) {
-    return { ok: false, code: 'invalid_path', error: 'Invalid or empty directory path' };
-  }
-  const cleanPath = segments.join('/');
-  const encodedPath = segments.map(encodeURIComponent).join('/');
-  const fetchFn = params.fetchFn ?? fetch;
-  const timeoutMs = params.timeoutMs ?? 15_000;
-
-  try {
-    const res = await fetchFn(buildContentsUrl(base, encodedPath), {
-      method: 'PUT',
-      headers: {
-        ...buildProxyHeaders(params.proxyToken),
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ type: 'directory' }),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (!res.ok) {
-      return await contentsHttpFailure(res, params.proxyToken);
-    }
-    await res.body?.cancel().catch(() => {});
-    return { ok: true, path: cleanPath };
-  } catch (err) {
-    return { ok: false, error: errorMessage(err, [params.proxyToken]) };
-  }
+export function putPreparedFile(
+  params: ProxyRequest, prepared: Extract<ReturnType<typeof prepareColabFileWrite>, { ok: true }>, createOnly = false,
+): Promise<ColabFilePathResult> {
+  return changeContents(
+    { ...params, timeoutMs: params.timeoutMs ?? FILE_TRANSFER_DEFAULT_TIMEOUT_MS },
+    { ...prepared, method: 'PUT', createOnly }
+  );
 }
 
-/** Rename or move a remote file or directory via Jupyter Contents API PATCH. */
-export async function renameColabFile(params: {
-  fetchFn?: FetchLike;
-  proxyUrl: string;
-  proxyToken: string;
-  path: string;
-  newPath: string;
-  timeoutMs?: number;
-}): Promise<ColabFilePathResult> {
-  const base = normalizeTrustedProxyBase(params.proxyUrl);
-  if (!base) {
-    return { ok: false, error: 'Untrusted runtime proxy URL' };
-  }
-  const segments = splitColabFilePath(params.path);
-  const newSegments = splitColabFilePath(params.newPath);
-  if (segments === null || segments.length === 0 || newSegments === null || newSegments.length === 0) {
-    return { ok: false, code: 'invalid_path', error: 'Invalid or empty file path' };
-  }
-  const encodedPath = segments.map(encodeURIComponent).join('/');
-  const cleanNewPath = newSegments.join('/');
-  const fetchFn = params.fetchFn ?? fetch;
-  const timeoutMs = params.timeoutMs ?? 15_000;
-
-  try {
-    const res = await fetchFn(buildContentsUrl(base, encodedPath), {
-      method: 'PATCH',
-      headers: {
-        ...buildProxyHeaders(params.proxyToken),
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ path: cleanNewPath }),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (!res.ok) {
-      return await contentsHttpFailure(res, params.proxyToken);
-    }
-    await res.body?.cancel().catch(() => {});
-    return { ok: true, path: cleanNewPath };
-  } catch (err) {
-    return { ok: false, error: errorMessage(err, [params.proxyToken]) };
-  }
+export async function mkdirColab(params: FileTarget & { createOnly?: boolean }): Promise<ColabFilePathResult> {
+  const path = sanitizeColabFilePath(params.path);
+  const encodedPath = normalizeColabFilePath(params.path);
+  if (!path || !encodedPath) return { ok: false, code: 'invalid_path', error: 'Invalid or empty directory path' };
+  return changeContents(params, {
+    method: 'PUT', path, encodedPath, payload: { type: 'directory' }, createOnly: params.createOnly,
+  });
 }
 
-/** Delete a remote file or directory via Jupyter Contents API DELETE. */
-export async function deleteColabFile(params: {
-  fetchFn?: FetchLike;
-  proxyUrl: string;
-  proxyToken: string;
-  path: string;
-  timeoutMs?: number;
-}): Promise<ColabFilePathResult> {
-  const base = normalizeTrustedProxyBase(params.proxyUrl);
-  if (!base) {
-    return { ok: false, error: 'Untrusted runtime proxy URL' };
-  }
-  const segments = splitColabFilePath(params.path);
-  if (segments === null || segments.length === 0) {
-    return { ok: false, code: 'invalid_path', error: 'Invalid or empty file path' };
-  }
-  const cleanPath = segments.join('/');
-  const encodedPath = segments.map(encodeURIComponent).join('/');
-  const fetchFn = params.fetchFn ?? fetch;
-  const timeoutMs = params.timeoutMs ?? 15_000;
+export async function renameColabFile(params: FileTarget & { newPath: string }): Promise<ColabFilePathResult> {
+  const path = sanitizeColabFilePath(params.newPath);
+  const encodedPath = normalizeColabFilePath(params.path);
+  if (!path || !encodedPath) return { ok: false, code: 'invalid_path', error: 'Invalid or empty file path' };
+  return changeContents(params, { method: 'PATCH', path, encodedPath, payload: { path } });
+}
 
-  try {
-    const res = await fetchFn(buildContentsUrl(base, encodedPath), {
-      method: 'DELETE',
-      headers: buildProxyHeaders(params.proxyToken),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (!res.ok) {
-      return await contentsHttpFailure(res, params.proxyToken);
-    }
-    await res.body?.cancel().catch(() => {});
-    return { ok: true, path: cleanPath };
-  } catch (err) {
-    return { ok: false, error: errorMessage(err, [params.proxyToken]) };
-  }
+export async function deleteColabFile(params: FileTarget): Promise<ColabFilePathResult> {
+  const path = sanitizeColabFilePath(params.path);
+  const encodedPath = normalizeColabFilePath(params.path);
+  if (!path || !encodedPath) return { ok: false, code: 'invalid_path', error: 'Invalid or empty file path' };
+  return changeContents(params, { method: 'DELETE', path, encodedPath });
 }
