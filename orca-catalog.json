@@ -11,15 +11,15 @@
         "url": "https://github.com/jecyxyf/orca-colab-plugin.git",
         "ref": "release"
       },
-      "description": "Run Python on Google Colab from Orca. Choose a GPU or TPU, schedule scripts, monitor usage and manage remote files in a sidebar with 17 languages.",
+      "description": "This unofficial community plugin for Google Colab is not affiliated with or endorsed by Google. Choose a GPU or TPU, schedule Python scripts, monitor usage and manage remote files from Orca.",
       "categories": [
         "productivity"
       ],
       "releases": [
         {
-          "version": "0.0.3",
-          "commit": "43553640ac8d53da716f76271b7624d04e4a98e8",
-          "contentHash": "d51193b883ed01cadb53edca5de6031c9684989007ed298e0650c66d071cd8b8",
+          "version": "0.0.4",
+          "commit": "ac84188bb849dc98e6e13e8fb5ff426f23f42ca9",
+          "contentHash": "35d9e1b8ff8481ba87dd881e3a45296a33f76190769cc451c9bc2c5b8a02482e",
           "execution": "trusted-worker",
           "minimumOrca": "1.4.291",
           "name": "Colab Plugin",
@@ -48,41 +48,71 @@
             "icon": {
               "path": "assets/icon.png",
               "alt": "Colab Plugin",
-              "sha256": "df0860a4954bdda3d2f6d89bade534121a609e6db6a7f936e3560c38567eed69",
+              "sha256": "41f2619a99eba0d5318429308607e82e79eba9ee70274f5d81a83dfe5ea8af6a",
               "width": 600,
               "height": 600
             },
             "cover": {
-              "path": "assets/0.0.3/cover.jpg",
-              "alt": "Colab Plugin v0.0.3 showing GPU selection, a running T4 and two Python scripts in the Orca sidebar",
-              "sha256": "ffdffb2305d4a6489d336272f64508e35f031fca1ecb42e7872dca2eee6c4cbb",
+              "path": "assets/0.0.4/cover.jpg",
+              "alt": "Colab Plugin v0.0.4 showing GPU selection, a running T4 and two Python scripts in the Orca sidebar",
+              "sha256": "ea6fc7b1c28fb07626ec9e7d3454fd2516b5fed8e1086c606c1d8d71fa97bf63",
               "width": 800,
               "height": 500
             },
             "screenshots": [
               {
-                "path": "assets/0.0.3/request.jpg",
+                "path": "assets/0.0.4/request.jpg",
                 "alt": "Request a T4 GPU with a retry interval, a maximum number of attempts and an optional start time",
-                "sha256": "49eb8617483988e78bddd710bf31535834fe95bffa6c1152d3923b2e923dfeb6",
+                "sha256": "75e2f79704633cff3f53b64e031c081a7f13bc7f7497124436d5d66502d812df",
                 "width": 1280,
                 "height": 800
               },
               {
-                "path": "assets/0.0.3/runtime.jpg",
+                "path": "assets/0.0.4/runtime.jpg",
                 "alt": "An active T4 runtime with memory, disk and GPU meters, Drive mounted and a working directory for a coding agent",
-                "sha256": "9533056df0badf79b7db4a888763905a84bea63774591614e51eced1bf41335f",
+                "sha256": "b32f5dfbe7a08874df2effd6b2690d5a0dc146395d6eaf6dd966c2572e4e9170",
                 "width": 1280,
                 "height": 800
               },
               {
-                "path": "assets/0.0.3/scripts.jpg",
+                "path": "assets/0.0.4/scripts.jpg",
                 "alt": "A remote training script runs while a local evaluation script waits for its scheduled start",
-                "sha256": "c8dd56dbd45e30251576c0a4fdad777cfca116acacfa0eb408312ed23b7b6c7f",
+                "sha256": "29eedd1c2b58128b5dd29b65aebd4c14dc1bf5198783b2d52b7b580616e8e072",
                 "width": 1280,
                 "height": 800
               }
             ]
           },
+          "changelog": "Introduced an original cloud and terminal icon and clarified that this is an unofficial community plugin. Removed the terminal output check when Orca returns a partial list of tabs."
+        },
+        {
+          "version": "0.0.3",
+          "commit": "43553640ac8d53da716f76271b7624d04e4a98e8",
+          "contentHash": "d51193b883ed01cadb53edca5de6031c9684989007ed298e0650c66d071cd8b8",
+          "execution": "trusted-worker",
+          "minimumOrca": "1.4.291",
+          "name": "Colab Plugin",
+          "license": "MIT",
+          "repository": "https://github.com/jecyxyf/orca-colab-plugin",
+          "homepage": "https://github.com/jecyxyf/orca-colab-plugin#readme",
+          "updatedAt": "2026-12-20",
+          "contributes": [
+            {
+              "kind": "panels",
+              "name": "Colab Plugin"
+            },
+            {
+              "kind": "statusBarItems",
+              "name": "colab-status"
+            }
+          ],
+          "capabilities": [
+            "secrets:own",
+            "storage:own",
+            "workspace:read",
+            "workspace:write",
+            "terminal:send"
+          ],
           "changelog": "Choose local Python scripts with the system file dialog. The release no longer bundles native file picker binaries. Added a cover and three screenshots for the plugin directory."
         },
         {
@@ -113,15 +143,6 @@
             "workspace:write",
             "terminal:send"
           ],
-          "images": {
-            "icon": {
-              "path": "assets/icon.png",
-              "alt": "orca-colab-plugin",
-              "sha256": "df0860a4954bdda3d2f6d89bade534121a609e6db6a7f936e3560c38567eed69",
-              "width": 600,
-              "height": 600
-            }
-          },
           "changelog": "First release. Request Colab runtimes, schedule Python scripts, monitor resources, manage files and connect a coding agent from the Orca sidebar in 17 languages."
         }
       ]
