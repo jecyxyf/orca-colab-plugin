@@ -4020,17 +4020,17 @@ describe('colab worker handlers', () => {
       assert.equal(past.ok, false);
       assert.equal(past.code, 'past_time');
 
-      // Schedule in future (+300s), clamps interval 10->60, maxAttempts 200->100.
+      // Schedule in future (+300s), clamp interval 9->10 and maxAttempts 200->100.
       const sched = (await worker.request('colab.schedule.autoApply.start', {
         hw: 'T4',
         highRam: false,
-        intervalSec: 10,
+        intervalSec: 9,
         maxAttempts: 200,
         startAt: baseNow + 300_000,
       })) as { ok: boolean; autoApply: { phase: string; intervalSec: number; maxAttempts: number } };
       assert.equal(sched.ok, true);
       assert.equal(sched.autoApply.phase, 'scheduled');
-      assert.equal(sched.autoApply.intervalSec, 60);
+      assert.equal(sched.autoApply.intervalSec, 10);
       assert.equal(sched.autoApply.maxAttempts, 100);
       assertNoUndefinedValues(sched);
 
@@ -4039,12 +4039,12 @@ describe('colab worker handlers', () => {
       assert.equal(stopSched.ok, true);
       assert.equal(stopSched.stoppedImmediately, true);
 
-      // Immediate start: attempt 1 -> 503 -> silent wait (60s) -> attempt 2 -> ok.
+      // Immediate start: attempt 1 -> 503 -> silent wait (10s) -> attempt 2 -> ok.
       const postCountBefore = worker.posts.length;
       const startNow = (await worker.request('colab.schedule.autoApply.start', {
         hw: 'T4',
         highRam: false,
-        intervalSec: 60,
+        intervalSec: 10,
         maxAttempts: 3,
         startAt: null,
       })) as { ok: boolean; autoApply: { phase: string } };
@@ -4059,7 +4059,10 @@ describe('colab worker handlers', () => {
       const midErrorNotice = worker.posts.slice(postCountBefore).find(p => p.event === 'colab.schedule.changed' && (p.payload as { notice?: unknown }).notice);
       assert.equal(midErrorNotice, undefined, 'mid-loop failure must stay silent');
 
-      clock.setNow(baseNow + 60_000);
+      clock.setNow(baseNow + 9_999);
+      await clock.flushDue();
+      assert.equal(assignAttempts, 1, 'must wait the full 10 seconds before retrying');
+      clock.setNow(baseNow + 10_000);
       await clock.flushDue();
       await new Promise(r => setImmediate(r));
       assert.equal(assignAttempts, 2);

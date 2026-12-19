@@ -484,68 +484,11 @@
 
     .btn-full { width: 100%; }
 
-    .btn-row {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-    }
-
-    .btn-row > .btn {
-      flex: 1 1 auto;
-    }
-
-    /* Alert Banner */
-    .alerts-dock {
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-      margin-top: auto;
-    }
-
-    .alert {
-      display: flex;
-      align-items: flex-start;
-      gap: 8px;
-      padding: 10px 11px;
-      border-radius: var(--radius);
-      border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
-      background: var(--danger-soft);
-      color: var(--fg);
-      font-size: 13px;
-    }
-
-    .alert-icon {
-      color: var(--danger);
-      flex: none;
-      margin-top: 1px;
-    }
-
-    .alert-body {
-      flex: 1 1 auto;
-      min-width: 0;
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-      overflow-wrap: anywhere;
-    }
-
-    .alert-title {
-      font-weight: 700;
-      color: var(--danger);
-    }
-
-    .alert-list {
-      display: flex;
-      flex-direction: column;
-      gap: 3px;
-    }
-
     /* Toast */
     .toast {
       position: fixed;
       left: 12px;
       right: 12px;
-      bottom: 12px;
       z-index: 40;
       padding: 8px 11px;
       border-radius: 8px;
@@ -560,7 +503,20 @@
       gap: 8px;
     }
 
-    #toast-text {
+    #toast { bottom: 12px; }
+
+    #error-toast {
+      top: 12px;
+      border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+    }
+
+    #error-toast-text {
+      max-height: 30dvh;
+      overflow-y: auto;
+      white-space: pre-line;
+    }
+
+    .toast > span {
       min-width: 0;
       overflow-wrap: anywhere;
     }
@@ -1381,8 +1337,6 @@
       padding: 8px;
     }
 
-    .content.is-files > #alerts-dock { display: none !important; }
-
     /* Files tab: lazy directory tree + editor */
     .files-panel {
       flex: 1 1 auto;
@@ -1946,7 +1900,7 @@
               <div class="auto-apply-inputs">
                 <label class="auto-apply-field">
                   <span class="auto-apply-label" data-i18n="label-retry-interval">间隔(秒)</span>
-                  <input class="input auto-apply-input" id="input-retry-interval" type="number" min="60" max="3600" step="1" value="180" inputmode="numeric">
+                  <input class="input auto-apply-input" id="input-retry-interval" type="number" min="10" max="3600" step="1" value="180" inputmode="numeric">
                 </label>
                 <label class="auto-apply-field">
                   <span class="auto-apply-label" data-i18n="label-retry-max">最大次数</span>
@@ -2045,51 +1999,14 @@
           </div>
         </div>
       </section>
-
-      <!-- Unified bottom alerts dock -->
-      <section class="alerts-dock" id="alerts-dock" aria-live="polite" hidden>
-        <div class="alert" id="error-banner" role="alert" hidden>
-          <svg class="alert-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/>
-          </svg>
-          <div class="alert-body">
-            <div class="alert-title" id="error-title" data-i18n="err-title">无法连接 Colab 服务</div>
-            <div id="error-desc" data-i18n="err-desc">请求 Colab 服务失败，请检查网络连接或重试。</div>
-            <div class="btn-row">
-              <button class="btn btn-secondary btn-sm" id="btn-error-recheck" type="button" data-action="recheck" data-i18n="err-recheck">重新检测</button>
-              <button class="btn btn-secondary btn-sm" id="btn-error-dismiss" type="button" data-i18n="err-dismiss" hidden>关闭</button>
-            </div>
-          </div>
-        </div>
-        <div class="alert" id="runtimes-error" role="alert" hidden>
-          <svg class="alert-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/>
-          </svg>
-          <div class="alert-body">
-            <div class="alert-title" data-i18n="err-runtimes-title">获取容器列表失败</div>
-            <div id="runtimes-error-desc"></div>
-            <div class="btn-row">
-              <button class="btn btn-secondary btn-sm" id="btn-runtimes-error-dismiss" type="button" data-i18n="err-dismiss">关闭</button>
-            </div>
-          </div>
-        </div>
-        <div class="alert" id="metric-errors-banner" role="alert" hidden>
-          <svg class="alert-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/>
-          </svg>
-          <div class="alert-body">
-            <div class="alert-title" data-i18n="err-metrics-title">容器状态异常</div>
-            <div class="alert-list" id="metric-errors-desc"></div>
-            <div class="btn-row">
-              <button class="btn btn-secondary btn-sm" id="btn-metric-errors-dismiss" type="button" data-i18n="err-dismiss">关闭</button>
-            </div>
-          </div>
-        </div>
-      </section>
     </main>
   </div>
 
-  <!-- Toast feedback -->
+  <!-- Errors and ordinary notices have independent positions and timers. -->
+  <div class="toast" id="error-toast" role="alert" hidden>
+    <span id="error-toast-text"></span>
+    <button class="icon-btn" id="error-toast-close" type="button" aria-label="Close">×</button>
+  </div>
   <div class="toast" id="toast" role="status" hidden>
     <span id="toast-text"></span>
     <button class="icon-btn" id="toast-close" type="button" aria-label="Close">×</button>
@@ -2152,13 +2069,10 @@
 
       const I18N = {
         zh: {
-          'err-title': '无法连接 Colab 服务',
           'err-auth-title': '登录或认证失败',
-          'err-general-title': '操作失败',
           'err-runtimes-title': '获取容器列表失败',
           'err-metrics-title': '容器状态异常',
           'err-desc': '请求 Colab 服务失败，请检查网络连接或重试。',
-          'err-recheck': '重新检测',
           'auth-loading': '加载中…',
           'err-dismiss': '关闭',
           'btn-check': '检测',
@@ -2316,7 +2230,6 @@
           'auth-custom': '自填 OAuth 凭证',
           'btn-done': '完成',
           'toast-saved': '已保存插件设置',
-          'toast-recheck-fail': 'Colab 连通性检测失败',
           'toast-signed-in': '已完成 Google 登录',
           'toast-signed-out': '插件和技能已退出 Google 账号',
           'signout-hint': '同时退出插件和本机 Colab 技能',
@@ -2345,13 +2258,10 @@
           'err-provision-timeout': '容器创建或重建响应超时，正在刷新容器列表以确认服务端状态。'
         },
         en: {
-          'err-title': 'Cannot reach Colab API',
           'err-auth-title': 'Authentication error',
-          'err-general-title': 'Request error',
           'err-runtimes-title': 'Failed to load runtimes',
           'err-metrics-title': 'Container metrics warning',
           'err-desc': 'Failed to reach Colab service. Check network connection and try again.',
-          'err-recheck': 'Recheck',
           'auth-loading': 'Loading…',
           'err-dismiss': 'Dismiss',
           'btn-check': 'Check',
@@ -2509,7 +2419,6 @@
           'auth-custom': 'Custom OAuth Client',
           'btn-done': 'Done',
           'toast-saved': 'Plugin settings saved',
-          'toast-recheck-fail': 'Colab connectivity check failed',
           'toast-signed-in': 'Signed in to Google',
           'toast-signed-out': 'Plugin and skill signed out of Google',
           'signout-hint': 'Sign out of the plugin and the local Colab skill',
@@ -2707,7 +2616,7 @@
       const RUNTIME_ASSIGN_TIMEOUT_MS = 60_000;
       const RUNTIME_PROVISION_IPC_TIMEOUT_MS = 95_000;
       const AUTO_APPLY_DEFAULT_INTERVAL_SEC = 180;
-      const AUTO_APPLY_MIN_INTERVAL_SEC = 60;
+      const AUTO_APPLY_MIN_INTERVAL_SEC = 10;
       const AUTO_APPLY_MAX_INTERVAL_SEC = 3600;
       const AUTO_APPLY_DEFAULT_MAX_ATTEMPTS = 10;
       const AUTO_APPLY_MIN_ATTEMPTS = 1;
@@ -2763,8 +2672,6 @@
         driveAuthorized: !hasWorkerBridge,
         connectivityOk: hasWorkerBridge ? null : true,
         connectivityChecking: false,
-        connectivityError: null,
-        appError: null, // { kind: 'auth' | 'general', message: string } | null
         accountError: null,
         runtimesError: null,
         runtimesLoading: false,
@@ -2802,7 +2709,6 @@
         nextContainerSeq: 1,
         containers: [],
         resourcesById: Object.create(null),
-        dismissedMetricErrorKeys: new Set(),
         pendingReleaseIds: new Set(),
         pendingRestartContainerIds: new Set(),
         restartingIds: new Set(),
@@ -2993,20 +2899,33 @@
         return false;
       }
 
-      let toastTimer = null;
-      function showToast(msg) {
-        const text = String(msg ?? '');
-        if (isAbortOrTimeoutMessage(text)) return;
-        const toast = $('toast');
-        $('toast-text').textContent = text;
-        toast.hidden = false;
-        clearTimeout(toastTimer);
-        toastTimer = setTimeout(() => { toast.hidden = true; }, 3200);
+      function createToast(id) {
+        const toast = $(id);
+        const text = $(id + '-text');
+        let timer;
+        function dismiss() {
+          clearTimeout(timer);
+          toast.hidden = true;
+        }
+        $(id + '-close').addEventListener('click', dismiss);
+        return msg => {
+          if (!msg || isAbortOrTimeoutMessage(msg)) return;
+          clearTimeout(timer);
+          text.textContent = msg;
+          text.scrollTop = 0;
+          toast.hidden = false;
+          timer = setTimeout(dismiss, 3200);
+        };
       }
+
+      const showToast = createToast('toast');
+      const showError = createToast('error-toast');
 
       function renderI18n() {
         document.documentElement.lang = state.lang === 'zh' ? 'zh-CN' : 'en';
         $('btn-lang').textContent = state.lang === 'zh' ? 'EN' : '中';
+        $('toast-close').setAttribute('aria-label', t('err-dismiss'));
+        $('error-toast-close').setAttribute('aria-label', t('err-dismiss'));
         qsa('[data-i18n]').forEach(el => {
           el.textContent = t(el.dataset.i18n);
         });
@@ -3033,80 +2952,17 @@
         $('containers-body').hidden = !expanded;
       }
 
-      function renderAlerts() {
-        const dock = $('alerts-dock');
-        const banner = $('error-banner');
-        const recheckBtn = $('btn-error-recheck');
-        const dismissBtn = $('btn-error-dismiss');
-        const rtErrEl = $('runtimes-error');
-        const rtErrDesc = $('runtimes-error-desc');
-        const metricErrEl = $('metric-errors-banner');
-        const metricErrDesc = $('metric-errors-desc');
-        if (!dock || !banner) return;
-
-        if (state.connectivityError) {
-          banner.hidden = false;
-          $('error-title').textContent = t('err-title');
-          $('error-desc').textContent = state.connectivityError;
-          recheckBtn.hidden = false;
-          dismissBtn.hidden = true;
-        } else if (state.appError) {
-          banner.hidden = false;
-          $('error-title').textContent = state.appError.kind === 'auth' ? t('err-auth-title') : t('err-general-title');
-          $('error-desc').textContent = state.appError.message;
-          recheckBtn.hidden = true;
-          dismissBtn.hidden = false;
-        } else {
-          banner.hidden = true;
+      // Repeated polling failures should only notify on change or a manual retry.
+      function setRuntimesError(message, manual = false) {
+        const error = typeof message === 'string' && !isAbortOrTimeoutMessage(message) ? message.trim() : '';
+        if (error && (manual || error !== state.runtimesError)) {
+          showError(`${t('err-runtimes-title')}: ${error}`);
         }
-
-        const isOut = state.preview === 'signed-out';
-        if (rtErrEl) {
-          if (!isOut && state.runtimesError && !isAbortOrTimeoutMessage(state.runtimesError)) {
-            rtErrEl.hidden = false;
-            if (rtErrDesc) rtErrDesc.textContent = state.runtimesError;
-          } else {
-            rtErrEl.hidden = true;
-            if (rtErrDesc) rtErrDesc.textContent = '';
-          }
-        }
-
-        if (metricErrEl && metricErrDesc) {
-          metricErrDesc.replaceChildren();
-          const lines = [];
-          const activeKeys = new Set();
-          if (!isOut) {
-            for (const c of state.containers) {
-              if (!c.isRemote) continue;
-              const entry = state.resourcesById[c.id];
-              const msg = entry && typeof entry === 'object' && typeof entry.error === 'string' ? entry.error.trim() : '';
-              if (!msg || isAbortOrTimeoutMessage(msg)) continue;
-              const key = `${c.id}:${msg}`;
-              activeKeys.add(key);
-              if (state.dismissedMetricErrorKeys.has(key)) continue;
-              const name = getRuntimeDisplayName(c.id);
-              lines.push(`${name}: ${msg}`);
-            }
-          }
-          for (const key of Array.from(state.dismissedMetricErrorKeys)) {
-            if (!activeKeys.has(key)) state.dismissedMetricErrorKeys.delete(key);
-          }
-          if (lines.length > 0) {
-            for (const line of lines) {
-              metricErrDesc.appendChild(createEl('div', '', line));
-            }
-            metricErrEl.hidden = false;
-          } else {
-            metricErrEl.hidden = true;
-          }
-        }
-
-        dock.hidden = banner.hidden && (!rtErrEl || rtErrEl.hidden) && (!metricErrEl || metricErrEl.hidden);
+        state.runtimesError = error || null;
       }
 
       function renderStatusAndCards() {
         const isOut = state.preview === 'signed-out';
-        renderAlerts();
         const authLoading = !state.bootstrapLoaded;
         $('ws-auth-loading').hidden = !authLoading;
         $('ws-auth-out').hidden = authLoading || !isOut;
@@ -3229,15 +3085,19 @@
       function applyResourcesMap(resources) {
         if (!resources || typeof resources !== 'object' || Array.isArray(resources)) return;
         const validIds = new Set(state.containers.map(c => c.id));
+        const errors = [];
         for (const key of Object.keys(resources)) {
           if (!validIds.has(key)) continue;
           if (!Object.prototype.hasOwnProperty.call(resources, key)) continue;
           const entry = resources[key];
-          if (entry && typeof entry === 'object' && typeof entry.error === 'string' && isAbortOrTimeoutMessage(entry.error)) {
-            continue;
+          const error = typeof entry?.error === 'string' ? entry.error.trim() : '';
+          if (isAbortOrTimeoutMessage(error)) continue;
+          if (error && entry.error !== state.resourcesById[key]?.error) {
+            errors.push(`${getRuntimeDisplayName(key)}: ${error}`);
           }
           state.resourcesById[key] = entry;
         }
+        if (errors.length) showError(`${t('err-metrics-title')}\n${errors.join('\n')}`);
       }
 
       function clearPanelSnapshot() {
@@ -3490,11 +3350,11 @@
             }
             savePanelSnapshot();
           } else {
-            showToast(res?.error || t('toast-rename-fail'));
+            showError(res?.error || t('toast-rename-fail'));
           }
         } catch (err) {
           if (epoch !== authSessionEpoch) return;
-          showToast(formatRequestError(err));
+          showError(formatRequestError(err));
         } finally {
           if (epoch === authSessionEpoch) {
             state.renamingRuntimeIds.delete(id);
@@ -3757,13 +3617,13 @@
         if (notice.kind === 'release-ok') {
           showToast(isZh ? `已定时释放 ${name}` : `Released ${name} on schedule`);
         } else if (notice.kind === 'release-not-found') {
-          showToast(isZh ? `定时释放：${name} 已不存在` : `Scheduled release: ${name} already gone`);
+          showError(isZh ? `定时释放：${name} 已不存在` : `Scheduled release: ${name} already gone`);
         } else if (notice.kind === 'release-failed') {
           if (isAbortOrTimeoutMessage(detail)) return;
           const msg = isZh
             ? `定时释放 ${name} 失败${detail ? `：${detail}` : ''}`
             : `Scheduled release failed for ${name}${detail ? `: ${detail}` : ''}`;
-          showRuntimeActionError(msg);
+          showError(msg);
         } else if (notice.kind === 'auto-apply-ok') {
           showToast(isZh
             ? `第 ${notice.attempt}/${notice.maxAttempts} 次申请成功`
@@ -3771,20 +3631,20 @@
         } else if (notice.kind === 'auto-apply-stopped') {
           showToast(t('toast-auto-apply-stopped'));
         } else if (notice.kind === 'auto-apply-expired') {
-          showRuntimeActionError(t('auto-apply-expired'));
+          showError(t('auto-apply-expired'));
         } else if (notice.kind === 'auto-apply-fatal') {
           if (notice.outcome === 'timeout' || isAbortOrTimeoutMessage(detail)) return;
           const outcomeText = notice.outcome
             ? formatRuntimeOutcomeError({ outcome: notice.outcome, error: detail }, 'toast-start-fail')
             : detail;
           const msg = outcomeText ? `${t('auto-apply-halted-prefix')}${outcomeText}` : t('toast-auto-apply-stopped');
-          showRuntimeActionError(msg);
+          showError(msg);
         } else if (notice.kind === 'auto-apply-exhausted') {
           const safeDetail = isAbortOrTimeoutMessage(detail) ? '' : detail;
           const msg = isZh
             ? `已尝试 ${notice.attempt}/${notice.maxAttempts} 次，仍未申请到容器${safeDetail ? `（${safeDetail}）` : ''}`
             : `${t('auto-apply-exhausted')} (${notice.attempt}/${notice.maxAttempts})${safeDetail ? ` (${safeDetail})` : ''}`;
-          showRuntimeActionError(msg);
+          showError(msg);
         }
       }
 
@@ -4140,7 +4000,6 @@
         cuBadge.title = state.accountError || '';
 
         renderRefreshButton();
-        renderAlerts();
 
         const nowMs = Date.now();
         renderActiveSummary(nowMs);
@@ -4479,11 +4338,11 @@
                   const msg = res?.code === 'no_local_workspace'
                     ? t('err-no-local-workspace')
                     : (res?.error || t('toast-open-terminal-fail'));
-                  showRuntimeActionError(msg);
+                  showError(msg);
                 }
               })
               .catch(err => {
-                showRuntimeActionError(formatRequestError(err));
+                showError(formatRequestError(err));
               })
               .finally(() => {
                 state.openingTerminalIds.delete(c.id);
@@ -4807,13 +4666,6 @@
         return t(fallbackKey);
       }
 
-      function showRuntimeActionError(msg) {
-        if (isAbortOrTimeoutMessage(msg)) return;
-        state.appError = { kind: 'general', message: msg };
-        renderStatusAndCards();
-        showToast(msg);
-      }
-
       async function handleStartRuntime(options = {}) {
         const fromAutoApply = Boolean(options?.fromAutoApply);
         const hwObj = getDisplayHardware();
@@ -4877,7 +4729,6 @@
           if (res?.ok) {
             succeeded = true;
             outcome = 'ok';
-            if (state.appError?.kind === 'general') state.appError = null;
             if (Array.isArray(res.runtimes) || res.runtime) {
               state.runtimesError = null;
             }
@@ -4888,9 +4739,8 @@
             const launchedLabel = launched?.hwName || hwObj.name;
             const notice = typeof res.notice === 'string' && res.notice.trim() ? res.notice.trim() : '';
             if (!fromAutoApply) {
-              showToast(
-                notice || (state.lang === 'zh' ? `已启动 ${launchedLabel} 容器` : `Launched ${launchedLabel} runtime`)
-              );
+              if (notice) showError(notice);
+              else showToast(state.lang === 'zh' ? `已启动 ${launchedLabel} 容器` : `Launched ${launchedLabel} runtime`);
             }
           } else {
             outcome = typeof res?.outcome === 'string' ? res.outcome : 'error';
@@ -4902,7 +4752,7 @@
             renderContainers();
             lastError = formatRuntimeOutcomeError(res, 'toast-start-fail');
             if (!fromAutoApply) {
-              showRuntimeActionError(lastError);
+              showError(lastError);
             }
           }
         } catch (err) {
@@ -4912,7 +4762,7 @@
           shouldRefreshAfterError = true;
           lastError = formatRequestError(err, 'err-provision-timeout');
           if (!fromAutoApply) {
-            showRuntimeActionError(lastError);
+            showError(lastError);
           }
         } finally {
           if (epoch === authSessionEpoch) {
@@ -4938,7 +4788,7 @@
       async function handleAutoApplyClick() {
         const aa = state.autoApply;
         if (!hasWorkerBridge) {
-          showToast(state.lang === 'zh' ? '界面预览模式不支持后台循环启动' : 'Preview mode does not run background loop launch');
+          showError(state.lang === 'zh' ? '界面预览模式不支持后台循环启动' : 'Preview mode does not run background loop launch');
           return;
         }
         if (aa.active) {
@@ -4948,7 +4798,7 @@
             renderLaunchButton(getDisplayHardware());
             showToast(res?.stoppedImmediately === false ? t('toast-auto-apply-stopping') : t('toast-auto-apply-stopped'));
           } catch (err) {
-            showToast(formatRequestError(err));
+            showError(formatRequestError(err));
           }
           return;
         }
@@ -4968,20 +4818,16 @@
         if (startInput && startInput.value.trim()) {
           const parsed = parseDateTimeLocalValue(startInput.value);
           if (typeof parsed !== 'number' || !Number.isFinite(parsed)) {
-            showToast(t('err-schedule-invalid'));
+            showError(t('err-schedule-invalid'));
             return;
           }
           if (parsed <= Date.now()) {
-            showToast(t('err-schedule-past'));
+            showError(t('err-schedule-past'));
             return;
           }
           startAt = parsed;
         }
 
-        if (state.appError?.kind === 'general') {
-          state.appError = null;
-          renderStatusAndCards();
-        }
         try {
           const res = await orca.plugin.request('colab.schedule.autoApply.start', {
             hw: hwObj.id,
@@ -4994,12 +4840,12 @@
           applyScheduleState(res);
           renderLaunchButton(getDisplayHardware());
           if (!res?.ok) {
-            showToast(res?.code === 'past_time' ? t('err-schedule-past') : (res?.error || t('toast-start-fail')));
+            showError(res?.code === 'past_time' ? t('err-schedule-past') : (res?.error || t('toast-start-fail')));
           } else if (startAt !== null) {
             showToast(t('toast-auto-apply-scheduled'));
           }
         } catch (err) {
-          showToast(formatRequestError(err));
+          showError(formatRequestError(err));
         }
       }
 
@@ -5036,12 +4882,12 @@
             const errMsg = res?.message && res?.error && res.error !== res.message
               ? `${res.message} (${res.error})`
               : (res?.error || res?.message || t('toast-restart-fail'));
-            showToast(errMsg);
+            showError(errMsg);
           }
         } catch (err) {
           if (epoch !== authSessionEpoch) return;
           runtimeMutationEpoch += 1;
-          showToast(formatRequestError(err));
+          showError(formatRequestError(err));
         } finally {
           if (epoch === authSessionEpoch) {
             state.restartingIds.delete(c.id);
@@ -5120,7 +4966,6 @@
             succeeded = true;
             delete state.resourcesById[c.id];
             if (oldId !== c.id) delete state.resourcesById[oldId];
-            if (state.appError?.kind === 'general') state.appError = null;
             if (Array.isArray(res.runtimes) || res.runtime) {
               state.runtimesError = null;
             }
@@ -5129,11 +4974,10 @@
 
             const nextId = typeof res?.runtime?.id === 'string' && res.runtime.id ? res.runtime.id : '';
             const notice = typeof res?.notice === 'string' && res.notice.trim() ? res.notice.trim() : '';
-            showToast(
-              notice || (nextId
-                ? (state.lang === 'zh' ? `容器重置完成（新容器 ${nextId}）` : `Container reset (${nextId})`)
-                : t('toast-restarted-container'))
-            );
+            if (notice) showError(notice);
+            else showToast(nextId
+              ? (state.lang === 'zh' ? `容器重置完成（新容器 ${nextId}）` : `Container reset (${nextId})`)
+              : t('toast-restarted-container'));
           } else {
             if (res?.releasedOld || res?.released) {
               delete state.resourcesById[c.id];
@@ -5154,14 +4998,14 @@
                   ? `原容器 ${oldId} 已释放，但重建失败：${baseErr}`
                   : `Old container ${oldId} was released, but relaunch failed: ${baseErr}`)
               : baseErr;
-            showRuntimeActionError(errMsg);
+            showError(errMsg);
           }
         } catch (err) {
           if (epoch !== authSessionEpoch) return;
           runtimeMutationEpoch += 1;
           shouldRefreshAfterError = true;
           state.pendingRestartContainerIds.delete(c.id);
-          showRuntimeActionError(formatRequestError(err, 'err-provision-timeout'));
+          showError(formatRequestError(err, 'err-provision-timeout'));
         } finally {
           if (epoch === authSessionEpoch) {
             state.restartingContainerIds.delete(c.id);
@@ -5213,13 +5057,13 @@
             showToast(state.lang === 'zh' ? `已释放 ${c.id}` : `Released ${c.id}`);
           } else {
             applyRuntimeActionSync(res);
-            showToast(res?.error || t('toast-release-fail'));
+            showError(res?.error || t('toast-release-fail'));
           }
         } catch (err) {
           if (epoch !== authSessionEpoch) return;
           runtimeMutationEpoch += 1;
           state.pendingReleaseIds.delete(c.id);
-          showToast(formatRequestError(err));
+          showError(formatRequestError(err));
         } finally {
           if (epoch === authSessionEpoch) {
             state.releasingIds.delete(c.id);
@@ -5384,9 +5228,7 @@
           } else if (res && res.signedIn === false) {
             resetSignedOutState();
             state.preview = 'signed-out';
-            if (typeof res.error === 'string' && res.error) {
-              state.appError = { kind: 'auth', message: res.error };
-            }
+            showAuthError(res.error);
             renderAll();
             return;
           } else {
@@ -5401,7 +5243,7 @@
             }
             applyScheduleState(res);
             if (typeof res?.error === 'string' && res.error) {
-              state.runtimesError = isAbortOrTimeoutMessage(res.error) ? null : res.error;
+              setRuntimesError(res.error, options.manual);
               if (Array.isArray(res.runtimes) && (res.runtimes.length > 0 || state.containers.length === 0)) {
                 syncRuntimes(res.runtimes);
               }
@@ -5414,7 +5256,7 @@
           if (epoch !== authSessionEpoch || mutEpoch !== runtimeMutationEpoch) {
             stale = true;
           } else if (!isAbortOrTimeoutError(err)) {
-            state.runtimesError = formatRequestError(err);
+            setRuntimesError(formatRequestError(err), options.manual);
           }
         } finally {
           runtimesListInFlight = false;
@@ -5467,7 +5309,6 @@
         state.editingRuntimeDraft = '';
         state.renamingRuntimeIds.clear();
         state.resourcesById = Object.create(null);
-        state.dismissedMetricErrorKeys.clear();
         state.pendingReleaseIds.clear();
         state.pendingRestartContainerIds.clear();
         state.restartingIds.clear();
@@ -5587,7 +5428,7 @@
               showedKeyringWarn = true;
             }
           } catch (err) {
-            showToast(err instanceof Error ? err.message : String(err));
+            showError(err instanceof Error ? err.message : String(err));
             return;
           }
         } else {
@@ -5597,7 +5438,8 @@
 
         closeSettings();
         renderAll();
-        showToast(showedKeyringWarn ? t('toast-keyring-warn') : t('toast-saved'));
+        if (showedKeyringWarn) showError(t('toast-keyring-warn'));
+        else showToast(t('toast-saved'));
       });
       $('settings-dialog').addEventListener('click', e => {
         if (e.target === $('settings-dialog')) closeSettings();
@@ -6621,7 +6463,8 @@
       async function copyFilesPath(item) {
         const text = `/${item.path}`;
         const copied = await copyText(text);
-        showToast(copied ? `${t('toast-files-copied')}: ${text}` : t('files-err-copy-fail'));
+        if (copied) showToast(`${t('toast-files-copied')}: ${text}`);
+        else showError(t('files-err-copy-fail'));
       }
 
       async function copyHarnessPrompt(id) {
@@ -6638,15 +6481,16 @@
           if (!result?.ok || !result.prompt) {
             const message = result?.code === 'invalid_cwd' ? 'harness-invalid-cwd'
               : result?.code === 'install_failed' ? 'harness-install-failed' : 'harness-unavailable';
-            showToast(t(message));
+            showError(t(message));
             return;
           }
           const copied = await copyText(result.prompt);
           if (!current()) return;
           if (!copied) manualHarnessPrompt = { id, text: result.prompt };
-          showToast(t(copied ? 'harness-copied' : 'harness-manual'));
+          if (copied) showToast(t('harness-copied'));
+          else showError(t('harness-manual'));
         } catch {
-          if (current()) showToast(t('harness-unavailable'));
+          if (current()) showError(t('harness-unavailable'));
         } finally {
           copyingHarnessId = null;
           renderContainers({ force: true });
@@ -6676,7 +6520,7 @@
         if (!isFilesTabAlive(tab) || !tab.inlineCreate || tab.creating) return;
         const name = String(tab.inlineCreate.draft ?? '').trim();
         if (!isValidFileEntryName(name)) {
-          showToast(t('files-err-invalid-name'));
+          showError(t('files-err-invalid-name'));
           if (getActiveFilesTab() === tab) $('files-create-input').focus();
           return;
         }
@@ -6702,13 +6546,13 @@
             await refreshFilesDir(tab, parent, { expand: true });
           } else {
             renderFilesViewIfActive(tab);
-            showToast(filesErrorText(res, 'files-err-create-fail'));
+            showError(filesErrorText(res, 'files-err-create-fail'));
           }
         } catch (err) {
           if (!isFilesTabAlive(tab)) return;
           tab.creating = false;
           renderFilesViewIfActive(tab);
-          showToast(formatRequestError(err));
+          showError(formatRequestError(err));
         }
       }
 
@@ -6727,7 +6571,7 @@
         if (!isFilesTabAlive(tab) || tab.renaming || tab.renamingPath !== item.path) return;
         const newName = String(tab.renameDraft ?? '').trim();
         if (!isValidFileEntryName(newName)) {
-          showToast(t('files-err-invalid-name'));
+          showError(t('files-err-invalid-name'));
           return;
         }
         if (newName === item.name) {
@@ -6758,13 +6602,13 @@
             await refreshFilesDir(tab, parent);
           } else {
             renderFilesViewIfActive(tab);
-            showToast(filesErrorText(res, 'files-err-rename-fail'));
+            showError(filesErrorText(res, 'files-err-rename-fail'));
           }
         } catch (err) {
           if (!isFilesTabAlive(tab)) return;
           tab.renaming = false;
           renderFilesViewIfActive(tab);
-          showToast(formatRequestError(err));
+          showError(formatRequestError(err));
         }
       }
 
@@ -6798,13 +6642,13 @@
             await refreshFilesDir(tab, parent);
           } else {
             renderFilesViewIfActive(tab);
-            showToast(filesErrorText(res, 'files-err-delete-fail'));
+            showError(filesErrorText(res, 'files-err-delete-fail'));
           }
         } catch (err) {
           if (!isFilesTabAlive(tab)) return;
           tab.deleting = false;
           renderFilesViewIfActive(tab);
-          showToast(formatRequestError(err));
+          showError(formatRequestError(err));
         }
       }
 
@@ -6842,7 +6686,7 @@
         if (!isFilesTabAlive(tab) || tab.editingFile) return;
         if (tab.uploading || tab.creating || tab.renaming || tab.deleting) return;
         if (isFiniteNonNeg(item.size) && item.size > FILE_MAX_BYTES) {
-          showToast(t('files-err-too-large'));
+          showError(t('files-err-too-large'));
           return;
         }
         cancelFilesLoading(tab, { render: false });
@@ -6884,11 +6728,11 @@
             renderFilesViewIfActive(tab);
             if (res?.code === 'cancelled') return;
             if (res?.code === 'binary') {
-              showToast(t('files-err-binary'));
+              showError(t('files-err-binary'));
             } else if (res?.code === 'too_large') {
-              showToast(t('files-err-too-large'));
+              showError(t('files-err-too-large'));
             } else {
-              showToast(filesErrorText(res, 'files-err-read-fail'));
+              showError(filesErrorText(res, 'files-err-read-fail'));
             }
             return;
           }
@@ -6933,7 +6777,7 @@
           tab.openingPath = null;
           renderFilesViewIfActive(tab);
           if (err?.name === 'AbortError' || err?.code === 'cancelled') return;
-          showToast(formatRequestError(err));
+          showError(formatRequestError(err));
         }
       }
 
@@ -6954,7 +6798,7 @@
         if (!isFilesTabAlive(tab) || !ed || ed.saving) return;
         if (ed.content === ed.originalContent) return;
         if (utf8ByteLength(ed.content) > FILE_TEXT_MAX_BYTES) {
-          showToast(t('files-err-save-too-large'));
+          showError(t('files-err-save-too-large'));
           return;
         }
         const content = ed.content;
@@ -6979,7 +6823,7 @@
             ed.savedOnce = true;
             showToast(t('toast-files-saved'));
           } else {
-            showToast(
+            showError(
               res?.code === 'too_large'
                 ? t('files-err-save-too-large')
                 : filesErrorText(res, 'files-err-save-fail')
@@ -6990,14 +6834,14 @@
           if (!isFilesTabAlive(tab) || tab.editingFile !== ed) return;
           ed.saving = false;
           renderFilesViewIfActive(tab);
-          showToast(formatRequestError(err));
+          showError(formatRequestError(err));
         }
       }
 
       async function downloadRemoteFile(tab, item) {
         if (!isFilesTabAlive(tab) || isFilesTabBusy(tab)) return;
         if (isFiniteNonNeg(item.size) && item.size > FILE_MAX_BYTES) {
-          showToast(t('files-err-download-too-large'));
+          showError(t('files-err-download-too-large'));
           return;
         }
         saveActiveFilesScroll();
@@ -7034,7 +6878,7 @@
           renderFilesViewIfActive(tab);
           if (!res?.ok) {
             if (res?.code === 'cancelled') return;
-            showToast(
+            showError(
               res?.code === 'too_large'
                 ? t('files-err-download-too-large')
                 : filesErrorText(res, 'files-err-download-fail')
@@ -7049,7 +6893,7 @@
           tab.downloadingPath = null;
           renderFilesViewIfActive(tab);
           if (err?.name === 'AbortError' || err?.code === 'cancelled') return;
-          showToast(formatRequestError(err));
+          showError(formatRequestError(err));
         }
       }
 
@@ -7068,11 +6912,11 @@
             if (!isFilesTabAlive(tab)) return;
             const name = String(file?.name ?? '').trim();
             if (!isValidFileEntryName(name)) {
-              showToast(`${name || 'file'}: ${t('files-err-invalid-name')}`);
+              showError(`${name || 'file'}: ${t('files-err-invalid-name')}`);
               continue;
             }
             if (typeof file.size === 'number' && file.size > FILE_UPLOAD_MAX_BYTES) {
-              showToast(
+              showError(
                 state.lang === 'zh'
                   ? `${name}：超过 30 MB 限制，已跳过`
                   : `${name}: exceeds 30 MB limit, skipped`
@@ -7097,11 +6941,11 @@
               if (res?.ok) {
                 uploadedCount += 1;
               } else {
-                showToast(`${name}: ${filesErrorText(res, 'files-err-upload-fail')}`);
+                showError(`${name}: ${filesErrorText(res, 'files-err-upload-fail')}`);
               }
             } catch (err) {
               if (!isFilesTabAlive(tab)) return;
-              showToast(`${name}: ${formatRequestError(err)}`);
+              showError(`${name}: ${formatRequestError(err)}`);
             }
           }
         } finally {
@@ -7203,7 +7047,7 @@
         const img = tab && tab.viewingImage;
         if (!img) return;
         void saveDownloadedBytes(img.name, img.mimeType, img.bytes).catch(err => {
-          showToast(formatRequestError(err));
+          showError(formatRequestError(err));
         });
       });
       $('files-image-img').addEventListener('error', () => {
@@ -7219,11 +7063,11 @@
         if (!id) return;
         const parsed = parseDateTimeLocalValue(rawValue);
         if (typeof parsed !== 'number' || !Number.isFinite(parsed)) {
-          showToast(t('err-schedule-invalid'));
+          showError(t('err-schedule-invalid'));
           return;
         }
         if (parsed <= Date.now()) {
-          showToast(t('err-schedule-past'));
+          showError(t('err-schedule-past'));
           return;
         }
         state.releaseAtDraftById[id] = String(rawValue ?? '').trim();
@@ -7236,14 +7080,14 @@
         try {
           const res = await orca.plugin.request('colab.schedule.release.set', { id, releaseAt: parsed });
           if (!res?.ok) {
-            showToast(res?.code === 'past_time' ? t('err-schedule-past') : (res?.error || t('err-schedule-invalid')));
+            showError(res?.code === 'past_time' ? t('err-schedule-past') : (res?.error || t('err-schedule-invalid')));
             return;
           }
           applyScheduleState(res);
           renderContainers({ force: true });
           showToast(t('toast-schedule-release-saved'));
         } catch (err) {
-          showToast(formatRequestError(err));
+          showError(formatRequestError(err));
         }
       }
 
@@ -7261,10 +7105,10 @@
           if (res?.ok) {
             showToast(t('toast-schedule-release-cleared'));
           } else {
-            showToast(res?.error || t('toast-release-fail'));
+            showError(res?.error || t('toast-release-fail'));
           }
         } catch (err) {
-          showToast(formatRequestError(err));
+          showError(formatRequestError(err));
         }
       }
 
@@ -7292,7 +7136,7 @@
         } catch {
           // Fall through to blocked toast.
         }
-        if (messages.blockedToast) showToast(messages.blockedToast);
+        if (messages.blockedToast) showError(messages.blockedToast);
         return false;
       }
 
@@ -7301,6 +7145,10 @@
           openedToast: t('toast-browser-open'),
           blockedToast: t('toast-browser-blocked')
         });
+      }
+
+      function showAuthError(message) {
+        if (typeof message === 'string' && message) showError(`${t('err-auth-title')}: ${message}`);
       }
 
       $('btn-signin').addEventListener('click', async () => {
@@ -7323,7 +7171,6 @@
             includeDrive: true,
             lang: state.lang
           });
-          state.appError = null;
           state.authPending = true;
           state.pendingAuthUrl = res.authUrl;
           renderStatusAndCards();
@@ -7332,12 +7179,10 @@
           const code = err?.code;
           if (code === 'invalid_params') {
             openSettings();
-            showToast(t('toast-oauth-missing'));
+            showError(t('toast-oauth-missing'));
             return;
           }
-          state.appError = { kind: 'auth', message: err instanceof Error ? err.message : String(err) };
-          renderStatusAndCards();
-          showToast(state.appError.message);
+          showAuthError(formatRequestError(err));
         }
       });
 
@@ -7360,11 +7205,10 @@
         try {
           await orca.plugin.request('colab.auth.signout');
         } catch {
-          showToast(t('signout-failed'));
+          showError(t('signout-failed'));
           return;
         }
         resetSignedOutState();
-        state.appError = null;
         state.preview = 'signed-out';
         renderAll();
         showToast(t('toast-signed-out'));
@@ -7407,15 +7251,17 @@
         persistUiSettings();
       });
 
-      // Connectivity check (never wipes an active auth/general appError)
-      async function runConnectivityRecheck(options = {}) {
-        const silent = Boolean(options?.silent);
+      function applyConnectivityResult(res) {
+        state.connectivityOk = Boolean(res?.ok);
+        state.pingMs = typeof res?.pingMs === 'number' ? res.pingMs : null;
+        if (!state.connectivityOk) showError(res?.error || t('err-desc'));
+      }
+
+      async function runConnectivityRecheck() {
         if (!hasWorkerBridge) {
           state.pingMs = 115 + (((state.pingMs ?? 142) - 115 + 17) % 45);
           state.connectivityOk = true;
-          state.connectivityError = null;
           renderConnectivity();
-          renderStatusAndCards();
           return;
         }
         if (state.connectivityChecking) return;
@@ -7423,42 +7269,16 @@
         renderConnectivity();
         try {
           const res = await orca.plugin.request('colab.connectivity.check');
-          state.connectivityOk = Boolean(res?.ok);
-          state.pingMs = typeof res?.pingMs === 'number' ? res.pingMs : null;
-          state.connectivityError = res?.ok ? null : (res?.error || t('err-desc'));
+          applyConnectivityResult(res);
           if (res?.ok) savePanelSnapshot();
         } catch (err) {
-          state.connectivityOk = false;
-          state.pingMs = null;
-          state.connectivityError = err instanceof Error ? err.message : String(err);
+          applyConnectivityResult({ ok: false, error: formatRequestError(err) });
         } finally {
           state.connectivityChecking = false;
-          renderStatusAndCards();
           renderConnectivity();
-          if (!silent && !state.connectivityOk) showToast(t('toast-recheck-fail'));
         }
       }
       $('btn-ws-recheck').addEventListener('click', () => { void runConnectivityRecheck(); });
-
-      // Generic action & toast bindings
-      qsa('[data-action="recheck"]').forEach(btn => btn.addEventListener('click', () => { void runConnectivityRecheck(); }));
-      $('btn-error-dismiss').addEventListener('click', () => {
-        state.appError = null;
-        renderAlerts();
-      });
-      $('btn-runtimes-error-dismiss').addEventListener('click', () => {
-        state.runtimesError = null;
-        renderAlerts();
-      });
-      $('btn-metric-errors-dismiss').addEventListener('click', () => {
-        for (const c of state.containers) {
-          const entry = state.resourcesById[c.id];
-          const msg = entry && typeof entry === 'object' && typeof entry.error === 'string' ? entry.error.trim() : '';
-          if (msg) state.dismissedMetricErrorKeys.add(`${c.id}:${msg}`);
-        }
-        renderAlerts();
-      });
-      $('toast-close').addEventListener('click', () => { $('toast').hidden = true; });
 
       let lastDriveStatusSeq = 0;
       const lastDriveStatusByRuntime = Object.create(null);
@@ -7513,7 +7333,7 @@
           return;
         }
         if (status === 'error') {
-          showRuntimeActionError(msg ? `${t('toast-drive-mount-fail')}：${msg}` : t('toast-drive-mount-fail'));
+          showError(msg ? `${t('toast-drive-mount-fail')}：${msg}` : t('toast-drive-mount-fail'));
           renderContainers();
         }
       }
@@ -7539,10 +7359,10 @@
               showToast(res.alreadyMounted ? t('toast-drive-already-mounted') : t('toast-drive-mounted'));
             }
           } else if (!handledByEvent && res?.error) {
-            showRuntimeActionError(`${t('toast-drive-mount-fail')}：${res.error}`);
+            showError(`${t('toast-drive-mount-fail')}：${res.error}`);
           }
         } catch (err) {
-          showRuntimeActionError(formatRequestError(err));
+          showError(formatRequestError(err));
         } finally {
           state.mountingDriveIds.delete(id);
           renderContainers();
@@ -7604,7 +7424,6 @@
               state.editingRuntimeDraft = '';
               state.renamingRuntimeIds.clear();
               state.resourcesById = Object.create(null);
-              state.dismissedMetricErrorKeys.clear();
               state.pendingReleaseIds.clear();
               state.pendingRestartContainerIds.clear();
               state.restartingIds.clear();
@@ -7621,27 +7440,22 @@
               applyHardwareProfiles(payload.hardwareProfiles);
               applyRuntimeAliases(payload.runtimeAliases);
               applyScheduleState(payload);
-              state.runtimesError = typeof payload.runtimesError === 'string' && payload.runtimesError && !isAbortOrTimeoutMessage(payload.runtimesError)
-                ? payload.runtimesError
-                : null;
+              setRuntimesError(payload.runtimesError);
               state.preview = 'idle';
               syncRuntimes(Array.isArray(payload.runtimes) ? payload.runtimes : []);
-              state.appError = null;
               renderAll();
               savePanelSnapshot();
               syncPollingTimers();
               if (state.containers.length > 0 && isVisible()) {
                 void refreshResources();
               }
-              showToast(payload.persisted === false ? t('toast-keyring-warn') : t('toast-signed-in'));
+              if (payload.persisted === false) showError(t('toast-keyring-warn'));
+              else showToast(t('toast-signed-in'));
             } else {
               resetSignedOutState();
-              state.appError = typeof payload.error === 'string' && payload.error
-                ? { kind: 'auth', message: payload.error }
-                : null;
               state.preview = 'signed-out';
               renderAll();
-              if (state.appError) showToast(state.appError.message);
+              showAuthError(payload.error);
             }
           });
           orca.plugin.on('colab.schedule.changed', payload => {
@@ -7697,9 +7511,7 @@
               applyHardwareProfiles(boot.hardwareProfiles);
               applyRuntimeAliases(boot.runtimeAliases);
               applyScheduleState(boot);
-              state.runtimesError = typeof boot.runtimesError === 'string' && boot.runtimesError && !isAbortOrTimeoutMessage(boot.runtimesError)
-                ? boot.runtimesError
-                : null;
+              setRuntimesError(boot.runtimesError);
               state.preview = 'idle';
               syncRuntimes(Array.isArray(boot.runtimes) ? boot.runtimes : []);
               applyResourcesMap(boot.resources);
@@ -7716,14 +7528,8 @@
             resetSignedOutState();
             state.preview = 'signed-out';
           }
-          state.appError = typeof boot?.authError === 'string' && boot.authError
-            ? { kind: 'auth', message: boot.authError }
-            : null;
-          if (boot?.lastConnectivity) {
-            state.connectivityOk = Boolean(boot.lastConnectivity.ok);
-            state.pingMs = typeof boot.lastConnectivity.pingMs === 'number' ? boot.lastConnectivity.pingMs : null;
-            state.connectivityError = boot.lastConnectivity.ok ? null : (boot.lastConnectivity.error || t('err-desc'));
-          }
+          showAuthError(boot?.authError);
+          if (boot?.lastConnectivity) applyConnectivityResult(boot.lastConnectivity);
           renderAll();
           if (isSignedIn() && !keepHydrated) {
             savePanelSnapshot();
@@ -7738,11 +7544,11 @@
             void refreshResources();
           }
           if (!boot?.lastConnectivity) {
-            void runConnectivityRecheck({ silent: true });
+            void runConnectivityRecheck();
           }
         } catch (err) {
           state.bootstrapLoaded = true;
-          state.appError = { kind: 'general', message: err instanceof Error ? err.message : String(err) };
+          showError(formatRequestError(err));
           renderAll();
         }
       }
