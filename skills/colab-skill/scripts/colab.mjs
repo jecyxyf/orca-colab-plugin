@@ -85,16 +85,31 @@ function buildGoogleAuthUrl(params) {
   url.searchParams.set("prompt", "consent");
   return url.toString();
 }
-function callbackHtml(ok, lang, detail) {
-  const title = ok ? lang === "zh" ? "Google \u6388\u6743\u6210\u529F" : "Google Sign-in Complete" : lang === "zh" ? "Google \u6388\u6743\u672A\u5B8C\u6210" : "Google Sign-in Failed";
-  const body = ok ? lang === "zh" ? "\u5DF2\u5B8C\u6210 Colab \u6388\u6743\uFF0C\u53EF\u4EE5\u5173\u95ED\u5F53\u524D\u6807\u7B7E\u9875\u5E76\u8FD4\u56DE Orca\u3002" : "Authorization finished. You may close this tab and return to Orca." : lang === "zh" ? `\u6388\u6743\u5931\u8D25\uFF1A${escapeHtml(detail || "\u672A\u77E5\u9519\u8BEF")}` : `Authorization failed: ${escapeHtml(detail || "Unknown error")}`;
-  return `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title><style>body{font-family:system-ui,sans-serif;background:#14161a;color:#f1f3f5;display:grid;place-items:center;min-height:100vh;margin:0;padding:24px}.box{max-width:420px;padding:24px;border-radius:12px;border:1px solid #2e3340;background:#1c1f26;text-align:center}h1{font-size:18px;margin:0 0 8px;color:${ok ? "#4ade80" : "#f87171"}}p{margin:0;font-size:14px;color:#98a1b2;line-height:1.5}</style></head><body><div class="box"><h1>${title}</h1><p>${body}</p></div></body></html>`;
+function callbackHtml(ok, lang, t, detail = "") {
+  const title = escapeHtml(t(ok ? "oauth-ok" : "oauth-fail"));
+  const body = escapeHtml(ok ? t("oauth-return") : t("oauth-denied", detail));
+  return `<!doctype html><html lang="${escapeHtml(lang)}" dir="auto"><head><meta charset="utf-8"><title>${title}</title><style>body{font-family:system-ui,sans-serif;background:#14161a;color:#f1f3f5;display:grid;place-items:center;min-height:100vh;margin:0;padding:24px}.box{max-width:420px;padding:24px;border-radius:12px;border:1px solid #2e3340;background:#1c1f26;text-align:center}h1{font-size:18px;margin:0 0 8px;color:${ok ? "#4ade80" : "#f87171"}}p{margin:0;font-size:14px;color:#98a1b2;line-height:1.5}</style></head><body><div class="box"><h1>${title}</h1><p>${body}</p></div></body></html>`;
 }
 function escapeHtml(text) {
   return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 }
 async function startLoopbackAuthServer(options) {
-  const lang = options.lang === "en" ? "en" : "zh";
+  const lang = options.lang ?? "zh-CN";
+  const t = options.translate ?? ((key, detail) => (lang === "en" ? {
+    "oauth-ok": "Google sign-in complete",
+    "oauth-fail": "Google sign-in failed",
+    "oauth-return": "Colab is authorized. Close this tab and return to Orca.",
+    "oauth-denied": "Authorization failed: " + detail,
+    "oauth-invalid": "Invalid OAuth state",
+    "oauth-missing": "Missing authorization code"
+  } : {
+    "oauth-ok": "Google \u6388\u6743\u6210\u529F",
+    "oauth-fail": "Google \u6388\u6743\u672A\u5B8C\u6210",
+    "oauth-return": "\u5DF2\u5B8C\u6210 Colab \u6388\u6743\uFF0C\u53EF\u4EE5\u5173\u95ED\u5F53\u524D\u6807\u7B7E\u9875\u5E76\u8FD4\u56DE Orca\u3002",
+    "oauth-denied": "\u6388\u6743\u5931\u8D25\uFF1A" + detail,
+    "oauth-invalid": "\u6388\u6743\u72B6\u6001\u65E0\u6548",
+    "oauth-missing": "\u7F3A\u5C11\u6388\u6743\u7801"
+  })[key] ?? key);
   const timeoutMs = options.timeoutMs ?? 18e4;
   let settle;
   let settled = false;
@@ -116,7 +131,7 @@ async function startLoopbackAuthServer(options) {
     const receivedState = reqUrl.searchParams.get("state");
     if (receivedState !== options.expectedState) {
       res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
-      res.end(callbackHtml(false, lang, "Invalid OAuth state"));
+      res.end(callbackHtml(false, lang, t, t("oauth-invalid")));
       return;
     }
     const oauthError = reqUrl.searchParams.get("error");
@@ -124,20 +139,20 @@ async function startLoopbackAuthServer(options) {
     if (oauthError) {
       const desc = reqUrl.searchParams.get("error_description") || oauthError;
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-      res.end(callbackHtml(false, lang, desc));
+      res.end(callbackHtml(false, lang, t, desc));
       settle({ ok: false, error: new Error(`OAuth denied: ${desc}`) });
       void close();
       return;
     }
     if (!code) {
       res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
-      res.end(callbackHtml(false, lang, "Missing authorization code"));
+      res.end(callbackHtml(false, lang, t, t("oauth-missing")));
       settle({ ok: false, error: new Error("OAuth callback missing code") });
       void close();
       return;
     }
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-    res.end(callbackHtml(true, lang));
+    res.end(callbackHtml(true, lang, t));
     settle({ ok: true, code });
     void close();
   });
@@ -344,7 +359,7 @@ function localSessionLock() {
     return result;
   };
 }
-function parseSession(raw) {
+function parseSession(raw, t) {
   if (!raw) return null;
   try {
     const value = JSON.parse(String(raw));
@@ -353,23 +368,23 @@ function parseSession(raw) {
     }
   } catch {
   }
-  throw new Error("\u65E0\u6CD5\u8BFB\u53D6 Colab \u6388\u6743\uFF0C\u8BF7\u68C0\u67E5\u51ED\u636E\u5B58\u50A8\u3002");
+  throw new Error(t?.("session-read") ?? "\u65E0\u6CD5\u8BFB\u53D6 Colab \u6388\u6743\uFF0C\u8BF7\u68C0\u67E5\u51ED\u636E\u5B58\u50A8\u3002");
 }
-function createSessionStore(store, lock = localSessionLock()) {
-  const read = async () => parseSession(await store("get"));
+function createSessionStore(store, lock = localSessionLock(), t) {
+  const read = async () => parseSession(await store("get"), t);
   async function save(session) {
     const raw = JSON.stringify(session);
     await store("set", raw);
     const saved = await store("get");
-    if (saved !== raw) throw new Error("\u51ED\u636E\u5B58\u50A8\u4FDD\u5B58\u9A8C\u8BC1\u5931\u8D25\u3002");
+    if (saved !== raw) throw new Error(t?.("session-save") ?? "\u51ED\u636E\u5B58\u50A8\u4FDD\u5B58\u9A8C\u8BC1\u5931\u8D25\u3002");
     return JSON.parse(saved);
   }
   async function remove() {
     await store("delete");
-    if (await store("get")) throw new Error("\u51ED\u636E\u5B58\u50A8\u672A\u80FD\u6E05\u9664\u6388\u6743\u3002");
+    if (await store("get")) throw new Error(t?.("session-clear") ?? "\u51ED\u636E\u5B58\u50A8\u672A\u80FD\u6E05\u9664\u6388\u6743\u3002");
   }
   function replace(tokens, customSecret) {
-    if (tokens.authMode === "custom" && !customSecret) throw new Error("\u7F3A\u5C11\u81EA\u5B9A\u4E49 OAuth \u914D\u7F6E\u3002");
+    if (tokens.authMode === "custom" && !customSecret) throw new Error(t?.("session-custom") ?? "\u7F3A\u5C11\u81EA\u5B9A\u4E49 OAuth \u914D\u7F6E\u3002");
     return save({ ...tokens, sessionId: randomUUID(), ...customSecret ? { customSecret } : {} });
   }
   return {
@@ -390,25 +405,25 @@ function createSessionStore(store, lock = localSessionLock()) {
       if (!needsRefresh(initial)) return initial;
       return lock(async () => {
         const current = await read();
-        if (!current || current.sessionId !== initial.sessionId) throw new Error("Google \u767B\u5F55\u5DF2\u53D8\u66F4\uFF0C\u8BF7\u91CD\u8BD5\u3002");
+        if (!current || current.sessionId !== initial.sessionId) throw new Error(t?.("session-changed") ?? "Google \u767B\u5F55\u5DF2\u53D8\u66F4\uFF0C\u8BF7\u91CD\u8BD5\u3002");
         if (!needsRefresh(current)) return current;
         if (!current.refreshToken) {
           await remove();
-          throw Object.assign(new Error(LOGIN), { invalidGrant: true });
+          throw Object.assign(new Error(t?.("session-expired") ?? LOGIN), { invalidGrant: true });
         }
         const config = current.authMode === "custom" ? { clientId: current.clientId, clientSecret: current.customSecret || "" } : BUILTIN_OAUTH_CONFIG;
-        if (!config.clientSecret) throw new Error("\u7F3A\u5C11\u81EA\u5B9A\u4E49 OAuth \u914D\u7F6E\u3002");
+        if (!config.clientSecret) throw new Error(t?.("session-custom") ?? "\u7F3A\u5C11\u81EA\u5B9A\u4E49 OAuth \u914D\u7F6E\u3002");
         let fresh;
         try {
           fresh = await refreshOAuthToken({ fetchFn, config, current, nowFn: now });
         } catch (error) {
           if (error.invalidGrant) {
             await remove();
-            throw Object.assign(new Error(LOGIN), { invalidGrant: true });
+            throw Object.assign(new Error(t?.("session-expired") ?? LOGIN), { invalidGrant: true });
           }
           if (!rejectedToken && now() < current.expiresAt) return current;
           const status = error.message?.match(/HTTP \d{3}/)?.[0];
-          throw new Error("Google token refresh failed" + (status ? " (" + status + ")" : "") + "\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002");
+          throw new Error((t?.("session-refresh") ?? "Google token refresh failed\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002") + (status ? " (" + status + ")" : ""));
         }
         return save({ ...current, ...fresh });
       });

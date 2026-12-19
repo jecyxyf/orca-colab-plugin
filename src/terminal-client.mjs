@@ -16,6 +16,8 @@ import { writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { translator } from './locales.mjs';
+
 const REFRESH_BUFFER_MS = 5 * 60 * 1000;
 const REFRESH_RETRY_MS = 30 * 1000;
 const MAX_TIMEOUT_MS = 60 * 1000;
@@ -30,15 +32,18 @@ const ANSI_ERR = '\x1b[31m';
 function parseArgs(argv) {
   let port = 0;
   let ticket = '';
+  let lang = 'en';
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--port' && i + 1 < argv.length) {
       port = Number.parseInt(argv[++i], 10);
+    } else if (arg === '--lang' && i + 1 < argv.length) {
+      lang = argv[++i];
     } else if (arg === '--ticket' && i + 1 < argv.length) {
       ticket = String(argv[++i] ?? '').trim();
     }
   }
-  return { port, ticket };
+  return { port, ticket, lang };
 }
 
 function redact(text, secrets) {
@@ -77,6 +82,7 @@ export async function runTerminalClient(options) {
     registerSignals = true,
   } = options;
 
+  const t = translator(options.lang);
   const writeLine = (color, text) => {
     try {
       stdout.write(`${color}${text}${ANSI_RESET}\r\n`);
@@ -86,7 +92,7 @@ export async function runTerminalClient(options) {
   };
 
   if (!Number.isInteger(port) || port <= 0 || port > 65535 || !ticket) {
-    writeLine(ANSI_ERR, '[Colab 终端] 启动参数无效。');
+    writeLine(ANSI_ERR, '[Colab] ' + t('terminal-args'));
     onExit(1);
     return;
   }
@@ -118,7 +124,7 @@ export async function runTerminalClient(options) {
     let lastCode = null;
     let shared = false;
     let lineOwner = null;
-    writeLine(ANSI_INFO, '[Colab] 正在等待 Python 脚本输出…');
+    writeLine(ANSI_INFO, '[Colab] ' + t('terminal-wait'));
     for await (const chunk of response.body) {
       const lines = (pending + decoder.decode(chunk, { stream: true })).split('\n');
       pending = lines.pop();
@@ -130,12 +136,12 @@ export async function runTerminalClient(options) {
           running.add(run);
           if (run > 1) {
             shared = true;
-            writeLine(ANSI_INFO, '\r\n[Colab] 运行 ' + run + ' 已启动');
+            writeLine(ANSI_INFO, '\r\n[Colab] ' + t('terminal-start', run));
             lineOwner = null;
           }
           continue;
         }
-        const label = shared ? '[运行 ' + run + '] ' : '';
+        const label = shared ? '[' + t('terminal-run', run) + '] ' : '';
         if (typeof event.text === 'string') {
           if (!shared) {
             stdout.write(event.text);
@@ -153,17 +159,17 @@ export async function runTerminalClient(options) {
         lastCode = Number.isInteger(event.exitCode) ? event.exitCode : null;
         const heading = '\r\n[Colab] ' + label;
         if (lastCode === null) {
-          writeLine(ANSI_WARN, heading + '运行结果未知，已保留容器。');
+          writeLine(ANSI_WARN, heading + t('terminal-unknown'));
         } else if (lastCode === -1) {
-          writeLine(ANSI_ERR, heading + '脚本未启动，请检查容器和脚本路径。');
+          writeLine(ANSI_ERR, heading + t('terminal-no-script'));
         } else {
-          writeLine(lastCode === 0 ? ANSI_INFO : ANSI_ERR, heading + '脚本已结束，退出码 ' + lastCode + '。');
+          writeLine(lastCode === 0 ? ANSI_INFO : ANSI_ERR, heading + t('terminal-exit', lastCode));
         }
         lineOwner = null;
       }
     }
     if (running.size) {
-      writeLine(ANSI_WARN, '\r\n[Colab] 连接已断开，部分脚本结果未知。');
+      writeLine(ANSI_WARN, '\r\n[Colab] ' + t('terminal-lost'));
       return 1;
     }
     return lastCode !== null && lastCode >= 0 ? lastCode : 1;
@@ -301,7 +307,7 @@ export async function runTerminalClient(options) {
         }
         if (res.status === 401) {
           refreshRevoked = true;
-          writeLine(ANSI_WARN, '\r\n[Colab 终端] 插件后台已重启，当前连接断线后请重新点击“打开终端”。');
+          writeLine(ANSI_WARN, '\r\n[Colab] ' + t('terminal-restarted'));
           return false;
         }
         if (!res.ok) {
@@ -332,35 +338,35 @@ export async function runTerminalClient(options) {
   const scheduleReconnect = () => {
     if (closing || reconnectTimer !== null) return;
     if (runtimeGone) {
-      writeLine(ANSI_WARN, '\r\n[Colab 终端] 容器已释放或不存在，终端已关闭。');
+      writeLine(ANSI_WARN, '\r\n[Colab] ' + t('terminal-gone'));
       cleanup(0);
       return;
     }
     if (refreshRevoked) {
-      writeLine(ANSI_ERR, '\r\n[Colab 终端] 无法自动续期，请重新点击插件里的“打开终端”。');
+      writeLine(ANSI_ERR, '\r\n[Colab] ' + t('terminal-renew'));
       cleanup(1);
       return;
     }
     reconnectAttempts += 1;
     if (reconnectAttempts > MAX_RECONNECT_ATTEMPTS) {
-      writeLine(ANSI_ERR, '\r\n[Colab 终端] 多次重连失败，请检查容器状态后重试。');
+      writeLine(ANSI_ERR, '\r\n[Colab] ' + t('terminal-retry-failed'));
       cleanup(1);
       return;
     }
     const delayMs = Math.min(1000 * Math.pow(2, reconnectAttempts - 1), 15_000);
-    writeLine(ANSI_WARN, `\r\n[Colab 终端] 连接已断开，${Math.round(delayMs / 1000)} 秒后尝试用最新门禁卡重连 (${reconnectAttempts}/${MAX_RECONNECT_ATTEMPTS})...`);
+    writeLine(ANSI_WARN, '\r\n[Colab] ' + t('terminal-retry', Math.round(delayMs / 1000), reconnectAttempts, MAX_RECONNECT_ATTEMPTS));
     reconnectTimer = setTimeoutFn(async () => {
       reconnectTimer = null;
       if (closing) return;
       await refreshCredentials(true);
       if (closing) return;
       if (runtimeGone) {
-        writeLine(ANSI_WARN, '[Colab 终端] 容器已释放或不存在，终端已关闭。');
+        writeLine(ANSI_WARN, '[Colab] ' + t('terminal-gone'));
         cleanup(0);
         return;
       }
       if (refreshRevoked) {
-        writeLine(ANSI_ERR, '[Colab 终端] 无法自动续期，请重新点击插件里的“打开终端”。');
+        writeLine(ANSI_ERR, '[Colab] ' + t('terminal-renew'));
         cleanup(1);
         return;
       }
@@ -379,7 +385,7 @@ export async function runTerminalClient(options) {
         },
       });
     } catch (err) {
-      writeLine(ANSI_ERR, `[Colab 终端] 建立连接失败：${redact(err instanceof Error ? err.message : err, secrets())}`);
+      writeLine(ANSI_ERR, '[Colab] ' + t('terminal-failed', redact(err instanceof Error ? err.message : err, secrets())));
       scheduleReconnect();
       return;
     }
@@ -391,7 +397,7 @@ export async function runTerminalClient(options) {
         return;
       }
       reconnectAttempts = 0;
-      writeLine(ANSI_INFO, hasConnectedOnce ? `[Colab 终端] 已重新连接到 ${label}。` : `[Colab 终端] 已连接到 ${label}。`);
+      writeLine(ANSI_INFO, '[Colab] ' + t(hasConnectedOnce ? 'terminal-back' : 'terminal-ready', label));
       sendCurrentSize();
       hasConnectedOnce = true;
       while (pendingMessages.length > 0 && socket.readyState === 1) {
@@ -417,7 +423,7 @@ export async function runTerminalClient(options) {
       if (closing || ws !== socket) return;
       const msg = ev?.message || ev?.error?.message || '';
       if (msg) {
-        writeLine(ANSI_ERR, `\r\n[Colab 终端] 连接错误：${redact(msg, secrets())}`);
+        writeLine(ANSI_ERR, '\r\n[Colab] ' + t('terminal-error', redact(msg, secrets())));
       }
     });
 
@@ -426,7 +432,7 @@ export async function runTerminalClient(options) {
       if (closing) return;
       const code = typeof ev?.code === 'number' ? ev.code : 1006;
       if (code === 1000) {
-        writeLine(ANSI_INFO, '\r\n[Colab 终端] 会话已结束。');
+        writeLine(ANSI_INFO, '\r\n[Colab] ' + t('terminal-closed'));
         cleanup(0);
         return;
       }
@@ -442,7 +448,7 @@ export async function runTerminalClient(options) {
       body: JSON.stringify({ ticket }),
     });
     if (!res.ok) {
-      writeLine(ANSI_ERR, `[Colab 终端] 启动票据已失效（HTTP ${res.status}），请重新点击“打开终端”。`);
+      writeLine(ANSI_ERR, '[Colab] ' + t('terminal-ticket', res.status));
       cleanup(1);
       return;
     }
@@ -459,17 +465,17 @@ export async function runTerminalClient(options) {
     clientAgent = typeof info?.clientAgent === 'string' && info.clientAgent ? info.clientAgent : 'vscode';
     label = typeof info?.label === 'string' && info.label ? info.label : 'Colab';
     if (!wsUrl || !proxyToken || !refreshSecret || !Number.isFinite(expiresAt)) {
-      writeLine(ANSI_ERR, '[Colab 终端] 返回的连接信息不完整，请重试。');
+      writeLine(ANSI_ERR, '[Colab] ' + t('terminal-incomplete'));
       cleanup(1);
       return;
     }
   } catch (err) {
-    writeLine(ANSI_ERR, `[Colab 终端] 无法连接本地插件服务：${redact(err instanceof Error ? err.message : err, secrets())}`);
+    writeLine(ANSI_ERR, '[Colab] ' + t('terminal-local', redact(err instanceof Error ? err.message : err, secrets())));
     cleanup(1);
     return;
   }
 
-  writeLine(ANSI_INFO, `[Colab 终端] 正在连接 ${label}...`);
+  writeLine(ANSI_INFO, '[Colab] ' + t('terminal-connecting', label));
   if (stdin && stdin.isTTY && typeof stdin.setRawMode === 'function') {
     try {
       stdin.setRawMode(true);
@@ -498,6 +504,5 @@ export async function runTerminalClient(options) {
 }
 
 if (import.meta.main ?? (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url)) {
-  const { port, ticket } = parseArgs(process.argv.slice(2));
-  void runTerminalClient({ port, ticket });
+  void runTerminalClient(parseArgs(process.argv.slice(2)));
 }

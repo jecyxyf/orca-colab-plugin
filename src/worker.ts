@@ -14,6 +14,8 @@ import {
 export type { AutoApplyPhase, AutoApplyState } from './auto-apply.ts';
 // @ts-expect-error -- the installer is also used directly by Node outside Orca.
 import { deploySkill } from '../skills/colab-skill/deploy.mjs';
+// @ts-expect-error -- also loaded by the standalone Node terminal client.
+import { createLocalePreferences, localeCode, translator } from './locales.mjs';
 import { normalizeWorkdir } from '../skills/colab-skill/src/workdir.ts';
 import {
   createSessionStore, parseSession, type Session, type SessionStore,
@@ -139,7 +141,7 @@ export type StoredSettings = {
   highRam: boolean;
   allowSpecMismatch: boolean;
   hw: string;
-  lang: 'zh' | 'en' | null;
+  lang: string;
 };
 
 export type LearnedHardwareProfile = {
@@ -188,7 +190,7 @@ const DEFAULT_SETTINGS: StoredSettings = {
   customClientId: '',
   mountDrive: true,
   ...DEFAULT_RUNTIME,
-  lang: null,
+  lang: 'en',
 };
 
 let activeAuthCleanup: (() => Promise<void>) | null = null;
@@ -430,6 +432,9 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   });
   const clearTimeoutFn = deps.clearTimeoutFn ?? ((handle: TimerHandle) => clearTimeout(handle));
 
+  let language: Awaited<ReturnType<typeof createLocalePreferences>>;
+  const t = (key: string, ...args: (string | number)[]): string => language.t(key, ...args);
+  const translateFor = (lang: unknown) => translator(localeCode(lang) ?? language.code);
   let sessions: SessionStore;
   let activeSessionId: string | undefined;
   let pendingOrcaLoginEmail: string | undefined;
@@ -747,12 +752,12 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     | { status: 'cancelled' | 'invalid' | 'too_large' };
 
   async function pickLocalScript(
-    orca: OrcaWorkerApi, english: boolean, previousPath: string, commandParts: { prefix: string; suffix: string },
+    orca: OrcaWorkerApi, title: string, previousPath: string, commandParts: { prefix: string; suffix: string },
   ): Promise<ScriptPickResult> {
     const existing = previousPath && localPath(previousPath);
     const directory = existing ? dirname(existing) : (await localWorkspaces(orca).catch(() => []))[0]?.path;
     const select = deps.pickLocalScript ?? openPythonDialog;
-    const selected = await select(english ? 'Choose a local Python script' : '选择本地 Python 脚本', directory);
+    const selected = await select(title, directory);
     if (!selected) return { status: 'cancelled' };
     // Only accept the actual absolute path returned by the native chooser. Never
     // concatenate a basename with a workspace path or store a browser fakepath.
@@ -779,7 +784,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     const { path, ...commandParts } = parsed;
     pickingScript = true;
     const gen = authGeneration;
-    void pickLocalScript(orca, lang === 'en', path, commandParts)
+    void pickLocalScript(orca, translateFor(lang)('pick-title'), path, commandParts)
       .catch(() => ({ status: 'unavailable', commandParts }))
       .then(result => {
         pickingScript = false;
@@ -828,30 +833,30 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   async function scheduleScript(orca: OrcaWorkerApi, input: unknown, signal: AbortSignal) {
     const gen = authGeneration;
     await ensureSchedulesLoaded(orca);
-    const cancelled = { ok: false, code: 'cancelled', error: '已取消运行' };
+    const cancelled = { ok: false, code: 'cancelled', error: t('job-cancelled') };
     if (signal.aborted || disposed || gen !== authGeneration) return cancelled;
     const { id, runtimeId, source, command, startAt, release, fileName, content } = asRecord(input);
     if (!isScriptStartTime(startAt)) {
-      return { ok: false, error: '请选择有效的本机时间' };
+      return { ok: false, error: t('err-schedule-invalid') };
     }
     if (startAt !== null && startAt <= nowFn()) return { ok: false, code: 'past_time' };
     const parsed = parsePythonCommand(command, source === 'local' ? 'local' : 'remote');
     const needsLocalScript = { ok: false, code: 'needs_local_script' };
     if (typeof id !== 'string' || !SCRIPT_ID.test(id) || (source !== 'local' && source !== 'remote')) {
-      return { ok: false, error: '无效的脚本任务' };
+      return { ok: false, error: t('job-invalid') };
     }
     if (typeof runtimeId !== 'string' || !isValidEndpoint(runtimeId)) {
-      return { ok: false, error: '请为这个脚本选择运行中的容器' };
+      return { ok: false, error: t('script-select') };
     }
     if (typeof command !== 'string' || !parsed) {
       if (source === 'local') return needsLocalScript;
-      return { ok: false, error: '请输入脚本文件名或路径，例如 train.py 或 /content/test.py' };
+      return { ok: false, error: t('job-path') };
     }
     const previous = latestScript(id);
     if (previous?.phase === 'scheduled' || preparingScripts.has(id)
-      || releasingScheduledIds.has(runtimeId)) return { ok: false, error: '任务或容器正在使用中' };
+      || releasingScheduledIds.has(runtimeId)) return { ok: false, error: t('job-busy') };
     if (!orca.host?.has('terminal.create') || !orca.host.has('workspace.list')) {
-      return { ok: false, error: '当前 Orca 不支持打开终端' };
+      return { ok: false, error: t('terminal-unsupported') };
     }
     const pending: { runtimeId: string; task?: ScriptTask } = { runtimeId };
     preparingScripts.set(id, pending);
@@ -891,11 +896,11 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         if (signal.aborted) return cancelled;
         if (!listing.ok) return listing;
         if (!listing.items.some(item => item.type === 'file' && item.path === path)) {
-          return { ok: false, error: '目标容器中找不到该脚本' };
+          return { ok: false, error: t('job-missing') };
         }
       }
       if (disposed || gen !== authGeneration || releasingScheduledIds.has(runtimeId) || !proxyCache.has(runtimeId)) {
-        return { ok: false, error: '容器或账户已变化，请重新选择' };
+        return { ok: false, error: t('job-reselect') };
       }
       if (startAt !== null && startAt <= nowFn()) return { ok: false, code: 'past_time' };
       const task: ScriptTask = {
@@ -921,9 +926,9 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
           await saveScripts(orca).catch(() => {});
           return cancelled;
         }
-        return { ok: false, error: '定时任务保存失败' };
+        return { ok: false, error: t('job-save') };
       }
-      if (!scriptTasks.has(task)) return { ok: false, error: '定时任务已取消' };
+      if (!scriptTasks.has(task)) return { ok: false, error: t('job-cleared') };
       copy = undefined;
       broadcastScheduleChanged(orca);
       return { ok: true, scriptTasks: scriptSnapshot() };
@@ -937,13 +942,13 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   async function cancelScript(orca: OrcaWorkerApi, input: unknown) {
     const gen = authGeneration;
     await ensureSchedulesLoaded(orca);
-    if (disposed || gen !== authGeneration) return { ok: false, error: '登录状态已变化' };
+    if (disposed || gen !== authGeneration) return { ok: false, error: t('auth-changed') };
     const { id } = asRecord(input);
-    if (typeof id !== 'string' || !SCRIPT_ID.test(id)) return { ok: false, error: '无效的任务' };
+    if (typeof id !== 'string' || !SCRIPT_ID.test(id)) return { ok: false, error: t('job-invalid') };
     const task = latestScript(id);
     const matching = [...scriptTasks].filter(item => item.id === id);
     if (preparingScripts.has(id) || (task?.phase !== 'scheduled' && matching.some(item => item.phase === 'running'))) {
-      return { ok: false, error: '脚本正在运行或上传' };
+      return { ok: false, error: t('job-active') };
     }
     if (task) {
       const removed = task.phase === 'scheduled' ? [task] : matching;
@@ -1155,7 +1160,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   }
 
   function saveFailure(stopped = false) {
-    const error = stopped ? '本次已停止，保存失败，重启后原任务可能恢复。正在重试。' : '定时任务保存失败，未启动。';
+    const error = t(stopped ? 'job-stop-unsaved' : 'job-not-saved');
     return { ok: false, code: 'storage_failed', error, ...scheduleState() };
   }
 
@@ -1212,7 +1217,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
           id: STATUS_BAR_ITEM_ID,
           icon: 'cloud' as const,
           text: `Colab · ${count}`,
-          tooltip: `Colab: ${count} active runtime(s)`,
+          tooltip: t('status-active', count),
           visible: true,
         }
       : { id: STATUS_BAR_ITEM_ID, text: '', visible: false };
@@ -1226,7 +1231,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     for (const task of scriptTasks.values()) {
       if (task.runtimeId !== id || (task.phase !== 'scheduled' && task.phase !== 'running')) continue;
       task.phase = task.phase === 'running' ? 'unknown' : 'failed';
-      task.error = '目标容器已不可用';
+      task.error = t('runtime-gone');
       scriptConnections.get(task)?.abort();
       changed = true;
     }
@@ -1340,7 +1345,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
             if (force || !proxy || proxy.refreshAt <= nowFn()) {
               const auth = await ensureValidTokens(orca);
               if (!auth.tokens || !terminalSessions.has(secret)) {
-                sendJson(res, 401, { ok: false, error: auth.error ?? 'Not signed in' });
+                sendJson(res, 401, { ok: false, error: auth.error ?? t('login-required') });
                 return;
               }
               const refreshed = await refreshProxyCache(id, auth.tokens.accessToken);
@@ -1357,11 +1362,11 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
             const wsUrl = proxy ? buildTerminalWsUrl(proxy.url) : null;
             if (!proxy || !wsUrl) {
               if (!proxy) revokeTerminalSessionsForRuntime(id);
-              sendJson(res, 404, { ok: false, gone: true, error: 'Runtime proxy unavailable' });
+              sendJson(res, 404, { ok: false, gone: true, error: t('proxy-unavailable') });
               return;
             }
             if (proxy.expiresAt <= nowFn()) {
-              sendJson(res, 502, { ok: false, error: 'Runtime proxy credentials expired' });
+              sendJson(res, 502, { ok: false, error: t('proxy-expired') });
               return;
             }
             sendJson(res, 200, {
@@ -1496,12 +1501,12 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   async function releaseRuntime(orca: OrcaWorkerApi, id: string, gen: number, scheduled: boolean) {
     const event = scheduled ? 'runtimes.scheduledRelease' : 'runtimes.release';
     const check = () => {
-      if (disposed || gen !== authGeneration) throw new Error('登录状态已变化');
+      if (disposed || gen !== authGeneration) throw new Error(t('auth-changed'));
     };
     const auth = await ensureValidTokens(orca);
     check();
     if (!auth.tokens) {
-      const error = auth.error ?? 'Not signed in';
+      const error = auth.error ?? t('login-required');
       emitLog(orca, 'warn', event + '.rejected', { id, reason: 'not_signed_in', error });
       return { ok: false, error } as const;
     }
@@ -1531,7 +1536,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       id, outcome, status: res.status, syncedRuntimeCount: runtimeRes.ok ? runtimeRes.runtimes.length : null,
     });
     return {
-      ok: res.ok, ...(res.ok ? {} : { error: 'Runtime not found (HTTP 404)' }),
+      ok: res.ok, ...(res.ok ? {} : { error: t('runtime-gone') + ' (HTTP 404)' }),
       ...(runtimeRes.ok ? { runtimes: runtimeRes.runtimes } : {}),
       account, hardwareProfiles, runtimeAliases, scheduledReleases: { ...scheduledReleasesCache },
     };
@@ -1605,7 +1610,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       const auth = await ensureValidTokens(orca);
       if (!current()) return;
       if (!auth.tokens) {
-        result = { ok: false, outcome: 'error', fatal: true, error: auth.error ?? 'Not signed in' };
+        result = { ok: false, outcome: 'error', fatal: true, error: auth.error ?? t('login-required') };
       } else {
         result = await provisionRuntime({
           orca, source: 'start', accessToken: auth.tokens.accessToken,
@@ -1929,7 +1934,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   async function loadSettings(orca: OrcaWorkerApi): Promise<StoredSettings> {
     const raw = await orca.storage.get(STORAGE_SETTINGS_KEY).catch(() => null);
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-      return { ...DEFAULT_SETTINGS };
+      return { ...DEFAULT_SETTINGS, lang: language.code };
     }
     const obj = raw as Record<string, unknown>;
     return {
@@ -1941,7 +1946,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         ? obj.allowSpecMismatch
         : DEFAULT_SETTINGS.allowSpecMismatch,
       hw: typeof obj.hw === 'string' ? obj.hw : DEFAULT_SETTINGS.hw,
-      lang: obj.lang === 'zh' || obj.lang === 'en' ? obj.lang : null,
+      lang: language.code,
     };
   }
 
@@ -1979,7 +1984,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       const marker = await orca.storage.get(STORAGE_SESSION_KEY);
       if (typeof marker !== 'string') {
         // Only migrate an existing Orca secret. Never read the standalone CLI's vault.
-        const legacy = parseSession(await orca.secrets.get(SECRET_TOKENS_KEY));
+        const legacy = parseSession(await orca.secrets.get(SECRET_TOKENS_KEY), t);
         const secret = legacy?.authMode === 'custom'
           ? await orca.secrets.get(SECRET_CUSTOM_SECRET_KEY) : undefined;
         const session = await sessions.migrate(legacy, secret ?? undefined, nowFn());
@@ -2199,7 +2204,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   async function refreshProxyCache(id: string, accessToken: string): Promise<{ ok: boolean; error?: string }> {
     const cached = proxyCache.get(id);
     if (cached?.retrying && cached.refreshAt > nowFn()) {
-      return { ok: false, error: 'Proxy refresh temporarily unavailable' };
+      return { ok: false, error: t('proxy-refresh') };
     }
     if (!proxyRefreshPromise) {
       const orca = activeOrca;
@@ -2223,10 +2228,10 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       const refreshed = await refreshProxyCache(id, accessToken);
       proxy = proxyCache.get(id);
       if (!proxy) {
-        return { error: refreshed.ok ? 'Runtime not found' : (refreshed.error ?? 'Runtime not found') };
+        return { error: refreshed.ok ? t('runtime-gone') : (refreshed.error ?? t('runtime-gone')) };
       }
     }
-    return proxy.expiresAt > nowFn() ? { proxy } : { error: 'Runtime proxy credentials expired' };
+    return proxy.expiresAt > nowFn() ? { proxy } : { error: t('proxy-expired') };
   }
 
   async function loadPanelAuth(orca: OrcaWorkerApi, fast: boolean) {
@@ -2313,7 +2318,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     const knownBeforeRequest = new Set([...firstSeenAtMap.keys(), ...proxyCache.keys()]);
     function checkSession() {
       signal?.throwIfAborted();
-      if (disposed || gen !== authGeneration) throw new Error('登录状态已变化');
+      if (disposed || gen !== authGeneration) throw new Error(t('auth-changed'));
     }
     const accelerator = normalizeTargetAccelerator(params.requestedHw);
     const variant = resolveVariantForAccelerator(accelerator, params.fallbackVariant);
@@ -2371,7 +2376,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     if (batch && job) {
       if (batch.claimed.has(endpoint)) {
         job.nbh = generateNotebookHash();
-        throw new Error('Colab returned the same runtime for both requests');
+        throw new Error(t('runtime-duplicate'));
       }
       batch.claimed.add(endpoint);
     }
@@ -2423,7 +2428,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     let runtimes = lastRuntimes ?? runtimeRes.runtimes;
     let runtime = runtimes.find(item => item.id === endpoint);
     if (!runtime) {
-      if (batch && !batch.confirmed.has(endpoint)) throw new Error('目标容器已不可用');
+      if (batch && !batch.confirmed.has(endpoint)) throw new Error(t('runtime-gone'));
       const firstSeenAt = firstSeenAtMap.get(endpoint) ?? assignedAt;
       firstSeenAtMap.set(endpoint, firstSeenAt);
       runtime = {
@@ -2481,13 +2486,13 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   }
 
   async function mountDriveForRuntime(orca: OrcaWorkerApi, id: string, skipDryRun: boolean, caller?: AbortSignal) {
-    if (!isValidEndpoint(id)) return { ok: false, error: 'Invalid runtime ID' };
-    if (mounts.has(id)) return { ok: false, error: 'Drive mount already in progress' };
+    if (!isValidEndpoint(id)) return { ok: false, error: t('runtime-id') };
+    if (mounts.has(id)) return { ok: false, error: t('drive-busy') };
     const mount = new AbortController();
     mounts.set(id, mount);
     const signal = AbortSignal.any([mount.signal, sessionSignal(caller)]);
     const request = cancellableFetch(fetchFn, signal);
-    const cancelled = { ok: false, code: 'cancelled', error: 'Drive mount cancelled' };
+    const cancelled = { ok: false, code: 'cancelled', error: t('drive-cancelled') };
     let runtimeName = id;
     function post(status: string, fields: Record<string, JsonValue>) {
       if (signal.aborted || disposed) return;
@@ -2508,10 +2513,10 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     }
     try {
       if (signal.aborted) return cancelled;
-      const [settings, aliases] = await Promise.all([loadSettings(orca), loadRuntimeAliases(orca)]);
+      const aliases = await loadRuntimeAliases(orca);
       runtimeName = aliases[id] || id;
       const auth = await ensureValidTokens(orca);
-      if (!auth.tokens) return { ok: false, error: auth.error ?? 'Not signed in' };
+      if (!auth.tokens) return { ok: false, error: auth.error ?? t('login-required') };
       if (signal.aborted) return cancelled;
       const accessToken = auth.tokens.accessToken;
       const proxy = await ensureProxyCredentials(id, accessToken);
@@ -2543,9 +2548,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       if (signal.aborted) return cancelled;
       if (redirect) {
         if (!skipDryRun) return consent(redirect);
-        const message = settings.lang === 'en'
-          ? 'Drive authorization not completed. Make sure you allowed it with the same Google account.'
-          : '授权未生效，请确认浏览器里选的是与插件登录相同的 Google 账号。';
+        const message = t('drive-consent');
         return failed('consent', message, 'consent_incomplete');
       }
       if (!exec.ok) return failed('mount', exec.error ?? 'Failed to mount Google Drive');
@@ -2567,9 +2570,9 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     request: (proxy: RuntimeProxyCredentials) => Promise<T>,
     canRetry: (result: T) => boolean = () => true,
   ): Promise<T | ColabFileFailure> {
-    const cancelled = { ok: false, code: 'cancelled', error: 'Request cancelled' } as const;
+    const cancelled = { ok: false, code: 'cancelled', error: t('request-cancelled') } as const;
     if (signal.aborted) return cancelled;
-    if (!isValidEndpoint(id)) return { ok: false, code: 'invalid_path', error: 'Invalid runtime ID' };
+    if (!isValidEndpoint(id)) return { ok: false, code: 'invalid_path', error: t('runtime-id') };
     const { accessToken, refreshToken } = tokens;
     const secrets = refreshToken ? [accessToken, refreshToken] : [accessToken];
     const creds = await ensureProxyCredentials(id, accessToken);
@@ -2584,7 +2587,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       if (signal.aborted) return cancelled;
       const next = refreshed.ok && proxyCache.get(id);
       if (!next) {
-        const error = refreshed.ok ? 'Runtime not found' : refreshed.error ?? result.error ?? 'Runtime not found';
+        const error = refreshed.ok ? t('runtime-gone') : refreshed.error ?? result.error ?? t('runtime-gone');
         return { ok: false, error: redactSensitiveText(error, secrets) };
       }
       secrets.push(next.token);
@@ -2599,11 +2602,11 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     op: (proxy: RuntimeProxyCredentials) => Promise<T | ColabFileFailure>,
     signal: AbortSignal,
   ): Promise<T | ColabFileFailure> {
-    const cancelled = { ok: false, code: 'cancelled', error: 'File read cancelled' } as const;
+    const cancelled = { ok: false, code: 'cancelled', error: t('files-read-cancelled') } as const;
     if (signal.aborted) return cancelled;
     const auth = await ensureValidTokens(orca);
     if (!auth.tokens) {
-      return { ok: false, code: 'not_signed_in', error: redactSensitiveText(auth.error ?? 'Not signed in') };
+      return { ok: false, code: 'not_signed_in', error: redactSensitiveText(auth.error ?? t('login-required')) };
     }
     const result = await requestWithProxy(id, auth.tokens, signal, op);
     if (result.ok) return result;
@@ -2693,33 +2696,33 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     const obj = asRecord(input);
     const id = typeof obj.id === 'string' ? obj.id.trim() : '';
     if (!id || !isValidEndpoint(id)) {
-      return { ok: false, error: 'Invalid runtime ID' };
+      return { ok: false, error: t('runtime-id') };
     }
     if (!orca.host || !orca.host.has('terminal.create') || !orca.host.has('workspace.list')) {
-      return { ok: false, error: 'Current Orca version does not support creating terminals from plugins' };
+      return { ok: false, error: t('terminal-unsupported') };
     }
 
     const gen = authGeneration;
     const auth = await ensureValidTokens(orca);
     if (!auth.tokens) {
-      return { ok: false, error: auth.error ?? 'Not signed in' };
+      return { ok: false, error: auth.error ?? t('login-required') };
     }
 
     const proxyRes = await ensureProxyCredentials(id, auth.tokens.accessToken);
-    if (disposed || gen !== authGeneration || signal?.aborted) return { ok: false, error: '任务已取消或登录状态已变化' };
+    if (disposed || gen !== authGeneration || signal?.aborted) return { ok: false, error: t('job-stale') };
     if ('error' in proxyRes) {
       return { ok: false, error: proxyRes.error };
     }
     const wsUrl = buildTerminalWsUrl(proxyRes.proxy.url);
     if (!wsUrl) {
-      return { ok: false, error: 'Untrusted or invalid Colab proxy URL' };
+      return { ok: false, error: t('runtime-invalid') };
     }
 
     const linkKey = task ? 'colab.terminal.script.' + task.id : 'colab.terminal.runtime.' + activeSessionId + '.' + id;
     // Always pick a local workspace so the Node client runs on this machine (never on an SSH host).
     const workspaces = await localWorkspaces(orca);
     if (workspaces.length === 0) {
-      return { ok: false, code: 'no_local_workspace', error: 'No local workspace is open in Orca' };
+      return { ok: false, code: 'no_local_workspace', error: t('err-no-local-workspace') };
     }
     let targetWorkspaceId = workspaces[0].id;
 
@@ -2727,7 +2730,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     const label = aliases[id] || id;
     const title = task ? await scriptTerminalTitle(orca, task.id) : TERMINAL_TITLE;
     const found = await findTerminal(orca, linkKey, workspaces.map(w => w.id), task ? title : undefined);
-    if (disposed || gen !== authGeneration) return { ok: false, error: '登录状态已变化' };
+    if (disposed || gen !== authGeneration) return { ok: false, error: t('auth-changed') };
     if (found) {
       targetWorkspaceId = found.workspaceId;
       if (!task && !found.clientEnded) {
@@ -2736,13 +2739,13 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       }
     }
     const bridge = await ensureTerminalBridgeServer(orca).catch(() => null);
-    if (!bridge) return { ok: false, error: '无法启动本地终端服务' };
+    if (!bridge) return { ok: false, error: t('terminal-service') };
     const { port } = bridge;
-    if (disposed || gen !== authGeneration || activeOrca !== orca) return { ok: false, error: '登录状态已变化' };
+    if (disposed || gen !== authGeneration || activeOrca !== orca) return { ok: false, error: t('auth-changed') };
     const ticket = randomBytes(24).toString('base64url');
     const refreshSecret = randomBytes(32).toString('base64url');
     if (task && (signal?.aborted || disposed || !scriptTasks.has(task) || task.phase !== 'running' || releasingScheduledIds.has(id))) {
-      return { ok: false, error: '任务已失效或容器正在销毁' };
+      return { ok: false, error: t('job-release') };
     }
     const active = task && scriptDisplays.get(task.id);
     if (task && active && found && active.terminalId === found.terminalId && active.workspaceId === targetWorkspaceId
@@ -2776,7 +2779,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
 
     const scriptPath = deps.terminalClientPath ?? fileURLToPath(new URL('./terminal-client.mjs', import.meta.url));
     const escapedPath = scriptPath.replace(/"/g, '\\"');
-    const command = `node "${escapedPath}" --port ${port} --ticket ${ticket}`;
+    const command = `node "${escapedPath}" --port ${port} --ticket ${ticket} --lang ${language.code}`;
 
     try {
       let terminalId = found?.terminalId;
@@ -2786,20 +2789,20 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         if (exitMarker) {
           const link = { workspaceId: targetWorkspaceId, terminalId, exitMarker };
           await orca.storage.set(linkKey, link);
-          if (!terminalSessions.has(refreshSecret)) throw new Error('终端会话已失效');
+          if (!terminalSessions.has(refreshSecret)) throw new Error(t('terminal-expired'));
           terminalLinks.set(linkKey, link);
         }
         const sent = await orca.host.call('terminal.sendText', { terminalId, text: command, enter: true });
         if (!sent.accepted) {
           if (exitMarker) await detachRuntimeClient(orca, refreshSecret);
-          throw new Error('无法向已有终端发送指令');
+          throw new Error(t('terminal-send'));
         }
       } else {
         const created = await orca.host.call('terminal.create', { workspaceId: targetWorkspaceId, title, command });
         terminalId = created.terminalId;
       }
       if (display) display.terminalId = terminalId;
-      if (disposed || gen !== authGeneration) return { ok: false, error: '登录状态已变化' };
+      if (disposed || gen !== authGeneration) return { ok: false, error: t('auth-changed') };
       if (!found || !exitMarker) {
         const link: TerminalLink = { workspaceId: targetWorkspaceId, terminalId };
         if (exitMarker && terminalSessions.has(refreshSecret)) link.exitMarker = exitMarker;
@@ -2822,15 +2825,21 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     }
   }
 
-  return function activate(orca: OrcaWorkerApi) {
+  return async function activate(orca: OrcaWorkerApi) {
+    language = await createLocalePreferences(orca.storage);
+    orca.panels.handle('colab.locale', input => {
+      const { code } = asRecord(input);
+      if (code === undefined) return language.response(true);
+      return language.select(code, () => updateStatusBar(orca, lastRuntimes?.length ?? 0));
+    });
     disposed = false;
     activeOrca = orca;
     sessions = deps.sessionStore?.(orca) ?? createSessionStore((action, value) => {
       if (action === 'get') return orca.secrets.get(SECRET_SESSION_KEY);
       if (action === 'delete') return orca.secrets.delete(SECRET_SESSION_KEY);
-      if (!value) throw new Error('无法保存空的登录信息');
+      if (!value) throw new Error(t('empty-login'));
       return orca.secrets.set(SECRET_SESSION_KEY, value);
-    });
+    }, undefined, t);
     const cleanup = () => {
       disposed = true;
       abortAutoApply();
@@ -2963,7 +2972,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       const failed = (error: string) => ({ ok: false, restartedCount: 0, failedCount: 0, message: error, error });
       if (!id) return failed('Missing runtime ID');
       const auth = await ensureValidTokens(orca);
-      if (!auth.tokens) return failed(auth.error ?? 'Not signed in');
+      if (!auth.tokens) return failed(auth.error ?? t('login-required'));
       const signal = sessionSignal(ctx?.signal);
       const res = await requestWithProxy(id, auth.tokens, signal, proxy => restartRuntimeKernels({
         fetchFn: cancellableFetch(fetchFn, signal), proxyUrl: proxy.url, proxyToken: proxy.token,
@@ -2993,7 +3002,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       const settings = await loadSettings(orca);
       const auth = await ensureValidTokens(orca);
       if (!auth.tokens) {
-        const error = auth.error ?? 'Not signed in';
+        const error = auth.error ?? t('login-required');
         emitLog(orca, 'warn', 'runtimes.start.rejected', { reason: 'not_signed_in', error });
         return {
           ok: false,
@@ -3030,13 +3039,13 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       const id = typeof obj.id === 'string' ? obj.id.trim() : '';
       if (!id || !isValidEndpoint(id)) {
         emitLog(orca, 'warn', 'runtimes.restartContainer.rejected', { reason: 'invalid_id' });
-        return { ok: false, error: 'Invalid runtime ID' };
+        return { ok: false, error: t('runtime-id') };
       }
 
       const settings = await loadSettings(orca);
       const auth = await ensureValidTokens(orca);
       if (!auth.tokens) {
-        const error = auth.error ?? 'Not signed in';
+        const error = auth.error ?? t('login-required');
         emitLog(orca, 'warn', 'runtimes.restartContainer.rejected', { oldId: id, reason: 'not_signed_in', error });
         return {
           ok: false,
@@ -3170,10 +3179,10 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       const id = typeof obj.id === 'string' ? obj.id.trim() : '';
       if (!id || !isValidEndpoint(id)) {
         emitLog(orca, 'warn', 'runtimes.release.rejected', { reason: 'invalid_id' });
-        return { ok: false, error: 'Invalid runtime ID' };
+        return { ok: false, error: t('runtime-id') };
       }
 
-      if (releasingScheduledIds.has(id)) return { ok: false, error: '容器正在释放' };
+      if (releasingScheduledIds.has(id)) return { ok: false, error: t('runtime-releasing') };
       const gen = authGeneration;
       releasingScheduledIds.add(id);
       try {
@@ -3188,7 +3197,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       const obj = asRecord(input);
       const id = typeof obj.id === 'string' ? obj.id.trim() : '';
       if (!id || !isValidEndpoint(id)) {
-        return { ok: false, error: 'Invalid runtime ID' };
+        return { ok: false, error: t('runtime-id') };
       }
       const cleanName = sanitizeRuntimeAlias(obj.name);
       const aliases = await loadRuntimeAliases(orca);
@@ -3226,9 +3235,12 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       }
       // CWD is a JSON string, never a shell command or a piece of Markdown.
       const value = JSON.stringify(dir).replaceAll('`', '\\u0060').replaceAll('$', '\\u0024');
-      const prompt = lang === 'en'
-        ? `Read and use the local skill at ${SKILL_PATH}. Connect only to existing Colab runtime \`${id}\`.\nWorking directory (JSON string): CWD = ${value}\nPass CWD as --cwd for every remote command. Verify the directory first, then edit, run and test code there. If the connection or directory is unavailable, stop. Do not create or switch runtimes or run the project locally.`
-        : `请阅读并使用本机 ${SKILL_PATH}，仅连接已有的 Colab 容器 \`${id}\`。\n工作目录（JSON 字符串） CWD = ${value}\n每条远端命令都用 --cwd 指定该目录。先确认目录可访问，再在里面编写、运行和测试代码。连接失败或目录不存在时请停止，不要新建或切换容器，也不要在本地运行项目。`;
+      const text = translateFor(lang);
+      const prompt = [
+        text('harness-read', SKILL_PATH, '`' + id + '`'),
+        text('harness-directory') + ' CWD = ' + value,
+        text('harness-task', '--cwd "$CWD"'),
+      ].join('\n');
       return { ok: true, prompt };
     });
 
@@ -3251,21 +3263,21 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     async function editRelease(input: unknown, clear: boolean) {
       const obj = asRecord(input);
       const id = typeof obj.id === 'string' ? obj.id.trim() : '';
-      if (!isValidEndpoint(id)) return { ok: false, error: 'Invalid runtime ID' };
+      if (!isValidEndpoint(id)) return { ok: false, error: t('runtime-id') };
       const gen = authGeneration;
-      if (!clear && !hasLogin(await loadTokens(orca))) return { ok: false, error: 'Not signed in' };
+      if (!clear && !hasLogin(await loadTokens(orca))) return { ok: false, error: t('login-required') };
       const at = clear ? undefined : Math.round(readPositiveFinite(obj.releaseAt) ?? 0);
-      if (at !== undefined && at <= nowFn()) return { ok: false, code: 'past_time', error: 'Release time must be in the future' };
-      if (disposed || gen !== authGeneration) return { ok: false, error: '登录状态已变化' };
-      if (releasingScheduledIds.has(id)) return { ok: false, error: '容器正在释放' };
+      if (at !== undefined && at <= nowFn()) return { ok: false, code: 'past_time', error: t('release-future') };
+      if (disposed || gen !== authGeneration) return { ok: false, error: t('auth-changed') };
+      if (releasingScheduledIds.has(id)) return { ok: false, error: t('runtime-releasing') };
       try {
-        if (!await changeRelease(orca, id, at)) return { ok: false, error: '容器或账户已变化，定时任务未更新' };
+        if (!await changeRelease(orca, id, at)) return { ok: false, error: t('release-stale') };
       } catch {
         armScheduleTimer(orca);
         if (clear) broadcastScheduleChanged(orca);
         return saveFailure(clear);
       }
-      if (disposed || gen !== authGeneration) return { ok: false, error: '登录状态已变化' };
+      if (disposed || gen !== authGeneration) return { ok: false, error: t('auth-changed') };
       emitLog(orca, 'info', clear ? 'schedule.release.clear' : 'schedule.release.set', { id, releaseAt: at });
       broadcastScheduleChanged(orca);
       return { ok: true, ...scheduleState() };
@@ -3276,17 +3288,17 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     orca.panels.handle('colab.schedule.autoApply.start', async input => {
       const obj = asRecord(input);
       const gen = authGeneration;
-      if (!hasLogin(await loadTokens(orca))) return { ok: false, error: 'Not signed in' };
+      if (!hasLogin(await loadTokens(orca))) return { ok: false, error: t('login-required') };
       await ensureSchedulesLoaded(orca);
       const settings = await loadSettings(orca);
-      if (disposed || gen !== authGeneration) return { ok: false, error: '登录状态已变化' };
-      if (autoApply) return { ok: false, code: 'already_active', error: 'Auto-apply is already active', ...scheduleState() };
+      if (disposed || gen !== authGeneration) return { ok: false, error: t('auth-changed') };
+      if (autoApply) return { ok: false, code: 'already_active', error: t('request-active'), ...scheduleState() };
       const now = nowFn();
       let startAt: number | null = null;
       if (obj.startAt !== null && obj.startAt !== undefined) {
         const parsed = readPositiveFinite(obj.startAt);
         if (parsed === undefined || Math.round(parsed) <= now) {
-          return { ok: false, code: 'past_time', error: 'Start time must be in the future' };
+          return { ok: false, code: 'past_time', error: t('time-future') };
         }
         startAt = Math.round(parsed);
       }
@@ -3297,7 +3309,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         if (startAt !== null) {
           schedulingBatch = batch;
           await saveAutoApplyState(orca);
-          if (autoApply !== batch) return { ok: false, error: '申请已取消' };
+          if (autoApply !== batch) return { ok: false, error: t('request-cancelled') };
           schedulingBatch = null;
           armScheduleTimer(orca);
           broadcastScheduleChanged(orca);
@@ -3336,7 +3348,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       const obj = asRecord(input);
       const id = typeof obj.id === 'string' ? obj.id.trim() : '';
       const path = sanitizeColabFilePath(obj.path === undefined ? '' : obj.path);
-      if (path === null) return { ok: false, code: 'invalid_path', error: 'Invalid file path' };
+      if (path === null) return { ok: false, code: 'invalid_path', error: t('invalid-path') };
       const signal = sessionSignal(ctx?.signal);
       return runFileRequest(orca, id, proxy => listColabFiles({
         fetchFn: cancellableFetch(fetchFn, signal), proxyUrl: proxy.url, proxyToken: proxy.token, path,
@@ -3348,11 +3360,11 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       const id = typeof obj.id === 'string' ? obj.id.trim() : '';
       const cleanPath = sanitizeColabFilePath(obj.path);
       if (!cleanPath) {
-        return { ok: false, code: 'invalid_path', error: 'Invalid or empty file path' };
+        return { ok: false, code: 'invalid_path', error: t('invalid-path') };
       }
       const mode = obj.mode === undefined ? 'text' : obj.mode;
       if (mode !== 'text' && mode !== 'base64') {
-        return { ok: false, code: 'invalid_content', error: 'Invalid read mode' };
+        return { ok: false, code: 'invalid_content', error: t('invalid-mode') };
       }
       const requestId = fileRequestId(obj.requestId);
       const controller = new AbortController();
@@ -3397,11 +3409,11 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         const id = typeof obj.id === 'string' ? obj.id.trim() : '';
         const path = sanitizeColabFilePath(obj.path);
         const newPath = method === 'rename' ? sanitizeColabFilePath(obj.newPath) : path;
-        if (!path || !newPath) return { ok: false, code: 'invalid_path', error: 'Invalid or empty file path' };
+        if (!path || !newPath) return { ok: false, code: 'invalid_path', error: t('invalid-path') };
         const createOnly = obj.createOnly === true;
         const format = obj.format === undefined ? 'text' : obj.format;
         if (method === 'write' && format !== 'text' && format !== 'base64') {
-          return { ok: false, code: 'invalid_content', error: 'Invalid file format' };
+          return { ok: false, code: 'invalid_content', error: t('invalid-format') };
         }
         const signal = sessionSignal(ctx?.signal);
         const paths = path === newPath ? [path] : [path, newPath];
@@ -3428,6 +3440,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
 
     orca.panels.handle('colab.settings.save', async input => {
       const obj = asRecord(input);
+      if (localeCode(obj.lang)) await language.select(obj.lang);
       const prev = await loadSettings(orca);
       const next: StoredSettings = {
         authMode: obj.authMode === 'custom' ? 'custom' : (obj.authMode === 'builtin' ? 'builtin' : prev.authMode),
@@ -3438,7 +3451,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
           ? obj.allowSpecMismatch
           : prev.allowSpecMismatch,
         hw: typeof obj.hw === 'string' ? obj.hw : prev.hw,
-        lang: obj.lang === 'zh' || obj.lang === 'en' ? obj.lang : prev.lang,
+        lang: language.code,
       };
       await saveSettings(orca, next);
 
@@ -3464,11 +3477,11 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       if (typeof obj.includeDrive === 'boolean' && obj.includeDrive !== settings.mountDrive) {
         await saveSettings(orca, { ...settings, mountDrive: includeDrive });
       }
-      const lang = obj.lang === 'en' ? 'en' : (obj.lang === 'zh' ? 'zh' : (settings.lang ?? 'zh'));
+      const lang = localeCode(obj.lang) ?? language.code;
 
       if (stale()) return cancelled;
       const pkce = generatePkcePair();
-      const server = await startLoopback({ expectedState: pkce.state, lang });
+      const server = await startLoopback({ expectedState: pkce.state, lang, translate: translator(lang) });
       if (stale()) {
         void server.waitForCallback.catch(() => {});
         await server.close().catch(() => {});

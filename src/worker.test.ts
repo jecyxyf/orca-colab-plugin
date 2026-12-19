@@ -1468,8 +1468,12 @@ describe('colab worker handlers', () => {
         assert.equal(/private|alias|@|live-access|live-refresh|token|https:/i.test(text), false);
       }
       const path = '/work/我的 项目/"quotes" $(date) `name`';
-      for (const lang of ['zh', 'en']) {
+      const { options } = await worker.request('colab.locale') as { options: { code: string }[] };
+      assert.equal(options.length, 17);
+      for (const { code: lang } of options) {
         const text = (await request('m-a', lang, path + '/')).prompt ?? '';
+        assert.ok(text.includes('~/.orca/orca-colab-plugin/colab-skill/SKILL.md'));
+        assert.ok(text.includes('`m-a`') && text.includes('--cwd "$CWD"'));
         const literal = text.split('CWD = ')[1].split('\n')[0];
         assert.equal(JSON.parse(literal), path);
         assert.equal(/\$|`|\/content/.test(literal), false);
@@ -1481,6 +1485,33 @@ describe('colab worker handlers', () => {
       assert.equal((await request('m-a')).code, 'unavailable');
     } finally {
       await worker.deactivate();
+    }
+  });
+
+  test('panel language survives restart and takes precedence over the legacy settings', async () => {
+    const host = mockHost({ storage: { 'colab.settings': { lang: 'zh', hw: 'T4' } } });
+    const start = () => mountWorker({ default: createWorkerRuntime() }, { host });
+    const worker = await start();
+    try {
+      const initial = await worker.request('colab.locale') as { code: string };
+      assert.equal(initial.code, 'zh-CN');
+      const result = await worker.request('colab.locale', { code: 'ja' }) as { code: string };
+      assert.equal(result.code, 'ja');
+      assert.equal(host.data().storage['panel-language'], 'ja');
+    } finally {
+      await worker.deactivate();
+    }
+    const restarted = await start();
+    try {
+      const next = await restarted.request('colab.bootstrap') as { settings: { lang: string; hw: string } };
+      assert.equal(next.settings.lang, 'ja');
+      assert.equal(next.settings.hw, 'T4');
+      const auth = await restarted.request('colab.auth.start') as { redirectUri: string };
+      const invalid = await fetch(auth.redirectUri + '/?state=wrong');
+      assert.match(await invalid.text(), /<html lang="ja"/);
+    } finally {
+      await restarted.request('colab.auth.cancel').catch(() => {});
+      await restarted.deactivate();
     }
   });
 
@@ -5290,7 +5321,7 @@ describe('colab worker handlers', () => {
       let output = '';
       const exits: number[] = [];
       const client = runTerminalClient({
-        ...f.ticketFor(0), stdin: new EventEmitter(),
+        ...f.ticketFor(0), lang: 'zh-CN', stdin: new EventEmitter(),
         stdout: Object.assign(new EventEmitter(), { write(data: string) { output += data; } }),
         registerSignals: false, onExit(code: number) { exits.push(code); },
       });
@@ -5681,7 +5712,7 @@ describe('colab worker handlers', () => {
       let output = '';
       const exits: number[] = [];
       const client = runTerminalClient({
-        ...f.ticketFor(0), stdin: new EventEmitter(),
+        ...f.ticketFor(0), lang: 'zh-CN', stdin: new EventEmitter(),
         stdout: Object.assign(new EventEmitter(), { write(data: string) { output += data; } }),
         registerSignals: false, onExit(code: number) { exits.push(code); },
       });

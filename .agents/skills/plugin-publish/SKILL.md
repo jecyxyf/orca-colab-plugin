@@ -1,0 +1,33 @@
+---
+name: plugin-publish
+description: 准备或发布 orca-colab-plugin。核对版本、双语 README、截图和 Orca 安装包。仅在用户明确要求发布时创建 GitHub Release 并核验插件目录。
+---
+
+# orca-colab-plugin 版本发布
+
+按项目 AGENTS.md 确认写入范围。区分检查、改版、提交、推送、合并和发布，只执行获准的步骤。
+
+## 插件版本与验证
+
+- 对照用户指定版本、分支名、`orca-plugin.json` 和 `package.json`。分支名仅作线索。改版时同步两处 `version` 和 `src/panel.html` 的 `.version-chip`，再核对面板显示。
+- 若改动影响 Colab 技能打包内容，按 `skills/colab-skill/src/cli.mjs` 文件头的 esbuild 命令重建 `scripts/colab.mjs`。
+- 在完整源码目录运行 `orca plugin test .` 和 `orca plugin validate . --json`。按提交号复用已通过的 CI，等待必需检查，失败则停止发布。无工作流时如实说明。
+
+## 中英文 README 与目录
+
+- 按实际变化同步 `README.md` 和 `README.zh-CN.md`，保留项目描述、界面预览、功能描述、支持的 Harness、原理描述、安装指南、版本更新七章。核对清单简介、主页和配图。
+- 用真实面板和示例数据更新 `assets/readme/{en,zh-CN}/` 对应截图，隐藏真实账号、容器和凭据。PNG 原图 1080×1776，Sharp 压缩级别 9。WebP 缩略图 540×888，质量 92，effort 5。检查两种语言、宽窄屏、缩略图及原图链接。
+
+## 精简发布包
+
+保留完整的 `main`。在独立工作目录从已验证的远端 `main` 生成 `release` 提交。后续版本保留上次 `release` 和本次 `main` 两个父提交，只快进推送。
+
+- 只保留 `orca-plugin.json`、`package.json`、`LICENSE`、清单引用的图片、`src/`、`vendor/rfd/` 和 `skills/colab-skill/`，排除测试。保留原生模块、许可、终端客户端、部署入口、工作目录模块和打包脚本。
+- 用 `git ls-tree -r -l release` 核对清单、文件数、总字节和最大文件。排除 `references/` 子模块、符号链接、开发技能和 README 截图。`export-ignore` 不改变 Git 文件树。
+- 逐项比较保留文件与已测提交的内容和权限。在精简提交目录运行 `orca plugin validate . --json` 和 `orca plugin release-entry . --json`，核对版本、提交和哈希。仓库已有 `orca-catalog.json` 时追加记录，保留旧版并校验目录。
+
+## 正式发布与核对
+
+1. 核对远端提交和已有标签。用 `gh release create vX.Y.Z --target <精简提交SHA> --title vX.Y.Z --notes-file <更新说明>` 创建正式版，由 GitHub 创建标签。不要移动或重建已有版本。
+2. 核对标签指向，下载并解压 Source code (zip)，比对文件清单。列出新旧正式版链接、实测字节数、KiB、差值和变化率。首发或下载失败时说明缺项，不估算。
+3. 分别报告 GitHub 和 [Orca 社区目录](https://github.com/stablyai/orca-community-plugins) 的版本与收录状态，未收录时核对仓库主题 `orca-plugin` 和目录的 `status.json`。

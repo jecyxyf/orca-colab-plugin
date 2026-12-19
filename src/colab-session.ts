@@ -19,7 +19,9 @@ function localSessionLock(): SessionLock {
   };
 }
 
-export function parseSession(raw: unknown): Session | null {
+type Translate = (key: string) => string;
+
+export function parseSession(raw: unknown, t?: Translate): Session | null {
   if (!raw) return null;
   try {
     const value = JSON.parse(String(raw));
@@ -29,25 +31,25 @@ export function parseSession(raw: unknown): Session | null {
       return value;
     }
   } catch { /* Never surface a credential in a parse error. */ }
-  throw new Error('无法读取 Colab 授权，请检查凭据存储。');
+  throw new Error(t?.('session-read') ?? '无法读取 Colab 授权，请检查凭据存储。');
 }
 
-export function createSessionStore(store: CredentialStore, lock: SessionLock = localSessionLock()) {
-  const read = async () => parseSession(await store('get'));
+export function createSessionStore(store: CredentialStore, lock: SessionLock = localSessionLock(), t?: Translate) {
+  const read = async () => parseSession(await store('get'), t);
   async function save(session: Session) {
     const raw = JSON.stringify(session);
     await store('set', raw);
     const saved = await store('get');
-    if (saved !== raw) throw new Error('凭据存储保存验证失败。');
+    if (saved !== raw) throw new Error(t?.('session-save') ?? '凭据存储保存验证失败。');
     // Return exactly what the next client will read, including omitted optional fields.
     return JSON.parse(saved) as Session;
   }
   async function remove() {
     await store('delete');
-    if (await store('get')) throw new Error('凭据存储未能清除授权。');
+    if (await store('get')) throw new Error(t?.('session-clear') ?? '凭据存储未能清除授权。');
   }
   function replace(tokens: TokenPayload, customSecret?: string) {
-    if (tokens.authMode === 'custom' && !customSecret) throw new Error('缺少自定义 OAuth 配置。');
+    if (tokens.authMode === 'custom' && !customSecret) throw new Error(t?.('session-custom') ?? '缺少自定义 OAuth 配置。');
     return save({ ...tokens, sessionId: randomUUID(), ...(customSecret ? { customSecret } : {}) });
   }
 
@@ -71,27 +73,27 @@ export function createSessionStore(store: CredentialStore, lock: SessionLock = l
       if (!needsRefresh(initial)) return initial;
       return lock(async () => {
         const current = await read();
-        if (!current || current.sessionId !== initial.sessionId) throw new Error('Google 登录已变更，请重试。');
+        if (!current || current.sessionId !== initial.sessionId) throw new Error(t?.('session-changed') ?? 'Google 登录已变更，请重试。');
         if (!needsRefresh(current)) return current;
         if (!current.refreshToken) {
           await remove();
-          throw Object.assign(new Error(LOGIN), { invalidGrant: true });
+          throw Object.assign(new Error(t?.('session-expired') ?? LOGIN), { invalidGrant: true });
         }
         const config = current.authMode === 'custom'
           ? { clientId: current.clientId, clientSecret: current.customSecret || '' }
           : BUILTIN_OAUTH_CONFIG;
-        if (!config.clientSecret) throw new Error('缺少自定义 OAuth 配置。');
+        if (!config.clientSecret) throw new Error(t?.('session-custom') ?? '缺少自定义 OAuth 配置。');
         let fresh: TokenPayload;
         try {
           fresh = await refreshOAuthToken({ fetchFn, config, current, nowFn: now });
         } catch (error) {
           if ((error as { invalidGrant?: boolean }).invalidGrant) {
             await remove();
-            throw Object.assign(new Error(LOGIN), { invalidGrant: true });
+            throw Object.assign(new Error(t?.('session-expired') ?? LOGIN), { invalidGrant: true });
           }
           if (!rejectedToken && now() < current.expiresAt) return current;
           const status = (error as Error).message?.match(/HTTP \d{3}/)?.[0];
-          throw new Error('Google token refresh failed' + (status ? ' (' + status + ')' : '') + '，请稍后重试。');
+          throw new Error((t?.('session-refresh') ?? 'Google token refresh failed，请稍后重试。') + (status ? ' (' + status + ')' : ''));
         }
         return save({ ...current, ...fresh });
       });

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -172,6 +172,39 @@
       font-weight: 600;
       font-variant-numeric: tabular-nums;
     }
+
+    .language-picker { position: relative; max-width: min(140px, 36vw); min-width: 0; }
+    .language-toggle, .language-option {
+      display: flex; align-items: center; gap: 7px; min-width: 0; min-height: 32px;
+      padding: 4px 8px; border: 1px solid var(--border); border-radius: 8px;
+      background: var(--popover); color: var(--fg); cursor: pointer;
+    }
+    .language-toggle { width: 100%; }
+    .language-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .language-toggle .language-name { flex: 1; min-width: 0; text-align: start; }
+    @media (max-width: 370px) {
+      .language-toggle .language-name { display: none; }
+    }
+    .language-flag { flex: none; width: 20px; height: 14px; object-fit: contain; }
+    .language-toggle svg { flex: none; width: 12px; height: 12px; color: var(--icon-color, var(--muted)); }
+    .language-menu {
+      position: absolute; z-index: 30; top: calc(100% + 5px); inset-inline-end: 0;
+      width: min(216px, 100vw - 64px); padding: 6px;
+      border: 1px solid var(--border); border-radius: 10px;
+      background: var(--popover); box-shadow: 0 5px 18px rgb(0 0 0 / 15%);
+    }
+    .language-search {
+      width: 100%; padding: 6px 8px; margin-bottom: 4px;
+      border: 1px solid var(--border); border-radius: 6px;
+      font: inherit; color: var(--fg); background: var(--bg);
+    }
+    .language-toggle:focus-visible, .language-option:focus-visible, .language-search:focus-visible {
+      outline: 2px solid var(--colab-ink); outline-offset: 1px;
+    }
+    .language-options { max-height: min(238px, 100dvh - 116px); overflow-y: auto; }
+    .language-option { width: 100%; border-color: transparent; text-align: start; }
+    .language-option:hover, .language-option[aria-pressed="true"] { background: var(--colab-soft); color: var(--colab-ink); }
+    .language-message { margin: 4px 6px; color: var(--muted); overflow-wrap: anywhere; }
 
     .topbar-right {
       display: flex;
@@ -400,7 +433,8 @@
     .auto-apply-label {
       font-size: 12px;
       color: var(--muted);
-      white-space: nowrap;
+      max-width: 60%;
+      overflow-wrap: anywhere;
       flex: none;
     }
 
@@ -683,6 +717,8 @@
       flex: none;
     }
 
+    .hw-rate.is-unmeasured, .hw-lock { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+
     .hw-rate.is-unmeasured {
       color: var(--muted);
       font-weight: 500;
@@ -696,7 +732,6 @@
       color: var(--muted);
       font-size: 11px;
       font-weight: 650;
-      white-space: nowrap;
     }
 
     .auth-loading {
@@ -920,7 +955,8 @@
       min-width: 0;
       padding-inline: 6px;
       font-size: 12px;
-      white-space: nowrap;
+      white-space: normal;
+      overflow-wrap: anywhere;
       text-align: center;
       line-height: 1.25;
     }
@@ -1659,6 +1695,19 @@
     @media (max-width: 330px) {
       .hw-grid { grid-template-columns: 1fr; }
     }
+    /* Long translations may wrap in a narrow sidebar. */
+    .btn, .seg-btn, .card-title, .switch-title { white-space: normal; overflow-wrap: anywhere; }
+    .auto-apply-field-full .auto-apply-label { max-width: 40%; }
+    @media (max-width: 390px) {
+      .auto-apply-inputs .auto-apply-field { flex-direction: column; align-items: stretch; gap: 2px; }
+      .auto-apply-inputs .auto-apply-label { max-width: 100%; }
+    }
+    html[dir="rtl"] :is(input:not(.language-search), textarea, .account-email, .files-mono, .ft-row,
+      .hw-spec, .hw-rate, .session-stat-val, .metric-val, .metric-detail, #colab-ping-badge) {
+      direction: ltr;
+      unicode-bidi: isolate;
+    }
+    html[dir="rtl"] .hw-spec { text-align: right; }
   </style>
 </head>
 <body>
@@ -1680,7 +1729,19 @@
         </div>
       </div>
       <div class="topbar-right">
-        <button class="icon-btn" id="btn-lang" type="button" title="Switch language">EN</button>
+        <div class="language-picker" id="language-picker" hidden>
+          <button class="language-toggle" id="language-toggle" type="button" aria-expanded="false" aria-controls="language-menu">
+            <img class="language-flag" id="language-flag" alt="">
+            <bdi class="language-name" id="language-name"></bdi>
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m3 6 5 5 5-5"/></svg>
+          </button>
+          <div class="language-menu" id="language-menu" hidden>
+            <input class="language-search" id="language-search" type="search" autocomplete="off" dir="auto"
+                   data-i18n-placeholder="search-languages" data-i18n-aria-label="search-languages">
+            <div class="language-options" id="language-options"></div>
+            <p class="language-message" id="language-message" role="status" hidden></p>
+          </div>
+        </div>
       </div>
     </header>
 
@@ -1694,13 +1755,13 @@
           <!-- Signed-out block -->
           <div class="auth-out-row" id="ws-auth-out">
             <div class="auth-out-actions">
-              <button class="btn btn-colab btn-sm" id="btn-signin" type="button" data-i18n="btn-signin">登录 Google</button>
-              <button class="btn btn-secondary btn-sm" id="btn-auth-cancel" type="button" data-i18n="btn-cancel" hidden>取消</button>
+              <button class="btn btn-colab btn-sm" id="btn-signin" type="button" data-i18n="btn-signin">Sign in</button>
+              <button class="btn btn-secondary btn-sm" id="btn-auth-cancel" type="button" data-i18n="btn-cancel" hidden>Cancel</button>
             </div>
           </div>
 
           <!-- Pre-bootstrap placeholder (worker mode only) -->
-          <div class="auth-loading" id="ws-auth-loading" role="status" hidden data-i18n="auth-loading">加载中…</div>
+          <div class="auth-loading" id="ws-auth-loading" role="status" hidden data-i18n="auth-loading">Loading…</div>
 
           <!-- Signed-in block -->
           <div id="ws-auth-in" hidden>
@@ -1711,7 +1772,7 @@
                   <div class="account-email" id="account-email"></div>
                 </div>
               </div>
-              <button class="btn btn-secondary btn-sm" id="btn-signout" type="button" data-i18n="btn-signout">退出</button>
+              <button class="btn btn-secondary btn-sm" id="btn-signout" type="button" data-i18n="btn-signout">Sign out</button>
             </div>
           </div>
 
@@ -1720,10 +1781,10 @@
             <div class="ping-row">
               <div class="ping-info">
                 <span class="env-dot" id="colab-ping-dot" aria-hidden="true"></span>
-                <span class="ping-label" data-i18n="colab-conn">Colab 连通性</span>
+                <span class="ping-label" data-i18n="colab-conn">Colab Connectivity</span>
                 <span class="badge ping-badge" id="colab-ping-badge">—</span>
               </div>
-              <button class="btn btn-secondary btn-sm" id="btn-ws-recheck" type="button" data-i18n="btn-check">检测</button>
+              <button class="btn btn-secondary btn-sm" id="btn-ws-recheck" type="button" data-i18n="btn-check">Check</button>
             </div>
           </div>
         </article>
@@ -1736,12 +1797,12 @@
                 <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="m6 9 6 6 6-6"/>
                 </svg>
-                <span class="card-title" data-i18n="containers-title">申请容器</span>
+                <span class="card-title" data-i18n="containers-title">Request Containers</span>
               </span>
             </button>
             <div class="card-head-right">
               <span class="badge ping-badge" id="containers-cu-badge">—</span>
-              <button class="icon-btn" id="btn-refresh-account" type="button" title="刷新剩余算力" aria-label="刷新剩余算力">
+              <button class="icon-btn" id="btn-refresh-account" type="button" data-i18n-title="btn-refresh-account" data-i18n-aria-label="btn-refresh-account">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/>
                 </svg>
@@ -1754,15 +1815,14 @@
             <div class="option-list">
               <div class="switch-row" id="row-highram">
                 <div class="switch-text">
-                  <span class="switch-title" id="opt-highram-label" data-i18n="opt-highram">高内存模式 (High-RAM)</span>
-                  <span class="switch-desc" id="opt-highram-desc" data-i18n="opt-highram-desc">为大模型微调或数据预处理分配更大内存</span>
+                  <span class="switch-title" id="opt-highram-label" data-i18n="opt-highram">High-RAM Runtime</span>
+                  <span class="switch-desc" id="highram-limit" hidden></span>
                 </div>
                 <button class="switch" id="sw-highram" type="button" role="switch" aria-checked="true" aria-labelledby="opt-highram-label"></button>
               </div>
               <div class="switch-row" id="row-allow-mismatch">
                 <div class="switch-text">
-                  <span class="switch-title" id="opt-allow-mismatch-label" data-i18n="opt-allow-mismatch">允许规格不匹配</span>
-                  <span class="switch-desc" id="opt-allow-mismatch-desc" data-i18n="opt-allow-mismatch-desc">关闭时，若分配到的机型或内存形态与所选不符将自动释放</span>
+                  <span class="switch-title" id="opt-allow-mismatch-label" data-i18n="opt-allow-mismatch">Allow spec mismatch</span>
                 </div>
                 <button class="switch" id="sw-allow-mismatch" type="button" role="switch" aria-checked="false" aria-labelledby="opt-allow-mismatch-label"></button>
               </div>
@@ -1770,22 +1830,22 @@
             <div class="auto-apply-box" id="auto-apply-box">
               <div class="auto-apply-inputs">
                 <label class="auto-apply-field">
-                  <span class="auto-apply-label" data-i18n="label-retry-interval">间隔(秒)</span>
+                  <span class="auto-apply-label" data-i18n="label-retry-interval">Interval (s)</span>
                   <input class="input auto-apply-input" id="input-retry-interval" type="number" min="10" max="3600" step="1" value="180" inputmode="numeric">
                 </label>
                 <label class="auto-apply-field">
-                  <span class="auto-apply-label" data-i18n="label-retry-max">最大次数</span>
+                  <span class="auto-apply-label" data-i18n="label-retry-max">Max tries</span>
                   <input class="input auto-apply-input" id="input-retry-max" type="number" min="1" max="100" step="1" value="10" inputmode="numeric">
                 </label>
               </div>
               <div class="auto-apply-schedule-row">
                 <label class="auto-apply-field auto-apply-field-full">
-                  <span class="auto-apply-label" data-i18n="label-retry-start-at">开始时间</span>
+                  <span class="auto-apply-label" data-i18n="label-retry-start-at">Start time</span>
                   <input class="input auto-apply-input" id="input-retry-start-at" type="datetime-local">
                 </label>
-                <button class="icon-btn auto-apply-clear-btn" id="btn-clear-retry-start-at" type="button" title="清空开始时间" aria-label="清空开始时间" hidden>×</button>
+                <button class="icon-btn auto-apply-clear-btn" id="btn-clear-retry-start-at" type="button" data-i18n-title="btn-clear-retry-start-at" data-i18n-aria-label="btn-clear-retry-start-at" hidden>×</button>
               </div>
-              <button class="btn btn-colab btn-full" id="btn-auto-apply" type="button" data-i18n="btn-auto-apply">启动</button>
+              <button class="btn btn-colab btn-full" id="btn-auto-apply" type="button" data-i18n="btn-auto-apply">Start</button>
             </div>
           </div>
         </article>
@@ -1798,12 +1858,12 @@
                 <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="m6 9 6 6 6-6"/>
                 </svg>
-                <span class="card-title" data-i18n="containers-active">运行中容器</span>
+                <span class="card-title" data-i18n="containers-active">Running Containers</span>
                 <span class="badge ok ping-badge" id="active-container-count"></span>
               </span>
             </button>
             <div class="card-head-right">
-              <button class="icon-btn" id="btn-refresh-runtimes" type="button" title="刷新容器列表" aria-label="刷新容器列表">
+              <button class="icon-btn" id="btn-refresh-runtimes" type="button" data-i18n-title="btn-refresh-runtimes" data-i18n-aria-label="btn-refresh-runtimes">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/>
                 </svg>
@@ -1826,7 +1886,7 @@
                 <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="m6 9 6 6 6-6"/>
                 </svg>
-                <span class="card-title" id="script-title">Python 脚本</span>
+                <span class="card-title" id="script-title">Python scripts</span>
                 <span class="badge ok ping-badge" id="script-count"></span>
               </span>
             </button>
@@ -1857,26 +1917,26 @@
             <button class="btn btn-secondary btn-xs files-mono" id="btn-files-jump-content" type="button" data-path="content">/content</button>
           </div>
           <div class="files-toolbar">
-            <button class="btn btn-secondary btn-xs" id="btn-files-up" type="button" data-i18n="files-up">上级</button>
-            <button class="btn btn-secondary btn-xs" id="btn-files-refresh" type="button" data-i18n="files-refresh">刷新</button>
-            <button class="btn btn-secondary btn-xs" id="btn-files-upload" type="button" data-i18n="files-upload">上传</button>
-            <button class="btn btn-secondary btn-xs" id="btn-files-new-file" type="button" data-i18n="files-new-file">新建文件</button>
-            <button class="btn btn-secondary btn-xs" id="btn-files-new-dir" type="button" data-i18n="files-new-dir">新建文件夹</button>
+            <button class="btn btn-secondary btn-xs" id="btn-files-up" type="button" data-i18n="files-up">Up</button>
+            <button class="btn btn-secondary btn-xs" id="btn-files-refresh" type="button" data-i18n="files-refresh">Refresh</button>
+            <button class="btn btn-secondary btn-xs" id="btn-files-upload" type="button" data-i18n="files-upload">Upload</button>
+            <button class="btn btn-secondary btn-xs" id="btn-files-new-file" type="button" data-i18n="files-new-file">New file</button>
+            <button class="btn btn-secondary btn-xs" id="btn-files-new-dir" type="button" data-i18n="files-new-dir">New folder</button>
             <input id="files-upload-input" type="file" multiple hidden>
           </div>
           <div class="files-inline-bar" id="files-create-bar" hidden>
             <input class="input files-inline-input" id="files-create-input" type="text" autocomplete="off" spellcheck="false">
-            <button class="btn btn-colab btn-xs" id="btn-files-create-ok" type="button" data-i18n="files-confirm">确认</button>
-            <button class="btn btn-secondary btn-xs" id="btn-files-create-cancel" type="button" data-i18n="btn-cancel">取消</button>
+            <button class="btn btn-colab btn-xs" id="btn-files-create-ok" type="button" data-i18n="files-confirm">OK</button>
+            <button class="btn btn-secondary btn-xs" id="btn-files-create-cancel" type="button" data-i18n="btn-cancel">Cancel</button>
           </div>
           <div class="files-tree" id="files-tree" role="tree"></div>
         </div>
 
         <div class="files-view" id="files-editor-view" hidden>
           <div class="files-editor-head">
-            <button class="btn btn-secondary btn-xs" id="btn-files-back" type="button" data-i18n="files-back">返回</button>
+            <button class="btn btn-secondary btn-xs" id="btn-files-back" type="button" data-i18n="files-back">Back</button>
             <span class="files-editor-name files-mono" id="files-editor-name"></span>
-            <button class="btn btn-colab btn-xs" id="btn-files-save" type="button" data-i18n="files-save">保存</button>
+            <button class="btn btn-colab btn-xs" id="btn-files-save" type="button" data-i18n="files-save">Save</button>
           </div>
           <div id="files-editor-notice" role="status" data-i18n="files-disconnected" hidden></div>
           <textarea class="files-editor-textarea files-mono" id="files-editor-textarea" spellcheck="false"></textarea>
@@ -1890,7 +1950,7 @@
             </div>
             <div class="files-loading-meta" id="files-loading-meta" role="status"></div>
             <div class="files-editor-head">
-              <button class="btn btn-secondary btn-xs" id="btn-files-loading-cancel" type="button" data-i18n="btn-cancel">取消</button>
+              <button class="btn btn-secondary btn-xs" id="btn-files-loading-cancel" type="button" data-i18n="btn-cancel">Cancel</button>
               <button class="btn btn-colab btn-xs" id="btn-files-save-as" type="button" hidden></button>
             </div>
           </div>
@@ -1898,14 +1958,14 @@
 
         <div class="files-view" id="files-image-view" hidden>
           <div class="files-editor-head">
-            <button class="btn btn-secondary btn-xs" id="btn-files-image-back" type="button" data-i18n="files-back">返回</button>
+            <button class="btn btn-secondary btn-xs" id="btn-files-image-back" type="button" data-i18n="files-back">Back</button>
             <span class="files-editor-name files-mono" id="files-image-name"></span>
             <span class="files-image-size" id="files-image-size"></span>
-            <button class="btn btn-colab btn-xs" id="btn-files-image-download" type="button" data-i18n="files-download">下载</button>
+            <button class="btn btn-colab btn-xs" id="btn-files-image-download" type="button" data-i18n="files-download">Download</button>
           </div>
           <div class="files-image-stage" id="files-image-stage">
             <img class="files-image-img" id="files-image-img" alt="">
-            <div class="files-state" id="files-image-error" hidden data-i18n="files-err-image-load">图片无法预览，请改用下载</div>
+            <div class="files-state" id="files-image-error" hidden data-i18n="files-err-image-load">Unable to preview image; please download instead</div>
           </div>
         </div>
       </section>
@@ -1926,8 +1986,8 @@
   <div class="sheet-backdrop" id="settings-dialog" role="dialog" aria-modal="true" aria-labelledby="settings-title" hidden>
     <div class="sheet">
       <div class="sheet-head">
-        <h2 class="sheet-title" id="settings-title" data-i18n="settings-title">插件设置</h2>
-        <button class="icon-btn" id="btn-close-settings" type="button" aria-label="Close">
+        <h2 class="sheet-title" id="settings-title" data-i18n="settings-title">Plugin Settings</h2>
+        <button class="icon-btn" id="btn-close-settings" data-i18n-aria-label="err-dismiss" type="button" aria-label="Close">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
             <path d="M18 6 6 18M6 6l12 12"/>
           </svg>
@@ -1935,26 +1995,26 @@
       </div>
 
       <div class="form-group">
-        <span class="form-label" data-i18n="set-auth">Google 登录方式</span>
+        <span class="form-label" data-i18n="set-auth">Google Sign-in Mode</span>
         <div class="seg-group two" id="auth-mode-group">
-          <button class="seg-btn" type="button" data-auth="builtin" aria-pressed="true" data-i18n="auth-builtin">内置一键登录</button>
-          <button class="seg-btn" type="button" data-auth="custom" aria-pressed="false" data-i18n="auth-custom">自填 OAuth 凭证</button>
+          <button class="seg-btn" type="button" data-auth="builtin" aria-pressed="true" data-i18n="auth-builtin">Built-in Sign-in</button>
+          <button class="seg-btn" type="button" data-auth="custom" aria-pressed="false" data-i18n="auth-custom">Custom OAuth Client</button>
         </div>
         <div id="custom-oauth-fields" hidden>
           <div class="option-list">
             <label class="field">
-              <span>Client ID</span>
+              <span data-i18n="oauth-id">Client ID</span>
               <input class="input mono" id="input-oauth-client-id" type="text" placeholder="xxx.apps.googleusercontent.com">
             </label>
             <label class="field">
-              <span>Client Secret</span>
+              <span data-i18n="oauth-secret">Client secret</span>
               <input class="input mono" id="input-oauth-client-secret" type="password" placeholder="GOCSPX-...">
             </label>
           </div>
         </div>
       </div>
 
-      <button class="btn btn-primary btn-full" id="btn-save-settings" type="button" data-i18n="btn-done">完成</button>
+      <button class="btn btn-primary btn-full" id="btn-save-settings" type="button" data-i18n="btn-done">Done</button>
     </div>
   </div>
 
@@ -1977,357 +2037,6 @@
         orca.on('theme', theme => applyColorScheme(theme?.colorScheme));
       }
 
-      const I18N = {
-        zh: {
-          'err-auth-title': '登录或认证失败',
-          'err-runtimes-title': '获取容器列表失败',
-          'err-metrics-title': '容器状态异常',
-          'err-desc': '请求 Colab 服务失败，请检查网络连接或重试。',
-          'auth-loading': '加载中…',
-          'err-dismiss': '关闭',
-          'btn-check': '检测',
-          'colab-conn': 'Colab 连通性',
-          'btn-signin': '登录 Google',
-          'btn-signin-open': '前往浏览器授权',
-          'btn-cancel': '取消',
-          'btn-signout': '退出',
-          'containers-title': '申请容器',
-          'containers-active': '运行中容器',
-          'stat-mem': '内存',
-          'stat-disk-usage': '硬盘',
-          'stat-gpu': 'GPU',
-          'stat-hbm': 'HBM',
-          'stat-vram': '显存',
-          'stat-not-reported': 'Colab 未提供',
-          'stat-runtime': '运行时间',
-          'containers-empty': '暂无已开启容器，可从上方开启',
-          'containers-empty-worker': '暂无运行中的 Colab 容器',
-          'opt-highram': '高内存模式 (High-RAM)',
-          'opt-highram-desc': '为大模型微调或数据预处理分配更大内存',
-          'opt-highram-free': '当前无可用付费算力，暂不支持高内存模式',
-          'opt-highram-fixed': '该机型为单形态固定内存配置，不支持单独切换',
-          'opt-allow-mismatch': '允许规格不匹配',
-          'opt-allow-mismatch-desc': '关闭时，若分配到的机型或内存形态与所选不符将自动释放',
-          'hw-loading': '加载中',
-          'hw-unverified': '未获取',
-          'hw-unavailable': '不可订阅',
-          'hw-unmeasured': '待实测',
-          'hw-spec-pending': '启动后自动读取',
-          'btn-mount-drive': '挂载Drive',
-          'btn-mounting-drive': '挂载中...',
-          'btn-mounted-drive': '已挂载Drive',
-          'toast-drive-mounted': '已挂载 Google Drive 到 /content/drive',
-          'toast-drive-already-mounted': 'Google Drive 已挂载',
-          'toast-drive-mount-fail': '挂载 Google Drive 失败',
-          'toast-drive-consent-open': '请在浏览器点“允许”，切回 Orca 将自动继续挂载',
-          'label-retry-interval': '间隔(秒)',
-          'label-retry-max': '最大次数',
-          'label-retry-start-at': '开始时间',
-          'btn-clear-retry-start-at': '清空开始时间',
-          'btn-auto-apply': '启动',
-          'toast-auto-apply-stopped': '已停止自动申请',
-          'toast-auto-apply-scheduled': '已设置启动时间',
-          'auto-apply-exhausted': '已达到最大尝试次数，仍未申请到容器',
-          'auto-apply-expired': '已超过启动时间 5 分钟，申请已自动取消',
-          'auto-apply-halted-prefix': '已停止自动申请：',
-          'err-schedule-invalid': '请选择有效的本机时间',
-          'label-release-at': '释放时间',
-          'btn-clear-release-at': '清空释放时间',
-          'toast-schedule-release-saved': '已设定定时释放',
-          'toast-schedule-release-cleared': '已取消定时释放',
-          'btn-refresh-account': '刷新剩余算力',
-          'btn-refresh-runtimes': '刷新容器列表',
-          'btn-open-colab': '打开终端',
-          'btn-open-web': '打开网页',
-          'toast-open-terminal-ok': '已打开远程终端',
-          'toast-open-terminal-reused': '已切换到远程终端',
-          'toast-open-terminal-fail': '打开远程终端失败',
-          'err-no-local-workspace': '请先在 Orca 中打开一个本地工作区后再连接远程终端',
-          'btn-restart': '重启内核',
-          'btn-restarting': '重启中...',
-          'btn-rename': '修改名称',
-          'rename-placeholder': '输入名称（留空恢复默认）',
-          'toast-rename-fail': '修改名称失败',
-          'btn-release': '释放',
-          'btn-confirm-release': '确认释放',
-          'btn-releasing': '释放中...',
-          'btn-files': '文件目录',
-          'btn-harness': '复制Harness链接容器提示词',
-          'harness-cwd': 'Harness工作目录',
-          'harness-invalid-cwd': '请输入远端绝对路径，例如 /content/my project，不能包含 . 或 .. 路径段',
-          'harness-copied': '已复制，可粘贴到本地 Harness',
-          'harness-manual': '请手动复制下方的容器连接指令',
-          'harness-unavailable': '请刷新容器列表后重试',
-          'harness-install-failed': '技能部署失败，请检查目录权限或本地改动',
-          'files-title': '文件管理',
-          'files-up': '上级',
-          'files-refresh': '刷新',
-          'files-upload': '上传',
-          'files-uploading': '上传中...',
-          'files-new-file': '新建文件',
-          'files-new-dir': '新建文件夹',
-          'files-confirm': '确认',
-          'files-save': '保存',
-          'files-saving': '保存中...',
-          'files-back': '返回',
-          'files-download': '下载',
-          'files-downloading': '下载中...',
-          'files-save-as': '另存为',
-          'files-save-retry': '重新保存',
-          'files-save-ready': '文件已就绪，点击“另存为”保存到本机。',
-          'files-unsaved': '文件有未保存的更改',
-          'files-discard': '放弃更改',
-          'files-disconnected': '容器已断开，无法保存。请先复制需要保留的内容。',
-          'files-err-exists': '同名文件或文件夹已存在，请换个名称。',
-          'files-conflict': '同名文件已存在，要覆盖原文件吗？',
-          'files-overwrite': '覆盖文件',
-          'files-rename': '重命名',
-          'files-delete': '删除',
-          'files-confirm-delete': '确认删除',
-          'files-deleting': '删除中...',
-          'files-loading': '加载中…',
-          'files-empty': '此目录为空',
-          'files-placeholder-file': '输入文件名',
-          'files-placeholder-dir': '输入文件夹名',
-          'files-placeholder-rename': '输入新名称',
-          'files-err-invalid-name': '名称不能为空，不能包含 /、\\、控制字符，也不能为 . 或 ..',
-          'files-err-list-fail': '加载文件列表失败',
-          'files-err-read-fail': '读取文件失败',
-          'files-err-binary': '二进制文件不支持在线编辑，请改用下载',
-          'files-err-too-large': '文件超过 30 MB 限制，无法打开',
-          'files-err-download-too-large': '文件超过 30 MB 限制，无法下载',
-          'files-err-download-fail': '下载文件失败',
-          'files-err-save-too-large': '内容超过 30 MB 限制，无法保存',
-          'files-loading-file': '正在加载',
-          'files-err-image-load': '图片无法预览，请改用下载',
-          'files-err-save-fail': '保存文件失败',
-          'files-err-create-fail': '创建失败',
-          'files-err-rename-fail': '重命名失败',
-          'files-err-delete-fail': '删除失败',
-          'files-err-upload-fail': '上传失败',
-          'toast-files-saved': '文件已保存',
-          'toast-files-created-file': '已创建文件',
-          'toast-files-created-dir': '已创建文件夹',
-          'toast-files-renamed': '已重命名',
-          'toast-files-deleted': '已删除',
-          'toast-files-downloaded': '已下载文件',
-          'tab-containers': '容器',
-          'files-tabs-label': '面板标签',
-          'files-expand-dir': '展开',
-          'files-collapse-dir': '收起',
-          'files-empty-dir': '(空)',
-          'files-copy-path': '复制路径',
-          'toast-files-copied': '已复制路径',
-          'files-err-copy-fail': '复制路径失败',
-          'files-close-tab': '关闭标签',
-          'files-jump-to': '跳转到',
-          'files-create-in': '新建到',
-          'settings-title': '插件设置',
-          'set-auth': 'Google 登录方式',
-          'auth-builtin': '内置一键登录',
-          'auth-custom': '自填 OAuth 凭证',
-          'btn-done': '完成',
-          'toast-saved': '已保存插件设置',
-          'toast-signed-in': '已完成 Google 登录',
-          'toast-signed-out': '已退出插件中的 Google 账号',
-          'signout-hint': '退出插件登录，独立技能不受影响',
-          'signout-failed': '无法退出，请检查 Orca 凭据存储',
-          'toast-oauth-missing': '请先在设置中填写自定义 Client ID 与 Client Secret',
-          'toast-browser-open': '请在浏览器中完成 Google 授权',
-          'toast-browser-blocked': '未能自动打开浏览器，请再点一次“前往浏览器授权”',
-          'toast-open-colab-ok': '已在浏览器中打开 Colab',
-          'toast-open-colab-blocked': '未能自动打开浏览器，请重试',
-          'toast-open-colab-cancelled': '已取消打开外部链接',
-          'toast-start-fail': '启动容器失败',
-          'toast-restarted': '内核重启完成',
-          'toast-restart-fail': '重启内核失败',
-          'toast-release-fail': '释放容器失败',
-          'toast-keyring-warn': 'Orca 凭据存储不可用，本次登录仅在当前会话有效',
-          'err-outcome-quota': '当前账号算力额度不足或暂不支持所选配置，请更换机型或检查 CU 余额。',
-          'err-outcome-too-many': '已达当前账号同时运行容器数量上限，请先释放现有容器后再试。',
-          'err-outcome-tos': 'Colab 分配失败（容量不足或首次需接受服务条款）：请先在浏览器打开一次 Colab 网页后重试。',
-          'err-outcome-captcha': '需要浏览器人机验证：请先在浏览器打开 Colab 网页并手动启动一次运行时，然后再回来重试。',
-          'err-outcome-denylisted': '当前账号暂受 Colab 限制，无法分配运行时，请前往 Colab 网页端查看状态。',
-          'err-outcome-mismatch': '规格不匹配，已自动释放容器',
-          'err-outcome-mismatch-kept': '规格不匹配，未自动释放容器',
-          'err-request-timeout': '请求超时，请稍后重试。',
-        },
-        en: {
-          'err-auth-title': 'Authentication error',
-          'err-runtimes-title': 'Failed to load runtimes',
-          'err-metrics-title': 'Container metrics warning',
-          'err-desc': 'Failed to reach Colab service. Check network connection and try again.',
-          'auth-loading': 'Loading…',
-          'err-dismiss': 'Dismiss',
-          'btn-check': 'Check',
-          'colab-conn': 'Colab Connectivity',
-          'btn-signin': 'Sign in',
-          'btn-signin-open': 'Open browser sign-in',
-          'btn-cancel': 'Cancel',
-          'btn-signout': 'Sign out',
-          'containers-title': 'Request Containers',
-          'containers-active': 'Running Containers',
-          'stat-mem': 'RAM',
-          'stat-disk-usage': 'Disk',
-          'stat-gpu': 'GPU',
-          'stat-hbm': 'HBM',
-          'stat-vram': 'VRAM',
-          'stat-not-reported': 'Not reported',
-          'stat-runtime': 'Runtime',
-          'containers-empty': 'No running containers yet',
-          'containers-empty-worker': 'No running Colab runtimes',
-          'opt-highram': 'High-RAM Runtime',
-          'opt-highram-desc': 'Allocate extra system memory for larger datasets and models',
-          'opt-highram-free': 'High-RAM requires available compute units or paid accelerator access',
-          'opt-highram-fixed': 'This accelerator uses a fixed single memory shape',
-          'opt-allow-mismatch': 'Allow spec mismatch',
-          'opt-allow-mismatch-desc': 'When off, auto-release if an assigned runtime differs from the selected spec',
-          'hw-loading': 'Loading',
-          'hw-unverified': 'Unverified',
-          'hw-unavailable': 'Unavailable',
-          'hw-unmeasured': 'Unmeasured',
-          'hw-spec-pending': 'Detected on launch',
-          'btn-mount-drive': 'Mount Drive',
-          'btn-mounting-drive': 'Mounting...',
-          'btn-mounted-drive': 'Drive Mounted',
-          'toast-drive-mounted': 'Mounted Google Drive at /content/drive',
-          'toast-drive-already-mounted': 'Google Drive is already mounted',
-          'toast-drive-mount-fail': 'Failed to mount Google Drive',
-          'toast-drive-consent-open': 'Click Allow in your browser; mounting resumes when you return to Orca',
-          'label-retry-interval': 'Interval (s)',
-          'label-retry-max': 'Max tries',
-          'label-retry-start-at': 'Start time',
-          'btn-clear-retry-start-at': 'Clear start time',
-          'btn-auto-apply': 'Start',
-          'toast-auto-apply-stopped': 'Stopped auto apply',
-          'toast-auto-apply-scheduled': 'Start time set',
-          'auto-apply-exhausted': 'Reached max attempts without getting a runtime',
-          'auto-apply-expired': 'Start cancelled because the scheduled time passed more than 5 minutes ago',
-          'auto-apply-halted-prefix': 'Stopped auto apply: ',
-          'err-schedule-invalid': 'Please select a valid local time',
-          'label-release-at': 'Release time',
-          'btn-clear-release-at': 'Clear release time',
-          'toast-schedule-release-saved': 'Scheduled release saved',
-          'toast-schedule-release-cleared': 'Scheduled release cancelled',
-          'btn-refresh-account': 'Refresh balance',
-          'btn-refresh-runtimes': 'Refresh runtimes',
-          'btn-open-colab': 'Open terminal',
-          'btn-open-web': 'Web',
-          'toast-open-terminal-ok': 'Opened remote terminal',
-          'toast-open-terminal-reused': 'Focused existing terminal',
-          'toast-open-terminal-fail': 'Failed to open remote terminal',
-          'err-no-local-workspace': 'Open a local workspace in Orca first to launch the remote terminal',
-          'btn-restart': 'Restart kernel',
-          'btn-restarting': 'Restarting...',
-          'btn-rename': 'Rename',
-          'rename-placeholder': 'Custom name (empty to reset)',
-          'toast-rename-fail': 'Failed to rename container',
-          'btn-release': 'Release',
-          'btn-confirm-release': 'Confirm release',
-          'btn-releasing': 'Releasing...',
-          'btn-files': 'File browser',
-          'btn-harness': 'Copy connection instructions',
-          'harness-cwd': 'Working directory',
-          'harness-invalid-cwd': 'Enter an absolute remote path such as /content/my project, without . or .. segments.',
-          'harness-copied': 'Connection instructions copied. Paste them into your local harness.',
-          'harness-manual': 'Copy the connection instructions below manually',
-          'harness-unavailable': 'Refresh the runtime list and try again',
-          'harness-install-failed': 'Cannot install skill. Check permissions and local edits.',
-          'files-title': 'Files',
-          'files-up': 'Up',
-          'files-refresh': 'Refresh',
-          'files-upload': 'Upload',
-          'files-uploading': 'Uploading...',
-          'files-new-file': 'New file',
-          'files-new-dir': 'New folder',
-          'files-confirm': 'OK',
-          'files-save': 'Save',
-          'files-saving': 'Saving...',
-          'files-back': 'Back',
-          'files-download': 'Download',
-          'files-downloading': 'Downloading...',
-          'files-save-as': 'Save as',
-          'files-save-retry': 'Retry save',
-          'files-save-ready': 'File ready. Click “Save as” to save it to your computer.',
-          'files-unsaved': 'This file has unsaved changes',
-          'files-discard': 'Discard changes',
-          'files-disconnected': 'Runtime disconnected. Copy any changes you want to keep before closing.',
-          'files-err-exists': 'A file or folder with this name already exists. Choose another name.',
-          'files-conflict': 'A file with this name already exists. Overwrite it?',
-          'files-overwrite': 'Overwrite',
-          'files-rename': 'Rename',
-          'files-delete': 'Delete',
-          'files-confirm-delete': 'Confirm',
-          'files-deleting': 'Deleting...',
-          'files-loading': 'Loading…',
-          'files-empty': 'Empty directory',
-          'files-placeholder-file': 'File name',
-          'files-placeholder-dir': 'Folder name',
-          'files-placeholder-rename': 'New name',
-          'files-err-invalid-name': 'Name must be non-empty, without /, \\, control chars, or . / ..',
-          'files-err-list-fail': 'Failed to load files',
-          'files-err-read-fail': 'Failed to read file',
-          'files-err-binary': 'Binary files cannot be edited here; please download instead',
-          'files-err-too-large': 'File exceeds the 30 MB limit',
-          'files-err-download-too-large': 'File exceeds the 30 MB download limit',
-          'files-err-download-fail': 'Failed to download file',
-          'files-err-save-too-large': 'Content exceeds the 30 MB limit',
-          'files-loading-file': 'Loading',
-          'files-err-image-load': 'Unable to preview image; please download instead',
-          'files-err-save-fail': 'Failed to save file',
-          'files-err-create-fail': 'Failed to create item',
-          'files-err-rename-fail': 'Failed to rename item',
-          'files-err-delete-fail': 'Failed to delete item',
-          'files-err-upload-fail': 'Upload failed',
-          'toast-files-saved': 'File saved',
-          'toast-files-created-file': 'File created',
-          'toast-files-created-dir': 'Folder created',
-          'toast-files-renamed': 'Renamed',
-          'toast-files-deleted': 'Deleted',
-          'toast-files-downloaded': 'File downloaded',
-          'tab-containers': 'Containers',
-          'files-tabs-label': 'Panel tabs',
-          'files-expand-dir': 'Expand',
-          'files-collapse-dir': 'Collapse',
-          'files-empty-dir': '(empty)',
-          'files-copy-path': 'Copy path',
-          'toast-files-copied': 'Path copied',
-          'files-err-copy-fail': 'Failed to copy path',
-          'files-close-tab': 'Close tab',
-          'files-jump-to': 'Go to',
-          'files-create-in': 'Create in',
-          'settings-title': 'Plugin Settings',
-          'set-auth': 'Google Sign-in Mode',
-          'auth-builtin': 'Built-in Sign-in',
-          'auth-custom': 'Custom OAuth Client',
-          'btn-done': 'Done',
-          'toast-saved': 'Plugin settings saved',
-          'toast-signed-in': 'Signed in to Google',
-          'toast-signed-out': 'Signed out of Google in the plugin',
-          'signout-hint': 'Sign out of the plugin only. The standalone skill stays signed in.',
-          'signout-failed': 'Sign-out failed. Check Orca secret storage.',
-          'toast-oauth-missing': 'Enter custom OAuth Client ID and Secret in Settings first',
-          'toast-browser-open': 'Complete Google sign-in in your browser',
-          'toast-browser-blocked': 'Click "Open browser sign-in" again to launch the browser',
-          'toast-open-colab-ok': 'Opened runtime in Colab',
-          'toast-open-colab-blocked': 'Could not open browser; please try again',
-          'toast-open-colab-cancelled': 'Cancelled opening external link',
-          'toast-start-fail': 'Failed to launch runtime',
-          'toast-restarted': 'Kernel restart completed',
-          'toast-restart-fail': 'Failed to restart kernel',
-          'toast-release-fail': 'Failed to release runtime',
-          'toast-keyring-warn': 'Orca secret storage unavailable; sign-in stays active for this session only',
-          'err-outcome-quota': 'Insufficient compute units or quota for this configuration. Try another accelerator or check your CU balance.',
-          'err-outcome-too-many': 'Maximum concurrent Colab runtimes reached. Release an existing runtime first.',
-          'err-outcome-tos': 'Colab unavailable (capacity full or Terms of Service required): open Colab web once in your browser, then retry.',
-          'err-outcome-captcha': 'Browser verification required: open Colab web in your browser and start a runtime once, then retry.',
-          'err-outcome-denylisted': 'This account is currently restricted from Colab allocation. Check your status in Colab web.',
-          'err-outcome-mismatch': 'The runtime did not match the request and was released.',
-          'err-outcome-mismatch-kept': 'The runtime did not match the request. It was not automatically released.',
-          'err-request-timeout': 'Request timed out. Please try again.',
-        }
-      };
-
       const HARDWARE = [
         {
           id: 'NONE',
@@ -2336,10 +2045,8 @@
           supportsHighRam: true,
           rateStdNum: 0.08,
           rateHiNum: 0.14,
-          specStdZh: '2 核 · 12.7G 内存',
-          specStdEn: '2 vCPU · 12.7G RAM',
-          specHiZh: '8 核 · 51G 内存',
-          specHiEn: '8 vCPU · 51G RAM',
+          specStd: '2 vCPU · 12.7G RAM',
+          specHi: '8 vCPU · 51G RAM',
           vcpuStd: 2,
           vcpuHi: 8,
           memStd: 12.7,
@@ -2355,10 +2062,8 @@
           supportsHighRam: true,
           rateStdNum: 1.19,
           rateHiNum: 1.27,
-          specStdZh: '16G 显存 · 12.7G 内存',
-          specStdEn: '16G VRAM · 12.7G RAM',
-          specHiZh: '16G 显存 · 51G 内存',
-          specHiEn: '16G VRAM · 51G RAM',
+          specStd: '16G VRAM · 12.7G RAM',
+          specHi: '16G VRAM · 51G RAM',
           vcpuStd: 2,
           vcpuHi: 8,
           memStd: 12.7,
@@ -2376,8 +2081,7 @@
           supportsHighRam: false,
           rateStdNum: 1.54,
           rateHiNum: 1.54,
-          specStdZh: '24G 显存 · 53G 内存',
-          specStdEn: '24G VRAM · 53G RAM',
+          specStd: '24G VRAM · 53G RAM',
           vcpuStd: 12,
           vcpuHi: 12,
           memStd: 53.0,
@@ -2395,10 +2099,8 @@
           supportsHighRam: true,
           rateStdNum: 5.37,
           rateHiNum: 6.77,
-          specStdZh: '40G 显存 · 83.5G 内存',
-          specStdEn: '40G VRAM · 83.5G RAM',
-          specHiZh: '80G 显存 · 167G 内存',
-          specHiEn: '80G VRAM · 167G RAM',
+          specStd: '40G VRAM · 83.5G RAM',
+          specHi: '80G VRAM · 167G RAM',
           vcpuStd: 12,
           vcpuHi: 12,
           memStd: 83.5,
@@ -2416,8 +2118,7 @@
           supportsHighRam: false,
           rateStdNum: 8.90,
           rateHiNum: 8.90,
-          specStdZh: '96G 显存 · 176G 内存',
-          specStdEn: '96G VRAM · 176G RAM',
+          specStd: '96G VRAM · 176G RAM',
           vcpuStd: null,
           vcpuHi: null,
           memStd: 176.0,
@@ -2435,8 +2136,7 @@
           supportsHighRam: false,
           rateStdNum: 18.05,
           rateHiNum: 18.05,
-          specStdZh: '80G HBM3 · 动态内存',
-          specStdEn: '80G HBM3 · Dynamic RAM',
+          specStd: '80G HBM3 · Dynamic RAM',
           vcpuStd: null,
           vcpuHi: null,
           memStd: null,
@@ -2454,8 +2154,7 @@
           supportsHighRam: false,
           rateStdNum: 2.92,
           rateHiNum: 2.92,
-          specStdZh: '16G HBM · 单芯片 TPU',
-          specStdEn: '16G HBM · 1-chip TPU',
+          specStd: '16G HBM · 1-chip TPU',
           vcpuStd: null,
           vcpuHi: null,
           memStd: null,
@@ -2473,8 +2172,7 @@
           supportsHighRam: false,
           rateStdNum: 4.08,
           rateHiNum: 4.08,
-          specStdZh: '32G HBM · Trillium',
-          specStdEn: '32G HBM · Trillium',
+          specStd: '32G HBM · Trillium',
           vcpuStd: null,
           vcpuHi: null,
           memStd: null,
@@ -2528,7 +2226,7 @@
       };
 
       const state = {
-        lang: String(orca?.locale || navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en',
+        lang: 'en',
         preview: 'signed-out', // 'signed-out' | 'idle' | 'running'
         bootstrapLoaded: !hasWorkerBridge,
         eligibleModels: hasWorkerBridge ? null : ['NONE', 'T4', 'L4', 'A100', 'V5E1'],
@@ -2719,7 +2417,133 @@
         return sameDay ? hm : `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm}`;
       }
 
-      const t = key => (I18N[state.lang] && I18N[state.lang][key]) || I18N.zh[key] || key;
+      let strings = {};
+      const t = (key, ...args) => (strings[key] ?? key).replace(/\{(\d+)\}/g, (_, i) => args[i] ?? '');
+
+      const language = (() => {
+        const picker = $('language-picker'), toggle = $('language-toggle'), menu = $('language-menu');
+        const search = $('language-search'), list = $('language-options'), message = $('language-message');
+        let options = [], saving = false;
+        const normalize = text => text.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().trim();
+        const names = lang => new Intl.DisplayNames(lang, { type: 'language' });
+        const english = names('en'), chinese = names('zh-CN');
+
+        function messageText(key) {
+          message.hidden = !key;
+          message.textContent = key ? t(key) : '';
+        }
+
+        function renderOptions() {
+          const query = normalize(search.value);
+          const current = names(state.lang);
+          const matches = options.filter(({ name, code }) =>
+            [name, code, english.of(code), chinese.of(code), current.of(code)].some(s => normalize(s).includes(query)));
+          list.replaceChildren(...matches.map(({ name, code, flag }) => {
+            const button = createEl('button', 'language-option');
+            button.type = 'button';
+            button.dataset.locale = code;
+            button.setAttribute('aria-pressed', String(code === state.lang));
+            button.disabled = saving;
+            const icon = createEl('img', 'language-flag');
+            icon.src = flag;
+            icon.alt = '';
+            const label = createEl('bdi', 'language-name', name);
+            label.lang = code;
+            button.append(icon, label);
+            return button;
+          }));
+          messageText(matches.length ? '' : 'no-matching-languages');
+        }
+
+        function apply(data) {
+          const { code, strings: dictionary, options: choices } = data;
+          if (!code || !dictionary) throw new Error('Invalid language data');
+          if (choices) options = choices;
+          strings = dictionary;
+          state.lang = document.documentElement.lang = code;
+          document.documentElement.dir = ['ar', 'ur'].includes(code) ? 'rtl' : 'ltr';
+          const choice = options.find(option => option.code === code);
+          if (choice) {
+            $('language-flag').src = choice.flag;
+            $('language-name').lang = code;
+            $('language-name').textContent = choice.name;
+            toggle.setAttribute('aria-label', t('choose-language', choice.name));
+            picker.hidden = false;
+          }
+        }
+
+        function setOpen(open, restoreFocus = false) {
+          menu.hidden = !open;
+          toggle.setAttribute('aria-expanded', String(open));
+          if (open) {
+            search.value = '';
+            renderOptions();
+            search.focus();
+          } else if (restoreFocus) toggle.focus();
+        }
+
+        async function select(selected) {
+          if (saving) return;
+          if (selected === state.lang) return setOpen(false, true);
+          saving = true;
+          renderOptions();
+          try {
+            apply(await orca.plugin.request('colab.locale', { code: selected }));
+            manualHarnessPrompt = null;
+            renderAll();
+            setOpen(false, true);
+          } catch {
+            messageText('language-save-failed');
+            search.focus();
+          } finally {
+            saving = false;
+            for (const option of list.querySelectorAll('button')) option.disabled = false;
+          }
+        }
+
+        toggle.addEventListener('click', () => setOpen(menu.hidden));
+        search.addEventListener('input', renderOptions);
+        list.addEventListener('click', event => {
+          const option = event.target.closest('button[data-locale]');
+          if (option) void select(option.dataset.locale);
+        });
+        picker.addEventListener('keydown', event => {
+          const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+          if (menu.hidden) {
+            if (step === 1) {
+              event.preventDefault();
+              setOpen(true);
+            }
+          } else if (event.key === 'Escape') {
+            event.preventDefault();
+            setOpen(false, true);
+          } else if (event.key === 'Enter' && event.target === search) {
+            const first = list.querySelector('button:not(:disabled)');
+            if (first) void select(first.dataset.locale);
+          } else if (step) {
+            const visible = [...list.querySelectorAll('button:not(:disabled)')];
+            event.preventDefault();
+            (visible[visible.indexOf(document.activeElement) + step] ?? search).focus();
+          }
+        });
+        document.addEventListener('pointerdown', event => {
+          if (!menu.hidden && !picker.contains(event.target)) setOpen(false);
+        });
+        picker.addEventListener('focusout', event => {
+          if (!saving && event.relatedTarget && !picker.contains(event.relatedTarget)) setOpen(false);
+        });
+
+        async function load() {
+          if (hasWorkerBridge) {
+            apply(await orca.plugin.request('colab.locale'));
+          } else {
+            const response = await fetch('./locales/en.json');
+            apply({ code: 'en', strings: await response.json() });
+          }
+        }
+
+        return { load };
+      })();
 
       const ABORT_OR_TIMEOUT_RE = /aborted due to timeout|timed out|request was aborted|signal is aborted|operation was aborted|请求超时|响应超时/i;
       function isAbortOrTimeoutMessage(msg) {
@@ -2764,27 +2588,14 @@
       const showError = createToast('error-toast');
 
       function renderI18n() {
-        document.documentElement.lang = state.lang === 'zh' ? 'zh-CN' : 'en';
-        $('btn-lang').textContent = state.lang === 'zh' ? 'EN' : '中';
         $('toast-close').setAttribute('aria-label', t('err-dismiss'));
         $('error-toast-close').setAttribute('aria-label', t('err-dismiss'));
         qsa('[data-i18n]').forEach(el => {
           el.textContent = t(el.dataset.i18n);
         });
-        const refreshAccountBtn = $('btn-refresh-account');
-        if (refreshAccountBtn) {
-          refreshAccountBtn.title = t('btn-refresh-account');
-          refreshAccountBtn.setAttribute('aria-label', t('btn-refresh-account'));
-        }
-        const refreshBtn = $('btn-refresh-runtimes');
-        if (refreshBtn) {
-          refreshBtn.title = t('btn-refresh-runtimes');
-          refreshBtn.setAttribute('aria-label', t('btn-refresh-runtimes'));
-        }
-        const clearStartBtn = $('btn-clear-retry-start-at');
-        if (clearStartBtn) {
-          clearStartBtn.title = t('btn-clear-retry-start-at');
-          clearStartBtn.setAttribute('aria-label', t('btn-clear-retry-start-at'));
+        for (const attribute of ['aria-label', 'title', 'placeholder']) {
+          const key = 'data-i18n-' + attribute;
+          qsa('[' + key + ']').forEach(el => el.setAttribute(attribute, t(el.getAttribute(key))));
         }
       }
 
@@ -2890,7 +2701,7 @@
         const secretEl = $('input-oauth-client-secret');
         secretEl.value = '';
         secretEl.placeholder = state.hasCustomSecret
-          ? (state.lang === 'zh' ? '已保存（留空保持不变）' : 'Saved (leave blank to keep)')
+          ? t('secret-saved')
           : 'GOCSPX-...';
       }
 
@@ -3004,7 +2815,6 @@
               highRam: Boolean(state.highRam),
               allowSpecMismatch: Boolean(state.allowSpecMismatch),
               hw: state.hw,
-              lang: state.lang,
               hasCustomSecret: Boolean(state.hasCustomSecret)
             },
             account: {
@@ -3161,11 +2971,11 @@
         row.hidden = !burnText && !costText;
         burnEl.hidden = !burnText;
         burnEl.textContent = burnText;
-        burnEl.title = burnText ? (state.lang === 'zh' ? 'Colab 实时总消耗速率' : 'Live total Colab burn rate') : '';
+        burnEl.title = burnText ? t('live-rate') : '';
         costEl.hidden = !costText;
         costEl.textContent = costText;
         costEl.style.marginLeft = burnText ? '' : 'auto';
-        costEl.title = costText ? (state.lang === 'zh' ? '当前运行容器累计估算消耗' : 'Estimated total cost of running containers') : '';
+        costEl.title = costText ? t('estimated-total') : '';
       }
 
       async function commitRuntimeRename(c, rawName) {
@@ -3240,10 +3050,6 @@
             supportsHighRam: false,
             rateStdNum: null,
             rateHiNum: null,
-            specStdZh: '',
-            specStdEn: '',
-            specHiZh: '',
-            specHiEn: '',
             vcpuStd: null,
             vcpuHi: null,
             memStd: null,
@@ -3258,22 +3064,29 @@
         return list.length ? list : [HARDWARE[0]];
       }
 
+      function hardwareSpec(spec) {
+        if (!spec) return '';
+        return spec.replace(/Dynamic RAM|1-chip TPU|VRAM|RAM|vCPU/g, part => t({
+          'Dynamic RAM': 'dynamic-ram', '1-chip TPU': 'one-chip', VRAM: 'stat-vram',
+          RAM: 'stat-mem', vCPU: 'vcpu'
+        }[part]));
+      }
+
       function formatLearnedSpec(profile) {
         if (!profile) return null;
         const parts = [];
-        const isZh = state.lang === 'zh';
         if (isFinitePos(profile.gpuMemoryTotalBytes)) {
           const vramGb = `${formatGb(profile.gpuMemoryTotalBytes)}G`;
           const prefix = typeof profile.gpuCount === 'number' && profile.gpuCount > 1 ? `${profile.gpuCount}×` : '';
-          parts.push(isZh ? `${prefix}${vramGb} 显存` : `${prefix}${vramGb} VRAM`);
+          parts.push(`${prefix}${vramGb} ${t('stat-vram')}`);
         }
         if (isFinitePos(profile.memoryTotalBytes)) {
           const memGb = `${formatGb(profile.memoryTotalBytes)}G`;
-          parts.push(isZh ? `${memGb} 内存` : `${memGb} RAM`);
+          parts.push(`${memGb} ${t('stat-mem')}`);
         }
         if (parts.length < 2 && isFinitePos(profile.diskTotalBytes)) {
           const diskGb = `${formatGb(profile.diskTotalBytes)}G`;
-          parts.push(isZh ? `${diskGb} 硬盘` : `${diskGb} Disk`);
+          parts.push(`${diskGb} ${t('stat-disk-usage')}`);
         }
         return parts.length ? parts.join(' · ') : null;
       }
@@ -3301,24 +3114,24 @@
       function renderHighRamControl(hwObj) {
         const sw = $('sw-highram');
         const row = $('row-highram');
-        const desc = $('opt-highram-desc');
+        const desc = $('highram-limit');
         const allowed = isHighRamAllowed(hwObj);
         sw.disabled = !allowed;
         row.classList.toggle('is-disabled', !allowed);
         sw.setAttribute('aria-checked', String(allowed && state.highRam));
+        desc.hidden = allowed;
         if (!hwObj?.supportsHighRam) {
           desc.textContent = t('opt-highram-fixed');
         } else if (!allowed) {
           desc.textContent = t('opt-highram-free');
         } else {
-          desc.textContent = t('opt-highram-desc');
+          desc.textContent = '';
         }
       }
 
       function renderAllowMismatchControl() {
         $('sw-allow-mismatch').setAttribute('aria-checked', String(Boolean(state.allowSpecMismatch)));
       }
-
 
       function clampInt(raw, min, max, fallback) {
         const n = Number.parseInt(String(raw ?? '').trim(), 10);
@@ -3406,38 +3219,31 @@
         const key = `${notice.seq ?? ''}:${notice.at ?? ''}:${notice.kind}:${notice.runtimeId ?? ''}`;
         if (key === lastSeenScheduleNoticeKey) return;
         lastSeenScheduleNoticeKey = key;
-        const isZh = state.lang === 'zh';
         const name = notice.runtimeName || notice.runtimeId || '';
         const detail = typeof notice.message === 'string' && notice.message.trim() ? notice.message.trim() : '';
         if ((notice.kind === 'release-ok' || notice.kind === 'release-not-found') && typeof notice.runtimeId === 'string') {
           closeFilesTab(notice.runtimeId);
         }
         if (notice.kind === 'release-ok') {
-          showToast(isZh ? `已定时释放 ${name}` : `Released ${name} on schedule`);
+          showToast(t('release-scheduled', name));
         } else if (notice.kind === 'release-not-found') {
-          showError(isZh ? `定时释放：${name} 已不存在` : `Scheduled release: ${name} already gone`);
+          showError(t('release-gone', name));
         } else if (notice.kind === 'release-failed') {
           if (isAbortOrTimeoutMessage(detail)) return;
-          const msg = isZh
-            ? `定时释放 ${name} 失败${detail ? `：${detail}` : ''}`
-            : `Scheduled release failed for ${name}${detail ? `: ${detail}` : ''}`;
-          showError(msg);
+          showError([t('release-failed', name), detail].filter(Boolean).join(' · '));
         } else if (notice.kind === 'auto-apply-ok') {
-          showToast(isZh
-            ? `第 ${notice.attempt}/${notice.maxAttempts} 次申请成功`
-            : `Succeeded on attempt ${notice.attempt}/${notice.maxAttempts}`);
+          showToast(t('request-success', notice.attempt, notice.maxAttempts));
         } else if (notice.kind === 'auto-apply-expired') {
           showError(t('auto-apply-expired'));
         } else if (notice.kind === 'auto-apply-fatal') {
           if (notice.outcome === 'timeout' || isAbortOrTimeoutMessage(detail)) return;
           const outcomeText = notice.outcome ? formatRuntimeOutcomeError(notice, detail) : detail;
-          const msg = outcomeText ? `${t('auto-apply-halted-prefix')}${outcomeText}` : t('toast-auto-apply-stopped');
+          const msg = outcomeText ? `${t('auto-apply-halted-prefix')} · ${outcomeText}` : t('toast-auto-apply-stopped');
           showError(msg);
         } else if (notice.kind === 'auto-apply-exhausted') {
           const safeDetail = isAbortOrTimeoutMessage(detail) ? '' : detail;
-          const msg = isZh
-            ? `已尝试 ${notice.attempt}/${notice.maxAttempts} 次，仍未申请到容器${safeDetail ? `（${safeDetail}）` : ''}`
-            : `${t('auto-apply-exhausted')} (${notice.attempt}/${notice.maxAttempts})${safeDetail ? ` (${safeDetail})` : ''}`;
+          const msg = t('auto-apply-exhausted') + ' (' + notice.attempt + '/' + notice.maxAttempts + ')'
+            + (safeDetail ? ' · ' + safeDetail : '');
           showError(msg);
         }
       }
@@ -3448,12 +3254,11 @@
         }
         const atText = formatScheduleTime(scheduledAt, nowMs);
         const rem = formatCountdown(scheduledAt - nowMs);
-        return state.lang === 'zh' ? `停止 (${atText} 释放 · ${rem})` : `Stop (${atText} · ${rem})`;
+        return t('stop-release', atText, rem);
       }
 
       function formatAutoApplyButtonText() {
         const aa = state.autoApply;
-        const isZh = state.lang === 'zh';
         if (!aa.active) {
           return t('btn-auto-apply');
         }
@@ -3461,7 +3266,7 @@
           const now = Date.now();
           const atText = formatScheduleTime(aa.startAt, now);
           const rem = formatCountdown(aa.startAt - now);
-          return isZh ? `停止 (${atText} 开始 · ${rem})` : `Stop (${atText} · ${rem})`;
+          return t('stop-start', atText, rem);
         }
         const progress = `${aa.attempt}/${aa.maxAttempts}`;
         if (aa.phase === 'requesting') {
@@ -3469,15 +3274,15 @@
             ? Math.max(0, Math.ceil((aa.attemptDeadlineAt - Date.now()) / 1000))
             : Math.round(RUNTIME_ASSIGN_TIMEOUT_MS / 1000);
           if (rem === 0) {
-            return isZh ? `停止 (${progress} · 确认中...)` : `Stop (${progress} · Confirming...)`;
+            return t('stop-confirming', progress);
           }
-          return isZh ? `停止 (${progress} · 申请中 ${rem}s)` : `Stop (${progress} · ${rem}s)`;
+          return t('stop-request', progress, rem);
         }
         if (aa.phase === 'waiting' && typeof aa.nextAttemptAt === 'number') {
           const waitRem = Math.max(1, Math.ceil((aa.nextAttemptAt - Date.now()) / 1000));
-          return isZh ? `停止 (${progress} · ${waitRem}s 后重试)` : `Stop (${progress} · retry in ${waitRem}s)`;
+          return t('stop-retry', progress, waitRem);
         }
-        return isZh ? `停止 (${progress})` : `Stop (${progress})`;
+        return t('stop', progress);
       }
 
       function renderAutoApplyControls(displayHw) {
@@ -3498,11 +3303,11 @@
         if (aa.active || !isSignedIn() || hwStatus === 'available') {
           btn.title = '';
         } else if (hwStatus === 'loading') {
-          btn.title = state.lang === 'zh' ? '正在获取账号可用硬件列表' : 'Loading eligible hardware';
+          btn.title = t('loading-hardware');
         } else if (hwStatus === 'unverified') {
-          btn.title = state.accountError || (state.lang === 'zh' ? '暂未获取到可用硬件列表' : 'Could not fetch eligible hardware');
+          btn.title = state.accountError || t('missing-hardware');
         } else {
-          btn.title = state.lang === 'zh' ? '当前所选硬件不可用' : 'Selected hardware is unavailable';
+          btn.title = t('unavailable-hardware');
         }
       }
 
@@ -3524,18 +3329,16 @@
           let spec = '';
           if (hasWorkerBridge) {
             const defaultRate = useHi ? item.rateHiNum : item.rateStdNum;
-            const defaultSpec = useHi
-              ? (state.lang === 'zh' ? item.specHiZh : item.specHiEn)
-              : (state.lang === 'zh' ? item.specStdZh : item.specStdEn);
+            const defaultSpec = hardwareSpec(useHi ? item.specHi : item.specStd);
             if (profile && isFinitePos(profile.rateHourly)) {
               rate = formatRate(profile.rateHourly);
               if (typeof profile.rateUpdatedAt === 'number' && Number.isFinite(profile.rateUpdatedAt)) {
-                const when = new Date(profile.rateUpdatedAt).toLocaleString();
-                rateTitle = state.lang === 'zh' ? `实测单价（${when}）` : `Measured rate (${when})`;
+                const when = new Date(profile.rateUpdatedAt).toLocaleString(state.lang);
+                rateTitle = t('measured-rate', when);
               }
             } else if (defaultRate != null && isFiniteNonNeg(defaultRate)) {
               rate = formatRate(defaultRate);
-              rateTitle = state.lang === 'zh' ? '默认估算值，启动后自动更新为实测值' : 'Default estimate; updates after launch';
+              rateTitle = t('default-rate');
             } else {
               rate = t('hw-unmeasured');
               rateUnmeasured = true;
@@ -3543,9 +3346,7 @@
             spec = formatLearnedSpec(profile) || defaultSpec || t('hw-spec-pending');
           } else {
             rate = formatRate(useHi ? item.rateHiNum : item.rateStdNum);
-            spec = useHi
-              ? (state.lang === 'zh' ? item.specHiZh : item.specHiEn)
-              : (state.lang === 'zh' ? item.specStdZh : item.specStdEn);
+            spec = hardwareSpec(useHi ? item.specHi : item.specStd);
           }
 
           const btn = document.createElement('button');
@@ -3570,13 +3371,13 @@
             });
           } else if (status === 'loading') {
             top.appendChild(createEl('span', 'hw-lock', t('hw-loading')));
-            btn.title = state.lang === 'zh' ? '正在获取账号可用硬件列表' : 'Loading eligible hardware';
+            btn.title = t('loading-hardware');
           } else if (status === 'unverified') {
             top.appendChild(createEl('span', 'hw-lock', t('hw-unverified')));
-            btn.title = state.accountError || (state.lang === 'zh' ? '暂未获取到可用硬件列表' : 'Could not fetch eligible hardware');
+            btn.title = state.accountError || t('missing-hardware');
           } else {
             top.appendChild(createEl('span', 'hw-lock', t('hw-unavailable')));
-            btn.title = state.lang === 'zh' ? '当前账号不可订阅该机型' : 'Unavailable for current account';
+            btn.title = t('not-eligible');
           }
 
           btn.appendChild(top);
@@ -3757,12 +3558,10 @@
         const cuBadge = $('containers-cu-badge');
         if (typeof state.cuRemaining === 'number') {
           cuBadge.className = state.cuRemaining > 0 ? 'badge amber ping-badge' : 'badge ping-badge';
-          cuBadge.textContent = state.lang === 'zh'
-            ? `剩余算力 ${state.cuRemaining.toFixed(1)} CU`
-            : `${state.cuRemaining.toFixed(1)} CU left`;
+          cuBadge.textContent = t('cu-left', state.cuRemaining.toFixed(1));
         } else {
           cuBadge.className = 'badge ping-badge';
-          cuBadge.textContent = state.lang === 'zh' ? '未获取算力' : 'CU N/A';
+          cuBadge.textContent = t('cu-na');
         }
         cuBadge.title = state.accountError || '';
 
@@ -3771,9 +3570,7 @@
         const nowMs = Date.now();
         renderActiveSummary(nowMs);
 
-        $('active-container-count').textContent = state.lang === 'zh'
-          ? `${state.containers.length}个`
-          : String(state.containers.length);
+        $('active-container-count').textContent = t('item-count', state.containers.length);
 
         if (state.editingRuntimeId && !state.containers.some(item => item.id === state.editingRuntimeId)) {
           state.editingRuntimeId = null;
@@ -3913,13 +3710,13 @@
           const hardware = createEl('div', 'container-hardware');
           if (rateText) {
             const rateEl = createEl('span', 'hw-rate', rateText);
-            if (rateEstimated) rateEl.title = state.lang === 'zh' ? '默认估算费率' : 'Estimated hourly rate';
+            if (rateEstimated) rateEl.title = t('rate-estimated');
             hardware.appendChild(rateEl);
           }
           const costText = formatRemoteSessionCost(c, hwObj, nowMs);
           const costVal = createEl('span', 'session-stat-val cu', costText);
           costVal.dataset.role = 'cost';
-          costVal.title = state.lang === 'zh' ? '按运行时长和费率估算' : 'Estimated from runtime and hourly rate';
+          costVal.title = t('rate-note');
           if (!rateText) costVal.style.marginLeft = 'auto';
           hardware.appendChild(costVal);
           head.appendChild(hardware);
@@ -3953,7 +3750,7 @@
           driveBtn.disabled = isBusy || state.mountingDriveIds.has(c.id);
           driveBtn.addEventListener('click', () => {
             if (!hasWorkerBridge) {
-              showToast(state.lang === 'zh' ? `界面预览：将挂载 Drive ${c.id}` : `UI preview: would mount Drive for ${c.id}`);
+              showToast(t('preview-drive', c.id));
               return;
             }
             void handleMountDrive(c.id);
@@ -3966,7 +3763,7 @@
           openBtn.disabled = isReleasing || state.openingTerminalIds.has(c.id);
           openBtn.addEventListener('click', () => {
             if (!hasWorkerBridge) {
-              showToast(state.lang === 'zh' ? `界面预览：将打开远程终端 ${c.id}` : `UI preview: would open terminal for ${c.id}`);
+              showToast(t('preview-terminal', c.id));
               return;
             }
             if (state.openingTerminalIds.has(c.id)) return;
@@ -3999,7 +3796,7 @@
           webBtn.disabled = isReleasing || !isSafeColabUrl(c.colabUrl);
           webBtn.addEventListener('click', () => {
             if (!hasWorkerBridge) {
-              showToast(state.lang === 'zh' ? `界面预览：将在浏览器打开 ${c.id}` : `UI preview: would open ${c.id} in browser`);
+              showToast(t('preview-web', c.id));
               return;
             }
             if (!isSafeColabUrl(c.colabUrl)) return;
@@ -4032,7 +3829,7 @@
           filesBtn.disabled = isReleasing;
           filesBtn.addEventListener('click', () => {
             if (!hasWorkerBridge) {
-              showToast(state.lang === 'zh' ? `界面预览：将打开文件管理 ${c.id}` : `UI preview: would open files for ${c.id}`);
+              showToast(t('preview-files', c.id));
               return;
             }
             openFilesTab(c);
@@ -4160,7 +3957,7 @@
           dirLabel.appendChild(dirInput);
           harnessActions.appendChild(dirLabel);
 
-          const harnessBtn = createEl('button', 'btn btn-secondary btn-span-2', t('btn-harness'));
+          const harnessBtn = createEl('button', 'btn btn-colab btn-span-2', t('btn-harness'));
           harnessBtn.type = 'button';
           harnessBtn.dataset.action = 'copy-harness';
           harnessBtn.prepend(createSvgIcon(FILE_ICON_PATHS.copy));
@@ -4242,7 +4039,7 @@
         const aa = state.autoApply;
         if (aa.pending || !isSignedIn()) return;
         if (!hasWorkerBridge) {
-          showError(state.lang === 'zh' ? '界面预览模式不支持申请容器' : 'Runtime requests are unavailable in preview mode');
+          showError(t('preview-disabled'));
           return;
         }
         const stop = aa.active;
@@ -4306,7 +4103,7 @@
 
       async function handleRestartRuntime(c) {
         if (!hasWorkerBridge) {
-          showToast(state.lang === 'zh' ? `界面预览：已模拟重启内核 ${c.id}` : `UI preview: simulated kernel restart for ${c.id}`);
+          showToast(t('preview-restart', c.id));
           return;
         }
         if (state.restartingIds.has(c.id) || state.releasingIds.has(c.id)) return;
@@ -4357,7 +4154,7 @@
           closeFilesTab(c.id, { render: false });
           renderContainers();
           setPreview(state.containers.length ? 'running' : 'idle');
-          showToast(state.lang === 'zh' ? `界面预览：已释放 ${c.id}` : `UI preview: released ${c.id}`);
+          showToast(t('preview-release', c.id));
           return;
         }
         if (state.restartingIds.has(c.id) || state.releasingIds.has(c.id)) return;
@@ -4376,7 +4173,7 @@
             closeFilesTab(c.id, { render: false });
             applyRuntimeActionSync(res, c.id);
             renderContainers();
-            showToast(state.lang === 'zh' ? `已释放 ${c.id}` : `Released ${c.id}`);
+            showToast(t('released', c.id));
           } else {
             applyRuntimeActionSync(res);
             showError(res?.error || t('toast-release-fail'));
@@ -4432,22 +4229,22 @@
         if (state.connectivityChecking) {
           dot.className = 'env-dot warn';
           badge.className = 'badge warn ping-badge';
-          badge.textContent = state.lang === 'zh' ? '检测中...' : 'Checking...';
+          badge.textContent = t('checking');
           return;
         }
         if (state.connectivityOk === null) {
           dot.className = 'env-dot';
           badge.className = 'badge ping-badge';
-          badge.textContent = state.lang === 'zh' ? '待检测' : 'Pending';
+          badge.textContent = t('pending');
           return;
         }
         const isErr = !state.connectivityOk;
         dot.className = `env-dot ${isErr ? 'danger' : 'ok'}`;
         badge.className = `badge ping-badge ${isErr ? 'danger' : 'ok'}`;
         if (isErr) {
-          badge.textContent = state.lang === 'zh' ? '不可达' : 'Unreachable';
+          badge.textContent = t('unreachable');
         } else {
-          badge.textContent = state.pingMs != null ? `${state.pingMs} ms` : (state.lang === 'zh' ? '正常' : 'OK');
+          badge.textContent = state.pingMs != null ? `${state.pingMs} ms` : t('ok');
         }
       }
 
@@ -4643,7 +4440,7 @@
       function renderAll() {
         renderI18n();
         renderStatusAndCards();
-        renderContainers();
+        renderContainers({ force: true });
         renderHardware();
         renderConnectivity();
         if ($('settings-dialog').hidden) {
@@ -4662,8 +4459,7 @@
           mountDrive: state.mountDrive,
           highRam: state.highRam,
           allowSpecMismatch: Boolean(state.allowSpecMismatch),
-          hw: state.hw,
-          lang: state.lang
+          hw: state.hw
         }).catch(() => {});
       }
 
@@ -4676,15 +4472,7 @@
         if (typeof settings.highRam === 'boolean') state.highRam = settings.highRam;
         if (typeof settings.allowSpecMismatch === 'boolean') state.allowSpecMismatch = settings.allowSpecMismatch;
         if (typeof settings.hw === 'string') state.hw = settings.hw;
-        if (settings.lang === 'zh' || settings.lang === 'en') state.lang = settings.lang;
       }
-
-      // Language toggle
-      $('btn-lang').addEventListener('click', () => {
-        state.lang = state.lang === 'zh' ? 'en' : 'zh';
-        renderAll();
-        persistUiSettings();
-      });
 
       // Manual account balance refresh
       $('btn-refresh-account').addEventListener('click', () => {
@@ -5865,7 +5653,7 @@
               continue;
             }
             if (file.size > FILE_MAX_BYTES) {
-              showError(name + (state.lang === 'zh' ? '：超过 30 MB 限制，已跳过' : ' exceeds the 30 MB upload limit'));
+              showError(t('upload-large', name));
               continue;
             }
             if (existing?.type === 'directory') {
@@ -5897,7 +5685,7 @@
           renderFilesView(tab);
         }
         if (!count || !isFilesTabAlive(tab)) return;
-        showToast(state.lang === 'zh' ? '已上传 ' + count + ' 个文件' : 'Uploaded ' + count + (count === 1 ? ' file' : ' files'));
+        showToast(t('uploaded', count));
         await refreshFilesDir(tab, targetDir, { expand: true });
       }
 
@@ -6303,7 +6091,6 @@
 
       // Regular local scripts persist their full command. Only fallback browser Files stay in memory.
       const localSelections = new WeakMap();
-      const scriptText = (zh, en) => state.lang === 'zh' ? zh : en;
       const busyScripts = new Set();
       let scriptDrafts = [];
       let scriptJobs = [];
@@ -6342,7 +6129,7 @@
         const rows = scriptDrafts.map(row => ({ ...row }));
         draftWrites = draftWrites.then(() => orca.storage.set(key, rows)).catch(() => {
           if (key === scriptStorageKey) {
-            showError(scriptText('Orca 保存失败，请导出 JSON 备份', 'Could not save settings in Orca. Export a JSON backup.'));
+            showError(t('script-save-failed'));
           }
         });
       }
@@ -6386,7 +6173,7 @@
           renderScripts(true);
         })().catch(() => {
           if (generation === scriptOwnerGeneration) {
-            showError(scriptText('无法读取 Orca 脚本配置，请重新打开面板', 'Could not load script settings. Reopen the panel.'));
+            showError(t('script-read-failed'));
           }
         });
       }
@@ -6464,11 +6251,11 @@
         if (result.status !== 'selected') {
           const errors = {
             too_large: t('files-err-too-large'),
-            invalid: scriptText('请选择可读取的非空 .py 文件', 'Choose a readable, non-empty .py file'),
-            invalid_command: scriptText('请检查脚本命令，路径含空格时请加引号', 'Check the command. Quote paths containing spaces.'),
-            busy: scriptText('请先关闭已打开的文件选择窗口', 'Close the other file picker first'),
+            invalid: t('script-invalid-file'),
+            invalid_command: t('script-invalid-command'),
+            busy: t('script-picker-busy'),
           };
-          const error = errors[result.status] || scriptText('无法打开文件选择窗口，请输入脚本绝对路径', 'Cannot open the picker. Enter an absolute script path.');
+          const error = errors[result.status] || t('script-picker-failed');
           localSelections.set(row, { error });
           return renderScripts(true);
         }
@@ -6478,7 +6265,7 @@
         saveDrafts();
         renderScripts(true);
         if (!runAfter) return;
-        if (runtimeId !== row.runtimeId) return showError(scriptText('目标容器已变化，请重新点击运行', 'Runtime changed. Click Run again.'));
+        if (runtimeId !== row.runtimeId) return showError(t('script-changed'));
         void changeScript(row, 'schedule');
       }
 
@@ -6513,8 +6300,8 @@
           if (row.source === 'local' && (selected?.error || (!selected?.file && !/[\\/]/.test(row.command)))) {
             return chooseScriptFile(row, true);
           }
-          if (!row.command.trim()) return showError(scriptText('请输入脚本指令', 'Enter a script command'));
-          if (!state.containers.some(c => c.id === runtimeId)) return showError(scriptText('请选择运行中的容器', 'Select a running runtime'));
+          if (!row.command.trim()) return showError(t('script-required'));
+          if (!state.containers.some(c => c.id === runtimeId)) return showError(t('script-select'));
         }
         busyScripts.add(id);
         renderScripts(true);
@@ -6544,7 +6331,7 @@
           }
           if (owner !== scriptOwner) return;
           if (action === 'schedule' || job) {
-            if (!result?.ok) throw new Error(result?.error || scriptText('任务操作失败', 'Task update failed'));
+            if (!result?.ok) throw new Error(result?.error || t('script-failure'));
           }
           if (result?.scriptTasks) syncScriptJobs(result.scriptTasks);
           if (action === 'delete') {
@@ -6577,12 +6364,12 @@
         const icon = createEl(local ? 'button' : 'span', 'icon-btn script-source ' + row.source);
         if (local) {
           icon.type = 'button';
-          icon.title = scriptText('本地脚本 · 选择文件', 'Local script · Choose file');
+          icon.title = t('script-choose');
           icon.disabled = locked;
           icon.onclick = () => chooseScriptFile(row);
           icon.append(createSvgIcon(['M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z', 'M12 17v4m-5 0h10']));
         } else {
-          icon.title = scriptText('远程脚本', 'Remote script');
+          icon.title = t('script-remote');
           icon.setAttribute('role', 'img');
           icon.append(createSvgIcon(['M6 19a5 5 0 0 1-.9-9.9A7 7 0 0 1 18.6 8 5.5 5.5 0 0 1 18 19Z']));
         }
@@ -6593,7 +6380,7 @@
         command.placeholder = local ? 'python train.py' : 'python /content/test.py';
         command.maxLength = 2048;
         command.spellcheck = false;
-        command.setAttribute('aria-label', scriptText('脚本指令', 'Script command'));
+        command.setAttribute('aria-label', t('script-command'));
         command.disabled = locked;
         command.oninput = () => {
           localSelections.delete(row);
@@ -6609,12 +6396,12 @@
         const missing = row.runtimeId && !options.some(([id]) => id === row.runtimeId);
         if (missing) {
           const label = locked ? getRuntimeDisplayName(row.runtimeId)
-            : scriptText('原容器已离线，请重新选择', 'Runtime offline. Choose another');
+            : t('script-offline');
           const placeholder = new Option(label, '');
           placeholder.disabled = true;
           target.add(placeholder);
         } else if (!options.length) {
-          target.add(new Option(scriptText('暂无运行中的容器', 'No running runtimes'), ''));
+          target.add(new Option(t('script-no-runtime'), ''));
         }
         target.disabled = locked || !options.length;
         target.value = missing ? '' : row.runtimeId;
@@ -6625,7 +6412,7 @@
           saveDrafts();
           renderScripts(true);
         };
-        destination.append(createEl('span', 'auto-apply-label script-label', scriptText('指向', 'Target')), target);
+        destination.append(createEl('span', 'auto-apply-label script-label', t('script-target')), target);
         card.append(heading, destination);
         const timer = createEl('div', 'auto-apply-schedule-row');
         const field = createEl('label', 'auto-apply-field auto-apply-field-full');
@@ -6634,17 +6421,17 @@
         time.value = row.time;
         time.disabled = locked;
         time.oninput = () => { row.time = time.value; saveDrafts(); };
-        field.append(createEl('span', 'auto-apply-label script-label', scriptText('运行', 'Schedule')), time);
+        field.append(createEl('span', 'auto-apply-label script-label', t('script-schedule')), time);
         timer.append(field);
         if (!locked) {
           const clear = createEl('button', 'icon-btn auto-apply-clear-btn', '×');
-          clear.title = scriptText('清除时间', 'Clear time');
+          clear.title = t('script-clear');
           clear.setAttribute('aria-label', clear.title);
           clear.onclick = () => { row.time = time.value = ''; saveDrafts(); };
           timer.append(clear);
         }
         const releaseRow = createEl('div', 'switch-row');
-        const releaseTitle = scriptText('运行完毕后销毁容器', 'Release runtime on exit');
+        const releaseTitle = t('script-release');
         const toggle = createEl('button', 'switch');
         toggle.setAttribute('role', 'switch');
         toggle.setAttribute('aria-label', releaseTitle);
@@ -6659,43 +6446,41 @@
         card.append(timer, releaseRow);
         const selection = localSelections.get(row);
         if (selection?.error) card.append(createEl('div', 'script-status failed script-file-status', selection.error));
-        else if (selection?.file) card.append(createEl('div', 'script-status script-file-status', scriptText(
-          '此选框只能获取文件名。手动输入绝对路径，重载后就不用重选。',
-          'Only the filename is available. Enter an absolute path to reuse this script after reload.')));
+        else if (selection?.file) card.append(createEl('div', 'script-status script-file-status', t('script-filename')));
         if (job) {
           const status = createEl('div', 'script-status ' + job.phase);
           if (scheduled) {
             const remaining = createEl('span');
             remaining.dataset.scriptDue = String(job.startAt);
-            status.append(document.createTextNode(scriptText('距离运行 ', 'Starts in ')), remaining);
+            status.append(document.createTextNode(t('script-starts') + ' '), remaining);
           } else {
             const labels = {
-              running: scriptText('运行中', 'Running'),
-              done: scriptText('上次运行完成', 'Last run completed'),
-              expired: scriptText('已错过运行时间', 'Schedule missed'),
-              failed: scriptText('上次运行失败', 'Last run failed'),
-              unknown: scriptText('结果未知，已保留容器', 'Result unknown. Runtime kept.'),
+              running: t('script-running'),
+              done: t('script-done'),
+              expired: t('script-expired'),
+              failed: t('script-failed'),
+              unknown: t('script-unknown'),
             };
             status.textContent = labels[job.phase] || '';
             if (job.error) status.textContent += ' · ' + job.error;
-            else if (job.exitCode === -1) status.textContent += scriptText(' · 脚本未启动，请检查容器和脚本路径', ' · Check runtime and script path');
-            else if (job.exitCode > 0) status.textContent += scriptText(' · 退出码 ', ' · Exit code ') + job.exitCode;
-            if (job.releaseSkipped) status.textContent += scriptText(' · 另有任务，已跳过销毁', ' · Other tasks, release skipped');
+            else if (job.exitCode === -1) status.textContent += ' · ' + t('script-check');
+            else if (job.exitCode > 0) status.textContent += ' · ' + t('script-exit', job.exitCode);
+            if (job.releaseSkipped) status.textContent += ' · ' + t('script-skipped');
           }
           card.append(status);
         }
         const actions = createEl('div', 'container-actions');
         const schedule = createEl('button', scheduled ? 'btn btn-warn' : 'btn btn-colab',
-          busy ? scriptText('处理中…', 'Saving…') : scheduled ? scriptText('取消定时', 'Cancel schedule')
-            : scriptText('运行', 'Run'));
+          busy ? t('script-saving') : scheduled ? t('script-cancel')
+            : t('script-run'));
         schedule.disabled = busy || (!scheduled && !!missing);
         schedule.onclick = () => {
           // A partially entered date can have an empty value. Only an empty field means Run now.
           if (!scheduled && time.validity.badInput) return showError(t('err-schedule-invalid'));
           void changeScript(row, scheduled ? 'cancel' : 'schedule');
         };
-        const remove = createEl('button', 'btn btn-danger-solid', scriptText('删除', 'Delete script'));
-        remove.title = scriptText('删除此任务，保留源文件', 'Remove this task and keep the source file');
+        const remove = createEl('button', 'btn btn-danger-solid', t('script-delete'));
+        remove.title = t('script-delete-hint');
         remove.disabled = busy || running;
         remove.onclick = () => void changeScript(row, 'delete');
         actions.append(schedule, remove);
@@ -6710,12 +6495,12 @@
         const signature = JSON.stringify([state.lang, options, scriptJobs]);
         if (!force && scriptSignature === signature) return;
         scriptSignature = signature;
-        $('script-title').textContent = scriptText('Python 脚本', 'Python scripts');
-        $('script-count').textContent = scriptDrafts.length + scriptText('个', '');
+        $('script-title').textContent = t('script-title');
+        $('script-count').textContent = t('item-count', scriptDrafts.length);
         const labels = {
-          import: scriptText('导入 JSON 配置', 'Import JSON settings'),
-          save: scriptText('导出 JSON 配置', 'Export JSON settings'),
-          add: scriptText('添加脚本', 'Add script'),
+          import: t('script-import'),
+          save: t('script-export'),
+          add: t('script-add'),
         };
         for (const [key, label] of Object.entries(labels)) {
           const btn = $('script-' + key);
@@ -6723,8 +6508,8 @@
           btn.disabled = !scriptStorageKey;
           btn.setAttribute('aria-label', label);
         }
-        $('script-local').textContent = scriptText('本地脚本', 'Local script');
-        $('script-remote').textContent = scriptText('远程脚本', 'Remote script');
+        $('script-local').textContent = t('script-local');
+        $('script-remote').textContent = t('script-remote');
         const list = $('script-list');
         if (!scriptStorageKey) return;
         const focused = document.activeElement;
@@ -6732,7 +6517,7 @@
           ? { id: focused.closest('[data-script-id]').dataset.scriptId, start: focused.selectionStart, end: focused.selectionEnd }
           : null;
         list.replaceChildren();
-        if (!scriptDrafts.length) list.append(createEl('div', 'container-empty', scriptText('点击 + 添加本地或远程脚本', 'Use + to add a local or remote script')));
+        if (!scriptDrafts.length) list.append(createEl('div', 'container-empty', t('script-empty')));
         const jobs = new Map(scriptJobs.map(job => [job.id, job]));
         let changed = false;
         for (const row of scriptDrafts) {
@@ -6787,11 +6572,11 @@
           scriptDrafts = scriptDrafts.concat(rows);
           saveDrafts();
           renderScripts(true);
-          showToast(scriptText('已导入配置，未启动定时', 'Settings imported. No jobs scheduled.'));
-        } catch { showError(scriptText('无法导入，请检查脚本 JSON 配置', 'Invalid script settings file')); }
+          showToast(t('script-imported'));
+        } catch { showError(t('script-invalid-json')); }
       };
 
-      const hydratedFromCache = hydratePanelSnapshot();
+      let hydratedFromCache = false;
 
       function applySignedInData(data) {
         applyAccountInfo(data.account);
@@ -6920,9 +6705,15 @@
         }
       }
 
-      renderAll();
-      void initWorkerBridge();
-      setInterval(updateSessionStats, 1000);
+      async function startPanel() {
+        await language.load();
+        hydratedFromCache = hydratePanelSnapshot();
+        renderAll();
+        setInterval(updateSessionStats, 1000);
+        await initWorkerBridge();
+      }
+
+      startPanel().catch(error => showError(formatRequestError(error)));
     })();
   </script>
 </body>

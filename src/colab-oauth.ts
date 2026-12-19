@@ -97,18 +97,12 @@ export function buildGoogleAuthUrl(params: {
   return url.toString();
 }
 
-function callbackHtml(ok: boolean, lang: 'zh' | 'en', detail?: string): string {
-  const title = ok
-    ? (lang === 'zh' ? 'Google 授权成功' : 'Google Sign-in Complete')
-    : (lang === 'zh' ? 'Google 授权未完成' : 'Google Sign-in Failed');
-  const body = ok
-    ? (lang === 'zh'
-      ? '已完成 Colab 授权，可以关闭当前标签页并返回 Orca。'
-      : 'Authorization finished. You may close this tab and return to Orca.')
-    : (lang === 'zh'
-      ? `授权失败：${escapeHtml(detail || '未知错误')}`
-      : `Authorization failed: ${escapeHtml(detail || 'Unknown error')}`);
-  return `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title><style>body{font-family:system-ui,sans-serif;background:#14161a;color:#f1f3f5;display:grid;place-items:center;min-height:100vh;margin:0;padding:24px}.box{max-width:420px;padding:24px;border-radius:12px;border:1px solid #2e3340;background:#1c1f26;text-align:center}h1{font-size:18px;margin:0 0 8px;color:${ok ? '#4ade80' : '#f87171'}}p{margin:0;font-size:14px;color:#98a1b2;line-height:1.5}</style></head><body><div class="box"><h1>${title}</h1><p>${body}</p></div></body></html>`;
+type AuthText = (key: string, ...args: string[]) => string;
+
+function callbackHtml(ok: boolean, lang: string, t: AuthText, detail = ''): string {
+  const title = escapeHtml(t(ok ? 'oauth-ok' : 'oauth-fail'));
+  const body = escapeHtml(ok ? t('oauth-return') : t('oauth-denied', detail));
+  return `<!doctype html><html lang="${escapeHtml(lang)}" dir="auto"><head><meta charset="utf-8"><title>${title}</title><style>body{font-family:system-ui,sans-serif;background:#14161a;color:#f1f3f5;display:grid;place-items:center;min-height:100vh;margin:0;padding:24px}.box{max-width:420px;padding:24px;border-radius:12px;border:1px solid #2e3340;background:#1c1f26;text-align:center}h1{font-size:18px;margin:0 0 8px;color:${ok ? '#4ade80' : '#f87171'}}p{margin:0;font-size:14px;color:#98a1b2;line-height:1.5}</style></head><body><div class="box"><h1>${title}</h1><p>${body}</p></div></body></html>`;
 }
 
 function escapeHtml(text: string): string {
@@ -129,10 +123,27 @@ export type LoopbackAuthServer = {
 
 export async function startLoopbackAuthServer(options: {
   expectedState: string;
-  lang?: 'zh' | 'en';
+  lang?: string;
+  translate?: AuthText;
   timeoutMs?: number;
 }): Promise<LoopbackAuthServer> {
-  const lang = options.lang === 'en' ? 'en' : 'zh';
+  const lang = options.lang ?? 'zh-CN';
+  // The standalone CLI ships as one file, without the plugin dictionaries.
+  const t: AuthText = options.translate ?? ((key, detail) => ((lang === 'en' ? {
+    'oauth-ok': 'Google sign-in complete',
+    'oauth-fail': 'Google sign-in failed',
+    'oauth-return': 'Colab is authorized. Close this tab and return to Orca.',
+    'oauth-denied': 'Authorization failed: ' + detail,
+    'oauth-invalid': 'Invalid OAuth state',
+    'oauth-missing': 'Missing authorization code',
+  } : {
+    'oauth-ok': 'Google 授权成功',
+    'oauth-fail': 'Google 授权未完成',
+    'oauth-return': '已完成 Colab 授权，可以关闭当前标签页并返回 Orca。',
+    'oauth-denied': '授权失败：' + detail,
+    'oauth-invalid': '授权状态无效',
+    'oauth-missing': '缺少授权码',
+  })[key] ?? key));
   const timeoutMs = options.timeoutMs ?? 180_000;
 
   let settle!: (result: { ok: true; code: string } | { ok: false; error: Error }) => void;
@@ -157,7 +168,7 @@ export async function startLoopbackAuthServer(options: {
     const receivedState = reqUrl.searchParams.get('state');
     if (receivedState !== options.expectedState) {
       res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end(callbackHtml(false, lang, 'Invalid OAuth state'));
+      res.end(callbackHtml(false, lang, t, t('oauth-invalid')));
       return;
     }
 
@@ -166,7 +177,7 @@ export async function startLoopbackAuthServer(options: {
     if (oauthError) {
       const desc = reqUrl.searchParams.get('error_description') || oauthError;
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end(callbackHtml(false, lang, desc));
+      res.end(callbackHtml(false, lang, t, desc));
       settle({ ok: false, error: new Error(`OAuth denied: ${desc}`) });
       void close();
       return;
@@ -174,14 +185,14 @@ export async function startLoopbackAuthServer(options: {
 
     if (!code) {
       res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end(callbackHtml(false, lang, 'Missing authorization code'));
+      res.end(callbackHtml(false, lang, t, t('oauth-missing')));
       settle({ ok: false, error: new Error('OAuth callback missing code') });
       void close();
       return;
     }
 
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-    res.end(callbackHtml(true, lang));
+    res.end(callbackHtml(true, lang, t));
     settle({ ok: true, code });
     void close();
   });
