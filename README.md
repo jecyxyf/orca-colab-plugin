@@ -41,7 +41,7 @@ Click a card heading to expand or collapse it. The screenshots show sample data.
 
 1. Sign in with Google and check your compute unit (CU) balance. Choose a CPU, GPU or TPU. Some configurations offer a high-RAM option.
 2. Set the retry interval and maximum attempts, then click **Start**. Leave the start time blank to request a runtime now, or schedule it in local time. The minimum retry interval is 10 seconds.
-3. Each start sends two requests in parallel and can allocate two runtimes. Click **Stop** to end further attempts. Check **Active runtimes** and release any runtimes you don’t need.
+3. Each start requests one runtime. The plugin retries temporary failures at the interval you set and stops as soon as it succeeds. Click **Stop** to cancel further attempts. Check **Active runtimes** and release any runtimes you don’t need.
 
 ### 3.2 Manage runtimes and files
 

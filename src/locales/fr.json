@@ -298,7 +298,6 @@
   "drive-busy": "Le montage de Drive est déjà en cours",
   "drive-cancelled": "Le montage de Drive a été annulé",
   "login-required": "Pas connecté",
-  "runtime-duplicate": "Les deux demandes ont renvoyé le même environnement.",
   "runtime-invalid": "URL du proxy de l’environnement incorrecte ou non fiable",
   "time-future": "Choisissez une heure de début ultérieure.",
   "release-future": "Choisissez une heure de libération ultérieure.",

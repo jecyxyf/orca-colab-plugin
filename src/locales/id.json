@@ -298,7 +298,6 @@
   "drive-busy": "Pemasangan Drive sedang berlangsung",
   "drive-cancelled": "Pemasangan Drive dibatalkan",
   "login-required": "Belum masuk",
-  "runtime-duplicate": "Kedua permintaan mengembalikan runtime yang sama",
   "runtime-invalid": "URL proxy runtime tidak valid atau tidak dipercaya",
   "time-future": "Pilih waktu mulai setelah waktu saat ini.",
   "release-future": "Pilih waktu pelepasan setelah waktu saat ini.",

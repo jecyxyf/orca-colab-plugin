@@ -298,7 +298,6 @@
   "drive-busy": "Montagem do Drive já em andamento",
   "drive-cancelled": "Montagem do Drive cancelada",
   "login-required": "Você não fez login",
-  "runtime-duplicate": "Ambas as solicitações retornaram o mesmo ambiente de execução",
   "runtime-invalid": "URL do proxy de ambiente de execução inválida ou não confiável",
   "time-future": "O horário de início deve ser no futuro",
   "release-future": "O horário de liberação deve ser no futuro",

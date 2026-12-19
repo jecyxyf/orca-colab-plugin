@@ -298,7 +298,6 @@
   "drive-busy": "正在挂载 Drive",
   "drive-cancelled": "已取消挂载 Drive",
   "login-required": "请先登录",
-  "runtime-duplicate": "两路申请返回了同一容器",
   "runtime-invalid": "容器代理地址无效或不可信",
   "time-future": "开始时间须晚于当前时间",
   "release-future": "释放时间须晚于当前时间",

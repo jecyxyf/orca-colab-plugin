@@ -4251,26 +4251,21 @@ describe('colab worker handlers', () => {
     }
   });
 
-  test('restored jobs use the same limits, do not expose notebook IDs or repeat in-flight requests', () => {
+  test('a restored application keeps its limits and private notebook ID', () => {
     const input = { intervalSec: '1', maxAttempts: 300, hw: 'CPU', highRam: false };
-    const batch = startAutoApply(input, DEFAULT_RUNTIME, 10_000);
-    const state = autoApplySnapshot(batch);
-    assert.equal(batch.jobs.length, 2);
+    const task = startAutoApply(input, DEFAULT_RUNTIME, 10_000);
+    const state = autoApplySnapshot(task);
     assert.equal(state.hw, 'NONE');
     assert.equal(state.intervalSec, 10);
     assert.equal(state.maxAttempts, 100);
     assert.equal('nbh' in state, false);
-    const legacy = restoreAutoApply({ ...state, ...input });
-    assert.equal(legacy?.jobs.length, 1);
-    assert.deepEqual(autoApplySnapshot(legacy), state);
-    const waiting = { ...batch.jobs[1], phase: 'waiting', attempt: 1, nextAttemptAt: 30_000 };
-    const resumed = restoreAutoApply({ jobs: [{ ...batch.jobs[0], phase: 'requesting' }, waiting, waiting] });
-    assert.equal(resumed?.jobs.length, 1);
-    assert.equal(resumed?.jobs[0].startAt, null);
-    assert.equal(resumed?.jobs[0].nbh, waiting.nbh);
+    assert.deepEqual(autoApplySnapshot(restoreAutoApply({ ...state, ...input })), state);
+    const waiting = { ...task.job, phase: 'waiting', attempt: 1, nextAttemptAt: 30_000 };
+    const resumed = restoreAutoApply(waiting);
+    assert.equal(resumed?.job.startAt, null);
+    assert.equal(resumed?.job.nbh, task.job.nbh);
     assert.equal(restoreAutoApply({ ...waiting, attempt: 100 }), null);
-    const twins = restoreAutoApply({ jobs: [waiting, waiting] });
-    assert.notEqual(twins?.jobs[0].nbh, twins?.jobs[1].nbh);
+    assert.equal(restoreAutoApply({ ...waiting, phase: 'requesting' }), null);
   });
 
   test('scheduled auto-apply supports immediate retry, scheduled start, grace catch-up, expiry >5m, stop, and signout clear', async () => {
@@ -4310,7 +4305,7 @@ describe('colab worker handlers', () => {
             signal.addEventListener('abort', () => reject(signal.reason), { once: true });
           });
         }
-        if (assignMode === '503-then-ok' && assignAttempts <= 2) {
+        if (assignMode === '503-then-ok' && assignAttempts === 1) {
           return new Response('unavailable', { status: 503 });
         }
         const ep = `m-aa-${assignAttempts}`;
@@ -4358,7 +4353,7 @@ describe('colab worker handlers', () => {
       assert.equal(stopSched.ok, true);
       assert.equal(stopSched.stoppedImmediately, true);
 
-      // Both jobs fail their first attempt, then independently retry after ten seconds.
+      // A temporary failure permits one retry after ten seconds.
       const postCountBefore = worker.posts.length;
       const startNow = (await worker.request('colab.schedule.autoApply.start', {
         hw: 'T4',
@@ -4371,7 +4366,7 @@ describe('colab worker handlers', () => {
       await new Promise(r => setImmediate(r));
       await new Promise(r => setImmediate(r));
       await new Promise(r => setImmediate(r));
-      assert.equal(assignAttempts, 2);
+      assert.equal(assignAttempts, 1);
       const midBoot = (await worker.request('colab.bootstrap', { fast: true })) as { autoApply: { phase: string; attempt: number } };
       assert.equal(midBoot.autoApply.phase, 'waiting');
       assert.equal(midBoot.autoApply.attempt, 1);
@@ -4380,22 +4375,23 @@ describe('colab worker handlers', () => {
 
       clock.setNow(baseNow + 9_999);
       await clock.flushDue();
-      assert.equal(assignAttempts, 2, 'must wait the full 10 seconds before retrying');
+      assert.equal(assignAttempts, 1, 'must wait the full 10 seconds before retrying');
       clock.setNow(baseNow + 10_000);
       await clock.flushDue();
       await new Promise(r => setImmediate(r));
-      assert.equal(assignAttempts, 4);
+      assert.equal(assignAttempts, 2);
+      assert.equal(activeEndpoints.length, 1);
       const okNotice = [...worker.posts].reverse().find(p => p.event === 'colab.schedule.changed' && (p.payload as { notice?: { kind?: string } }).notice?.kind === 'auto-apply-ok');
       assert.ok(okNotice, 'expected auto-apply-ok');
 
-      // Stop cancels both pending POSTs without waiting for the server.
+      // Stop cancels the pending POST without waiting for the server.
       assignMode = 'hang';
       await worker.request('colab.schedule.autoApply.start', { hw: 'T4', highRam: false, intervalSec: 60, maxAttempts: 5, startAt: null });
       await new Promise(r => setImmediate(r));
       await new Promise(r => setImmediate(r));
       const stopMid = (await worker.request('colab.schedule.autoApply.stop')) as { ok: boolean; stoppedImmediately: boolean };
       assert.equal(stopMid.stoppedImmediately, true);
-      assert.equal(pending.length, 2);
+      assert.equal(pending.length, 1);
       assert.ok(pending.every(signal => signal.aborted));
       const stopped = await worker.request('colab.bootstrap', { fast: true }) as { autoApply: { active: boolean } };
       assert.equal(stopped.autoApply.active, false);
@@ -4436,7 +4432,7 @@ describe('colab worker handlers', () => {
       await worker3.request('colab.bootstrap', { fast: true });
       await clock.flushDue();
       await new Promise(r => setImmediate(r));
-      assert.equal(assignAttempts, beforeExpireAttempts + 2, 'within-grace auto-apply should catch up');
+      assert.equal(assignAttempts, beforeExpireAttempts + 1, 'within-grace auto-apply should catch up once');
 
       // Sign-out clears schedules.
       await worker3.request('colab.schedule.autoApply.start', { hw: 'T4', highRam: false, intervalSec: 60, maxAttempts: 2, startAt: clock.nowFn() + 60_000 });
@@ -4529,16 +4525,22 @@ describe('colab worker handlers', () => {
     } finally { await worker.deactivate(); }
   });
 
-  async function parallelApplyFixture(maxAttempts = 3) {
+  async function applyFixture(maxAttempts = 3, stored?: JsonValue) {
     const now = 1_700_000_000_000;
     const clock = makeFakeClock(now);
-    const host = makeSignedInHost({ expiresAt: now + 3_600_000 });
+    const host = makeSignedInHost({
+      expiresAt: now + 3_600_000,
+      storage: stored === undefined ? {} : { 'colab.scheduledAutoApply.v1': stored },
+    });
     type Pending = { nbh: string; signal: AbortSignal; reply: (response: Response) => void };
     const posts: Pending[] = [];
     const checks: Pending[] = [];
     const releases: string[] = [], releaseChecks: Pending[] = [];
-    const control = { holdList: false, holdRelease: false, listed: [] as string[], preflights: 0, recovered: '' };
     const spec = (endpoint: string) => ({ endpoint, accelerator: 'T4', variant: 1, machineShape: 0 });
+    const control = {
+      holdList: false, holdRelease: false, listed: [] as string[], preflights: 0,
+      recovered: null as ReturnType<typeof spec> | null,
+    };
     const fetchFn = async (input: string | URL | Request, init?: RequestInit) => {
       const url = new URL(input instanceof Request ? input.url : String(input));
       // Deliberately let replies arrive after cancellation to test stale-result guards.
@@ -4549,7 +4551,7 @@ describe('colab worker handlers', () => {
         if (init?.method === 'POST') return hold(posts);
         control.preflights++;
         if (control.recovered && url.searchParams.get('nbh') === posts[0]?.nbh) {
-          return xssiJson({ ...spec(control.recovered), accelerator: 'NONE', variant: 0 });
+          return xssiJson(control.recovered);
         }
         return xssiJson({ token: 'xsrf' });
       }
@@ -4576,9 +4578,9 @@ describe('colab worker handlers', () => {
       scheduleNotice?: { outcome: string; released?: boolean };
     }>;
     const settle = () => new Promise<void>(resolve => setImmediate(resolve));
-    const start = async () => {
+    const start = async (startAt: number | null = null) => {
       const res = await worker.request('colab.schedule.autoApply.start', {
-        hw: 'T4', highRam: false, intervalSec: 10, maxAttempts, startAt: null,
+        hw: 'T4', highRam: false, intervalSec: 10, maxAttempts, startAt,
       }) as { ok: boolean };
       await settle();
       return res.ok;
@@ -4632,7 +4634,7 @@ describe('colab worker handlers', () => {
   });
 
   test('a delayed full bootstrap does not return the old profile or runtimes after sign-out', async () => {
-    const f = await parallelApplyFixture(1);
+    const f = await applyFixture(1);
     try {
       f.control.holdList = true;
       const pending = f.worker.request('colab.bootstrap');
@@ -4652,7 +4654,7 @@ describe('colab worker handlers', () => {
   });
 
   test('a late list response cannot remove newly assigned runtimes or their timers', async () => {
-    const f = await parallelApplyFixture(1);
+    const f = await applyFixture(1);
     try {
       f.control.holdList = true;
       const stale = f.worker.request('colab.runtimes.list');
@@ -4663,7 +4665,6 @@ describe('colab worker handlers', () => {
       const id = 'm-new';
       f.control.listed = [id];
       f.posts[0].reply(xssiJson(f.spec(id)));
-      f.posts[1].reply(new Response(null, { status: 412 }));
       await f.settle();
       const releaseAt = f.now + 60_000;
       await f.worker.request('colab.schedule.release.set', { id, releaseAt });
@@ -4677,20 +4678,19 @@ describe('colab worker handlers', () => {
   });
 
   test('retrying an ambiguous assignment never releases an already visible runtime on mismatch', async () => {
-    const f = await parallelApplyFixture(2);
+    const f = await applyFixture(2);
     try {
       await f.start();
       const id = 'm-already-used';
       f.control.listed = [id];
       f.posts[0].reply(new Response(null, { status: 503 }));
-      f.posts[1].reply(new Response(null, { status: 412 }));
       await f.settle();
       assert.equal((await f.snapshot()).autoApply.phase, 'waiting');
-      f.control.recovered = id;
+      f.control.recovered = { ...f.spec(id), accelerator: 'NONE', variant: 0 };
       await f.worker.request('colab.schedule.release.set', { id, releaseAt: f.now + 60_000 });
       await f.tick(10_000);
       assert.equal((await f.snapshot()).autoApply.active, false);
-      assert.equal(f.posts.length, 2);
+      assert.equal(f.posts.length, 1);
       assert.deepEqual(f.releases, []);
       assert.equal((await f.snapshot()).scheduledReleases[id], f.now + 60_000);
       assert.equal((await f.snapshot()).scheduleNotice?.released, false);
@@ -4699,12 +4699,10 @@ describe('colab worker handlers', () => {
 
   test('mismatch cleanup rechecks runtime use after its preflight and reports the actual release outcome', async () => {
     for (const taken of [false, true]) {
-      const f = await parallelApplyFixture(1);
+      const f = await applyFixture(1);
       try {
         f.control.holdRelease = true;
         await f.start();
-        f.posts[1].reply(new Response(null, { status: 412 }));
-        await f.settle();
         const id = 'm-candidate';
         f.posts[0].reply(xssiJson({ ...f.spec(id), accelerator: 'A100' }));
         await f.settle();
@@ -4723,74 +4721,115 @@ describe('colab worker handlers', () => {
     }
   });
 
-  test('two simultaneous assignments track distinct notebooks, resume only the unfinished job and count each endpoint once', async () => {
-    const f = await parallelApplyFixture();
+  test('one Start sends one assignment, rejects duplicate starts and stops on success', async () => {
+    for (const maxAttempts of [1, 10]) {
+      const f = await applyFixture(maxAttempts);
+      try {
+        assert.equal(await f.start(), true);
+        assert.equal(f.posts.length, 1);
+        assert.equal(await f.start(), false);
+        assert.equal(f.posts.length, 1);
+        assert.match(f.posts[0].nbh, /^[\w.-]{44}$/);
+        await f.tick(10_000);
+        assert.equal(f.posts.length, 1, 'no retry while waiting for the server');
+        f.posts[0].reply(xssiJson(f.spec('m-first')));
+        await f.settle();
+        const done = await f.snapshot();
+        assert.equal(done.autoApply.active, false);
+        assert.deepEqual(done.runtimes.map(r => r.id), ['m-first']);
+        await f.restart();
+        await f.tick(60_000);
+        assert.equal(f.posts.length, 1);
+        assert.equal(f.control.preflights, 1);
+      } finally { await f.close(); }
+    }
+  });
+
+  test('a scheduled start survives reload and sends one assignment only when due', async () => {
+    const f = await applyFixture();
     try {
-      assert.equal(await f.start(), true);
-      assert.equal(f.posts.length, 2, 'both POSTs must begin before either responds');
-      assert.equal(await f.start(), false);
-      const [first, second] = f.posts;
-      assert.match(first.nbh, /^[\w.-]{44}$/);
-      assert.notEqual(first.nbh, second.nbh);
-      f.control.listed = ['m-first'];
-      first.reply(xssiJson(f.spec('m-first')));
-      await f.settle();
-      assert.equal((await f.snapshot()).autoApply.phase, 'requesting');
-      second.reply(new Response('busy', { status: 503 }));
-      await f.settle();
-      assert.equal((await f.snapshot()).autoApply.phase, 'waiting', 'seeing the sibling in the list is not success');
+      assert.equal(await f.start(f.now + 10_000), true);
       await f.restart();
       await f.tick(9_999);
-      assert.equal(f.posts.length, 2);
+      assert.equal(f.posts.length, 0);
       await f.tick(10_000);
-      assert.equal(f.posts.length, 3);
-      assert.equal(f.posts[2].nbh, second.nbh);
-      f.posts[2].reply(xssiJson({ ...f.spec('m-first'), accelerator: 'A100' }));
+      assert.equal(f.posts.length, 1);
+      f.posts[0].reply(xssiJson(f.spec('m-scheduled')));
       await f.settle();
-      assert.equal((await f.snapshot()).autoApply.phase, 'waiting');
-      assert.deepEqual(f.releases, [], 'never release a runtime claimed by the other job');
-      await f.tick(20_000);
-      assert.notEqual(f.posts[3].nbh, second.nbh);
-      f.posts[3].reply(xssiJson(f.spec('m-second')));
-      await f.settle();
-      const done = await f.snapshot();
-      assert.equal(done.autoApply.active, false);
-      assert.deepEqual(done.runtimes.map(r => r.id).sort(), ['m-first', 'm-second']);
       await f.tick(60_000);
-      assert.equal(f.posts.length, 4);
+      assert.equal(f.posts.length, 1);
+      assert.equal((await f.snapshot()).autoApply.active, false);
     } finally { await f.close(); }
   });
 
-  test('a blocked assignment does not delay its sibling and each has its own retry limit', async () => {
-    const f = await parallelApplyFixture(2);
+  test('old paired jobs resume at most one request and never follow a successful or interrupted one', async () => {
+    const startAt = 1_700_000_010_000;
+    const first = startAutoApply({ highRam: false }, DEFAULT_RUNTIME, startAt).job;
+    const second = { ...first, nbh: 'b'.repeat(44) };
+    const waiting = { ...second, phase: 'waiting', attempt: 1, nextAttemptAt: startAt, startAt: null };
+    const cases: [JsonValue, string | null][] = [
+      [{ jobs: [first, second], claimed: [] }, first.nbh],
+      [{ jobs: [{ ...first, phase: 'waiting', nextAttemptAt: startAt + 1000, attempt: 1 }, waiting] }, second.nbh],
+      [{ jobs: [waiting], claimed: ['m-already-assigned'] }, null],
+      [{ jobs: [waiting, { ...first, phase: 'requesting' }] }, null],
+    ];
+    for (const [stored, expected] of cases) {
+      const f = await applyFixture(3, stored);
+      try {
+        await f.tick(10_000);
+        assert.deepEqual(f.posts.map(p => p.nbh), expected ? [expected] : []);
+        if (expected) f.posts[0].reply(xssiJson(f.spec('m-restored')));
+        await f.settle();
+        await f.restart();
+        await f.tick(60_000);
+        assert.equal(f.posts.length, expected ? 1 : 0);
+        assert.equal((await f.snapshot()).autoApply.active, false);
+      } finally { await f.close(); }
+    }
+  });
+
+  test('a retry after reload reuses the original allocation if the first response was lost', async () => {
+    const f = await applyFixture();
     try {
       await f.start();
-      const [slow, fast] = f.posts;
-      fast.reply(new Response('busy', { status: 503 }));
-      await f.tick(0);
-      await f.tick(10_000);
-      assert.equal(f.posts.length, 3);
-      assert.equal(f.posts[2].nbh, fast.nbh);
-      f.posts[2].reply(new Response('busy', { status: 503 }));
-      await f.tick(15_000);
-      assert.equal((await f.snapshot()).autoApply.phase, 'requesting');
-      slow.reply(new Response('busy', { status: 503 }));
+      f.posts[0].reply(new Response('busy', { status: 503 }));
       await f.settle();
-      assert.equal((await f.snapshot()).autoApply.nextAttemptAt, f.now + 25_000);
-      await f.tick(24_999);
-      assert.equal(f.posts.length, 3);
-      await f.tick(25_000);
-      assert.equal(f.posts[3].nbh, slow.nbh);
-      f.posts[3].reply(xssiJson(f.spec('m-last')));
+      assert.equal((await f.snapshot()).autoApply.phase, 'waiting');
+      await f.restart();
+      f.control.recovered = f.spec('m-found');
+      await f.tick(10_000);
+      const done = await f.snapshot();
+      assert.equal(done.autoApply.active, false);
+      assert.deepEqual(done.runtimes.map(r => r.id), ['m-found']);
+      await f.tick(60_000);
+      assert.equal(f.posts.length, 1);
+      assert.deepEqual(f.releases, []);
+    } finally { await f.close(); }
+  });
+
+  test('a failed attempt retries the same notebook after reload and obeys the total limit', async () => {
+    const f = await applyFixture(2);
+    try {
+      await f.start();
+      f.posts[0].reply(new Response('busy', { status: 503 }));
+      await f.settle();
+      assert.equal((await f.snapshot()).autoApply.nextAttemptAt, f.now + 10_000);
+      await f.restart();
+      await f.tick(9_999);
+      assert.equal(f.posts.length, 1);
+      await f.tick(10_000);
+      assert.equal(f.posts.length, 2);
+      assert.equal(f.posts[1].nbh, f.posts[0].nbh);
+      f.posts[1].reply(new Response('busy', { status: 503 }));
       await f.settle();
       assert.equal((await f.snapshot()).autoApply.active, false);
       await f.tick(100_000);
-      assert.equal(f.posts.length, 4);
+      assert.equal(f.posts.length, 2);
     } finally { await f.close(); }
   });
 
-  test('Stop interrupts verification and POST immediately, and late replies cannot affect a new pair', async () => {
-    const f = await parallelApplyFixture();
+  test('Stop interrupts verification and POST immediately, and late replies cannot affect a new request', async () => {
+    const f = await applyFixture();
     try {
       await f.start();
       f.control.holdList = true;
@@ -4799,38 +4838,39 @@ describe('colab worker handlers', () => {
       assert.equal(f.checks.length, 1);
       assert.equal((await f.stop()).stoppedImmediately, true);
       assert.equal(f.checks[0].signal.aborted, true);
+      f.control.holdList = false;
+      assert.equal(await f.start(), true);
+      assert.equal((await f.stop()).stoppedImmediately, true);
       assert.equal(f.posts[1].signal.aborted, true);
       assert.equal((await f.snapshot()).autoApply.active, false);
-      f.control.holdList = false;
       assert.equal(await f.start(), true);
       f.checks[0].reply(xssiJson({ assignments: [] }));
       f.posts[1].reply(xssiJson(f.spec('m-late')));
       await f.settle();
       assert.equal((await f.snapshot()).autoApply.phase, 'requesting');
-      f.posts[2].reply(xssiJson(f.spec('m-new1')));
-      f.posts[3].reply(xssiJson(f.spec('m-new2')));
+      f.posts[2].reply(xssiJson(f.spec('m-new')));
       await f.tick(10_000);
       const done = await f.snapshot();
       assert.equal(done.autoApply.active, false);
-      assert.deepEqual(done.runtimes.map(r => r.id).sort(), ['m-new1', 'm-new2']);
-      assert.equal(f.control.preflights, 4, 'Stop must not trigger recovery GETs');
+      assert.deepEqual(done.runtimes.map(r => r.id), ['m-new']);
+      assert.equal(f.control.preflights, 3, 'Stop must not trigger recovery GETs');
       assert.deepEqual(f.releases, []);
     } finally { await f.close(); }
   });
 
-  test('Stop clears a pending retry and keeps the successful sibling through restart', async () => {
-    const f = await parallelApplyFixture();
+  test('Stop clears a pending retry through restart without releasing existing runtimes', async () => {
+    const f = await applyFixture();
     try {
+      f.control.listed = ['m-keep'];
       await f.start();
-      f.posts[0].reply(xssiJson(f.spec('m-keep')));
-      f.posts[1].reply(new Response('busy', { status: 503 }));
+      f.posts[0].reply(new Response('busy', { status: 503 }));
       await f.settle();
       assert.equal((await f.snapshot()).autoApply.phase, 'waiting');
       await f.stop();
       assert.deepEqual((await f.snapshot()).runtimes.map(r => r.id), ['m-keep']);
       await f.restart();
       await f.tick(60_000);
-      assert.equal(f.posts.length, 2);
+      assert.equal(f.posts.length, 1);
       assert.equal((await f.snapshot()).autoApply.active, false);
       assert.deepEqual(f.releases, []);
     } finally { await f.close(); }

@@ -1,9 +1,8 @@
 import {
-  generateNotebookHash, isValidEndpoint, normalizeTargetAccelerator, type ListedAssignment,
+  generateNotebookHash, normalizeTargetAccelerator, type ListedAssignment,
 } from './colab-runtime.ts';
 
 export const DEFAULT_RUNTIME = { hw: 'T4', highRam: true, allowSpecMismatch: false };
-const PARALLEL_REQUESTS = 2;
 
 export type AutoApplyPhase = 'idle' | 'scheduled' | 'requesting' | 'waiting';
 export type AutoApplyState = {
@@ -20,16 +19,16 @@ export type AutoApplyState = {
   attemptDeadlineAt: number | null;
 };
 
-export type AutoApplyJob = AutoApplyState & { nbh: string };
-export type AutoApplyBatch = {
-  jobs: AutoApplyJob[];
+type AutoApplyJob = AutoApplyState & { nbh: string };
+export type AutoApplyTask = {
+  job: AutoApplyJob;
   controller: AbortController;
-  claimed: Set<string>;
-  confirmed: Map<string, ListedAssignment>;
+  // Undefined until allocation. Null if the runtime is unverified or gone.
+  confirmed?: ListedAssignment | null;
 };
 
-function batch(jobs: AutoApplyJob[], claimed: string[] = []): AutoApplyBatch {
-  return { jobs, controller: new AbortController(), claimed: new Set(claimed), confirmed: new Map() };
+function createTask(job: AutoApplyJob): AutoApplyTask {
+  return { job, controller: new AbortController() };
 }
 
 function clampScheduleInt(raw: unknown, min: number, max: number, fallback: number): number {
@@ -51,36 +50,34 @@ function initialState(raw: Record<string, unknown>, defaults = DEFAULT_RUNTIME):
 }
 
 export function startAutoApply(input: Record<string, unknown>, defaults: typeof DEFAULT_RUNTIME, startAt: number) {
-  const state = initialState(input, defaults);
-  return batch(Array.from({ length: PARALLEL_REQUESTS }, () => ({
-    ...state, active: true, phase: 'scheduled', startAt, nbh: generateNotebookHash(),
-  })));
+  return createTask({
+    ...initialState(input, defaults), active: true, phase: 'scheduled', startAt, nbh: generateNotebookHash(),
+  });
 }
 
 export function applyDueAt(job: AutoApplyJob): number {
   return job.startAt ?? job.nextAttemptAt ?? Infinity;
 }
 
-// The single panel button shows the in-flight request or the earliest countdown.
-export function autoApplySnapshot(active: AutoApplyBatch | null): AutoApplyState {
-  const jobs = active?.jobs;
-  if (!jobs?.length) return initialState({});
-  const current = jobs.find(job => job.phase === 'requesting')
-    ?? jobs.reduce((a, b) => applyDueAt(a) <= applyDueAt(b) ? a : b);
-  const { nbh: _private, ...state } = current;
+export function autoApplySnapshot(active: AutoApplyTask | null): AutoApplyState {
+  if (!active) return initialState({});
+  const { nbh: _private, ...state } = active.job;
   return state;
 }
 
-export function restoreAutoApply(raw: unknown): AutoApplyBatch | null {
+export function restoreAutoApply(raw: unknown): AutoApplyTask | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const stored = raw as Record<string, unknown>;
-  // Older versions authorized one job. An interrupted POST is never replayed.
-  const rows: unknown[] = Array.isArray(stored.jobs) ? stored.jobs.slice(0, PARALLEL_REQUESTS) : [raw];
-  const jobs: AutoApplyJob[] = [];
+  // A legacy pair may already have allocated a runtime. Never replay an
+  // interrupted POST or resume its sibling after a successful assignment.
+  if (Array.isArray(stored.claimed) && stored.claimed.length) return null;
+  const rows: unknown[] = Array.isArray(stored.jobs) ? stored.jobs : [raw];
+  let next: AutoApplyJob | null = null;
   for (const row of rows) {
     if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
     const obj = row as Record<string, unknown>;
     const phase = obj.phase;
+    if (phase === 'requesting') return null;
     if (obj.active !== true || (phase !== 'scheduled' && phase !== 'waiting')) continue;
     const at = phase === 'scheduled' ? obj.startAt : obj.nextAttemptAt;
     if (typeof at !== 'number' || !Number.isFinite(at) || at <= 0) continue;
@@ -91,12 +88,10 @@ export function restoreAutoApply(raw: unknown): AutoApplyBatch | null {
       if (!state.attempt || state.attempt >= state.maxAttempts) continue;
       state.nextAttemptAt = Math.round(at);
     }
+    if (next && applyDueAt(next) <= at) continue;
     const id = obj.nbh;
-    const nbh = typeof id === 'string' && /^[\w.-]{44}$/.test(id) && !jobs.some(job => job.nbh === id)
-      ? id : generateNotebookHash();
-    jobs.push({ ...state, active: true, phase, nbh });
+    const nbh = typeof id === 'string' && /^[\w.-]{44}$/.test(id) ? id : generateNotebookHash();
+    next = { ...state, active: true, phase, nbh };
   }
-  const claimed = Array.isArray(stored.claimed)
-    ? stored.claimed.filter(id => typeof id === 'string' && isValidEndpoint(id)).slice(0, PARALLEL_REQUESTS) : [];
-  return jobs.length ? batch(jobs, claimed) : null;
+  return next ? createTask(next) : null;
 }

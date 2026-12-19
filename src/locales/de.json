@@ -298,7 +298,6 @@
   "drive-busy": "Drive wird bereits eingebunden",
   "drive-cancelled": "Einbinden von Drive abgebrochen",
   "login-required": "Nicht angemeldet",
-  "runtime-duplicate": "Beiden Anfragen wurde dieselbe Runtime zugewiesen",
   "runtime-invalid": "Ungültige oder unvertrauenswürdige Runtime-Proxy-URL",
   "time-future": "Startzeit muss in der Zukunft liegen",
   "release-future": "Die Freigabezeit muss in der Zukunft liegen",
