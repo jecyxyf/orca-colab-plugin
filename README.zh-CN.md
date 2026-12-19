@@ -108,13 +108,19 @@
 2. 在 **Orca → 设置 → 插件 → 开发目录** 中添加该目录，核对权限并启用。开发目录会跟随本地文件变化重新加载，请使用可信源码。
 3. 打开本地工作区，在右侧栏选择 **Colab Plugin**，点击 **登录 Google**，在浏览器中完成授权。返回面板，确认能看到算力余额和容器列表。
 
-也可以用 Orca 命令行从 GitHub 直接安装 [v0.0.4](https://github.com/jecyxyf/orca-colab-plugin/releases/tag/v0.0.4)。核对所需权限后，按终端给出的授权命令继续。
+也可以用 Orca 命令行从 GitHub 直接安装 [v0.0.5](https://github.com/jecyxyf/orca-colab-plugin/releases/tag/v0.0.5)。核对所需权限后，按终端给出的授权命令继续。
 
 ```sh
-orca plugin install jecyxyf/orca-colab-plugin@v0.0.4
+orca plugin install jecyxyf/orca-colab-plugin@v0.0.5
 ```
 
 ## 7. 版本更新
+
+### v0.0.5
+
+- 修复点击一次 **启动** 却分配两个容器的问题。立即启动和定时启动都只申请一个容器。
+- 如果没有收到申请结果，插件会在重试前检查容器是否已经分配。申请成功后立即停止重试。
+- 重载插件时，如果旧版的两路申请中已有一路成功，或上次关闭时仍有申请在进行，插件不会再补发申请。
 
 ### v0.0.4
 

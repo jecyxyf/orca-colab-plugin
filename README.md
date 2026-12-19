@@ -108,13 +108,19 @@ The prompt includes the runtime ID, working directory and local skill path. It c
 2. Add that folder in **Orca → Settings → Plugins → Development folders**. Review the requested permissions and enable the plugin. Use a trusted copy of the source because Orca reloads the folder when its files change.
 3. Open a local workspace, select **Colab Plugin** in the right sidebar and click **Sign in**. Authorize access in your browser, then check the sidebar for your CU balance and runtime list.
 
-Alternatively, install [v0.0.4](https://github.com/jecyxyf/orca-colab-plugin/releases/tag/v0.0.4) directly from GitHub with the Orca CLI. Review the requested permissions and follow the approval command Orca prints.
+Alternatively, install [v0.0.5](https://github.com/jecyxyf/orca-colab-plugin/releases/tag/v0.0.5) directly from GitHub with the Orca CLI. Review the requested permissions and follow the approval command Orca prints.
 
 ```sh
-orca plugin install jecyxyf/orca-colab-plugin@v0.0.4
+orca plugin install jecyxyf/orca-colab-plugin@v0.0.5
 ```
 
 ## 7. Version history
+
+### v0.0.5
+
+- Fixed a bug that could allocate two runtimes from one click. **Start** now requests one runtime, whether you start now or schedule it for later.
+- If a response is lost, the plugin checks for an existing allocation before retrying. Once a request succeeds, retries stop.
+- On reload, the plugin skips old paired requests if either already succeeded or was still in progress when the plugin closed.
 
 ### v0.0.4
 
