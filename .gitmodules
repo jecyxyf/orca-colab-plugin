@@ -1,3 +1,0 @@
-[submodule "references/google-colab-cli"]
-	path = references/google-colab-cli
-	url = https://github.com/googlecolab/google-colab-cli.git
