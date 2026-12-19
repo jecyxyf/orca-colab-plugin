@@ -17,6 +17,75 @@
       ],
       "releases": [
         {
+          "version": "0.0.5",
+          "commit": "dc327754fb78e56217536b23fdc41d4128584c87",
+          "contentHash": "5e1399a84a3af85f28f8418da456dee6a5d4853d95ea8a2778a2ba01af3e85c2",
+          "execution": "trusted-worker",
+          "minimumOrca": "1.4.291",
+          "name": "Colab Plugin",
+          "license": "MIT",
+          "repository": "https://github.com/jecyxyf/orca-colab-plugin",
+          "homepage": "https://github.com/jecyxyf/orca-colab-plugin#readme",
+          "updatedAt": "2026-12-20",
+          "contributes": [
+            {
+              "kind": "panels",
+              "name": "Colab Plugin"
+            },
+            {
+              "kind": "statusBarItems",
+              "name": "colab-status"
+            }
+          ],
+          "capabilities": [
+            "secrets:own",
+            "storage:own",
+            "workspace:read",
+            "workspace:write",
+            "terminal:send"
+          ],
+          "images": {
+            "icon": {
+              "path": "assets/icon.png",
+              "alt": "Colab Plugin",
+              "sha256": "af63c321b9f079e6e077431cb91b49b5d73e43bb84831b424e46778c3fc91e91",
+              "width": 600,
+              "height": 600
+            },
+            "cover": {
+              "path": "assets/0.0.5/cover.jpg",
+              "alt": "Colab Plugin v0.0.5 showing GPU selection, a running T4 and two Python scripts in the Orca sidebar",
+              "sha256": "e6dc21a5d3ed4489a0bb4f139e78fa7059f0a07a61d4ed2a4bf0464e68b32286",
+              "width": 800,
+              "height": 500
+            },
+            "screenshots": [
+              {
+                "path": "assets/0.0.5/request.jpg",
+                "alt": "Request a T4 GPU with a retry interval, a maximum number of attempts and an optional start time",
+                "sha256": "6c7609a1f0198ebd1514680ea26af2c97e403b1d7593bf411211891f06acda42",
+                "width": 1280,
+                "height": 800
+              },
+              {
+                "path": "assets/0.0.5/runtime.jpg",
+                "alt": "An active T4 runtime with memory, disk and GPU meters, Drive mounted and a working directory for a coding agent",
+                "sha256": "e4cd9ee4794e6cf5724a9cf3e0d59c762f309486614816d959d90f74fd437654",
+                "width": 1280,
+                "height": 800
+              },
+              {
+                "path": "assets/0.0.5/scripts.jpg",
+                "alt": "A remote training script runs while a local evaluation script waits for its scheduled start",
+                "sha256": "3be828a31d7bdf69954226b756b33242b84427bd57571b44655b76eaba98c10b",
+                "width": 1280,
+                "height": 800
+              }
+            ]
+          },
+          "changelog": "Start now requests one runtime for both immediate and scheduled starts. Retries check for an existing allocation first. Reloading the plugin no longer resumes a second request after the first succeeded or was interrupted."
+        },
+        {
           "version": "0.0.4",
           "commit": "a8a13e4de41250b57bd15e37257d52b4b4b8885a",
           "contentHash": "ab1ed73c60188f22c6d0e2715b7efbfd84ad110e9fbe52a3523020168ed80436",
