@@ -96,23 +96,24 @@ The prompt includes the runtime ID, working directory and local skill path. It c
 
 **Requirements.** Use Orca 1.4.291 or later and a Google account with Colab access. The terminal and script runner need Node.js 22+ in a local workspace. The Harness skill requires Node.js 22.18+ and, on Linux, `secret-tool` with an unlocked system keyring.
 
-1. Select **Code → Download ZIP** in the [GitHub repository](https://github.com/jecyxyf/orca-colab-plugin). Extract it and locate the folder containing `orca-plugin.json`.
+1. Open the [latest release](https://github.com/jecyxyf/orca-colab-plugin/releases/latest) and download **Source code (zip)** under **Assets**. Extract the ZIP and locate the folder containing `orca-plugin.json`.
 2. Add that folder in **Orca → Settings → Plugins → Development folders**. Review the requested permissions and enable the plugin. Use a trusted copy of the source because Orca reloads the folder when its files change.
 3. Open a local workspace, select **orca-colab-plugin** in the right sidebar and click **Sign in**. Authorize access in your browser, then check the sidebar for your CU balance and runtime list.
 
-You can also load the development folder from its root with the Orca CLI. If approval is required, review the permissions and follow the command Orca prints.
+Alternatively, install [v0.0.2](https://github.com/jecyxyf/orca-colab-plugin/releases/tag/v0.0.2) directly from GitHub with the Orca CLI. Review the requested permissions and follow the approval command Orca prints.
 
 ```sh
-orca plugin validate .
-orca plugin dev load .
+orca plugin install jecyxyf/orca-colab-plugin@v0.0.2
 ```
 
 ## 7. Version history
 
-### v0.0.1 (in development)
+### v0.0.2 · First release
 
 - Added a sidebar in 17 languages, runtime requests, scheduled release, resource monitoring, Drive mounting, terminals and file management.
 - Run local and remote Python scripts immediately or on a schedule. Selecting a different file preserves the interpreter and arguments.
-- Set the working directory for a coding agent. The connection button now uses the same yellow as **File browser**.
+- Set a working directory and copy connection instructions for your coding agent.
+- Click the plugin name to open this repository or the TPS logo to open the TPS repository.
+- The release archive contains the runtime files and licenses. The [main branch](https://github.com/jecyxyf/orca-colab-plugin/tree/main) includes development sources, tests and documentation.
 
 [MIT License](./LICENSE) · [File picker license](./vendor/rfd/LICENSE)

@@ -1,6 +1,6 @@
 {
   "name": "orca-colab-plugin",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "Google Colab sidebar panel for Orca.",
   "private": true,
   "type": "module",

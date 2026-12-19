@@ -96,23 +96,24 @@
 
 **环境要求**　Orca 1.4.291 或更新版本，以及可使用 Colab 的 Google 账号。使用终端或运行脚本时，本地工作区需要能执行 Node.js 22+。Harness 技能需要 Node.js 22.18+，Linux 还需要 `secret-tool` 和已解锁的系统密钥库。
 
-1. 从 [GitHub 仓库](https://github.com/jecyxyf/orca-colab-plugin) 选择 **Code → Download ZIP**，解压并找到包含 `orca-plugin.json` 的目录。
+1. 打开[最新正式版](https://github.com/jecyxyf/orca-colab-plugin/releases/latest)，在 **Assets** 中下载 **Source code (zip)**，解压并找到包含 `orca-plugin.json` 的目录。
 2. 在 **Orca → 设置 → 插件 → 开发目录** 中添加该目录，核对权限并启用。开发目录会跟随本地文件变化重新加载，请使用可信源码。
 3. 打开本地工作区，在右侧栏选择 **orca-colab-plugin**，点击 **登录 Google**，在浏览器中完成授权。返回面板，确认能看到算力余额和容器列表。
 
-也可以在源码根目录用 Orca 命令行加载开发目录。若提示授权，请核对权限后按终端给出的命令继续。
+也可以用 Orca 命令行从 GitHub 直接安装 [v0.0.2](https://github.com/jecyxyf/orca-colab-plugin/releases/tag/v0.0.2)。核对所需权限后，按终端给出的授权命令继续。
 
 ```sh
-orca plugin validate .
-orca plugin dev load .
+orca plugin install jecyxyf/orca-colab-plugin@v0.0.2
 ```
 
 ## 7. 版本更新
 
-### v0.0.1（开发中）
+### v0.0.2（首个正式版）
 
 - 侧栏支持 17 种语言，提供容器申请与定时释放、资源监控、Drive 挂载、终端和文件管理。
 - 支持立即或定时运行本地和远程 Python 脚本。重新选择文件时保留解释器和参数。
-- 支持指定 Harness 工作目录，复制连接提示词的按钮与「文件目录」使用相同的黄色。
+- 可为 Harness 指定工作目录，一键复制连接提示词。
+- 点击顶部插件名可打开本项目仓库，点击 TPS 图标可打开 TPS 仓库。
+- 发布包只包含运行文件和许可证。完整源码、测试和文档保留在 [main 分支](https://github.com/jecyxyf/orca-colab-plugin/tree/main)。
 
 [MIT 许可](./LICENSE) · [文件选择器许可](./vendor/rfd/LICENSE)

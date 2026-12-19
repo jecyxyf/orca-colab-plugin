@@ -22,12 +22,22 @@ description: 准备或发布 orca-colab-plugin。核对版本、双语 README、
 
 保留完整的 `main`。在独立工作目录从已验证的远端 `main` 生成 `release` 提交。后续版本保留上次 `release` 和本次 `main` 两个父提交，只快进推送。
 
-- 只保留 `orca-plugin.json`、`package.json`、`LICENSE`、清单引用的图片、`src/`、`vendor/rfd/` 和 `skills/colab-skill/`，排除测试。保留原生模块、许可、终端客户端、部署入口、工作目录模块和打包脚本。
+从空目录按以下白名单逐项取文件。运行依赖变动时先核查并更新清单，不整目录复制。
+
+| 目录 | 运行必需文件与许可 |
+|---|---|
+| 根目录 | `orca-plugin.json`、`package.json`、`LICENSE`、`assets/icon.png` |
+| `src/` | `{worker,auto-apply,colab-oauth,colab-runtime,colab-session,loopback,schedule-storage}.ts`、`{locales,terminal-client}.mjs`、`panel.html`、`tps-logo.png` |
+| `src/locales/` | 只取 `src/locales.mjs` 中语言表对应的 `<语言>.json` 和 `flags/<国家>.png` |
+| `skills/colab-skill/` | `deploy.mjs`、`SKILL.md`、`scripts/colab.mjs`、`src/workdir.ts` |
+| `vendor/rfd/` | `LICENSE`、`package.json`、`index.js`、`index.{linux-x64-gnu,darwin-x64,win32-x64-msvc}.node` |
+
+- 缺项、多项或含测试、类型声明、构建源码时停止。解压后检查后台、终端、语言、文件选择器及技能部署。测试文件仅放在临时副本中。
 - 用 `git ls-tree -r -l release` 核对清单、文件数、总字节和最大文件。排除 `references/` 子模块、符号链接、开发技能和 README 截图。`export-ignore` 不改变 Git 文件树。
 - 逐项比较保留文件与已测提交的内容和权限。在精简提交目录运行 `orca plugin validate . --json` 和 `orca plugin release-entry . --json`，核对版本、提交和哈希。仓库已有 `orca-catalog.json` 时追加记录，保留旧版并校验目录。
 
 ## 正式发布与核对
 
-1. 核对远端提交和已有标签。用 `gh release create vX.Y.Z --target <精简提交SHA> --title vX.Y.Z --notes-file <更新说明>` 创建正式版，由 GitHub 创建标签。不要移动或重建已有版本。
+1. 核对远端提交、标签和已有发布。用 GitHub Releases API 或 `gh release create` 创建正式版，指定精简提交完整 SHA，由 GitHub 创建 `vX.Y.Z` 标签。不要移动或重建已有版本。
 2. 核对标签指向，下载并解压 Source code (zip)，比对文件清单。列出新旧正式版链接、实测字节数、KiB、差值和变化率。首发或下载失败时说明缺项，不估算。
 3. 分别报告 GitHub 和 [Orca 社区目录](https://github.com/stablyai/orca-community-plugins) 的版本与收录状态，未收录时核对仓库主题 `orca-plugin` 和目录的 `status.json`。
