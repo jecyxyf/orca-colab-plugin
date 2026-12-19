@@ -2655,13 +2655,8 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     if (workspaceId && terminalId && local.has(workspaceId)) {
       const link = { workspaceId, terminalId, clientEnded: ended };
       const list = await orca.host.call('terminal.list', { workspaceId });
-      // Shells may replace a terminal's title. Validate Orca's handle on every use.
+      // Even when the list is truncated, only reuse a tab Orca actually listed.
       if (list.terminals.some(t => t.id === terminalId)) return link;
-      if (list.truncated && orca.host.has('terminal.read')) {
-        // terminal.list is limited to 50 entries. Check only liveness, never parse output.
-        const alive = await orca.host.call('terminal.read', { terminalId, maxLines: 1 }).catch(() => null);
-        if (alive) return link;
-      }
       const match = scriptTitle && list.terminals.find(t => t.title === scriptTitle);
       if (match) titleMatch = { workspaceId, terminalId: match.id };
       local.delete(workspaceId);
