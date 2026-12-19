@@ -134,8 +134,10 @@
     }
 
     .brand-logo {
+      display: block;
       width: 32px;
       height: 32px;
+      border-radius: 6px;
       object-fit: contain;
       flex: none;
     }
@@ -164,7 +166,6 @@
     .repo-link { color: inherit; text-decoration: none; border-radius: 6px; }
     .repo-link:hover { color: var(--colab-ink); text-decoration: underline; }
     .repo-link:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
-    .repo-link img { display: block; border-radius: inherit; }
     .repo-link:hover img { box-shadow: 0 0 0 2px var(--colab-amber); }
 
     .version-chip {
@@ -222,7 +223,7 @@
     @media (max-width: 350px) {
       .topbar { padding-inline: 8px; }
       .topbar, .brand, .topbar-right { gap: 4px; }
-      .brand-logo { width: 26px; height: 26px; }
+      .brand-logo { width: 24px; height: 24px; }
       .brand-title { font-size: clamp(12px, 5vw, 13px); }
       .language-toggle { padding-inline: 5px; }
     }
@@ -1728,16 +1729,7 @@
   <div class="app">
     <header class="topbar">
       <div class="brand">
-        <svg class="brand-logo" viewBox="0 0 24 24" role="img" aria-label="Colab Plugin">
-          <defs>
-            <linearGradient id="cloud-ink" x1="0" y1="0" x2="0.85" y2="1">
-              <stop stop-color="#50E6B3"/>
-              <stop offset="0.52" stop-color="#21C5DC"/>
-              <stop offset="1" stop-color="#4182F5"/>
-            </linearGradient>
-          </defs>
-          <path fill="url(#cloud-ink)" d="M6 20.5a5.9 5.9 0 0 1-1.63-11.57A7.67 7.67 0 0 1 18.96 9.5a5.52 5.52 0 0 1-.48 11H6ZM7.53 9.17a1.1 1.1 0 0 0-1.56 1.56L8.74 13.5l-2.77 2.77a1.1 1.1 0 0 0 1.56 1.56l3.55-3.55a1.1 1.1 0 0 0 0-1.56ZM13.4 15.95a1.1 1.1 0 0 0 0 2.2h4a1.1 1.1 0 0 0 0-2.2Z"/>
-        </svg>
+        <img class="brand-logo" src="../assets/panel-logo.png" alt="Colab Plugin">
         <div class="brand-text">
           <div class="brand-title-row">
             <h1 class="brand-title">
