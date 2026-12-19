@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -12 128 128" fill="none" width="600" height="600"><title>代码跃鲸</title><desc>用两枚代码括号托起鲸身。鲸鳍的角度和括号的斜边呼应。</desc><rect x="0" y="-12" width="128" height="128" fill="#ffffff"/><g id="i14" fill="none" transform="translate(2 1) scale(.97)">
+    <path fill="#f9ab00" d="M16 89C4 61 23 42 46 28Q48 14 40 6q17-1 30 12c23-5 46 4 49 16-4 11-24 5-40 17q-9 10-22 11l3-13Q29 55 16 89Z"/>
+    <path fill="#ffffff" d="M28 57q17-18 42-15 20-12 45-8Q88 40 73 48q-24-5-45 9Zm48-27q6-9 20-5-6 8-20 5Z"/>
+    <path d="M49 69 32 82l17 12m48-30 17 13-17 13M65 95 81 66" stroke="#e37400" stroke-width="8" stroke-linejoin="round" stroke-linecap="round"/></g></svg>
