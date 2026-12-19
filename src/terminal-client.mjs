@@ -100,7 +100,6 @@ export async function runTerminalClient(options) {
   let clientAgent = 'vscode';
   let label = 'Colab';
   let ws = null;
-  let connected = false;
   let hasConnectedOnce = false;
   let closing = false;
   let readingStdin = false;
@@ -205,7 +204,6 @@ export async function runTerminalClient(options) {
   const cleanup = (exitCode = 0) => {
     if (closing) return;
     closing = true;
-    connected = false;
     clearTimers();
     if (stdin && typeof stdin.off === 'function') {
       stdin.off('data', onStdinData);
@@ -392,7 +390,6 @@ export async function runTerminalClient(options) {
         try { socket.close(1000); } catch {}
         return;
       }
-      connected = true;
       reconnectAttempts = 0;
       writeLine(ANSI_INFO, hasConnectedOnce ? `[Colab 终端] 已重新连接到 ${label}。` : `[Colab 终端] 已连接到 ${label}。`);
       sendCurrentSize();
@@ -426,7 +423,6 @@ export async function runTerminalClient(options) {
 
     socket.addEventListener('close', ev => {
       if (ws === socket) ws = null;
-      connected = false;
       if (closing) return;
       const code = typeof ev?.code === 'number' ? ev.code : 1006;
       if (code === 1000) {

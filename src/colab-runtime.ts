@@ -4,10 +4,13 @@ import {
   COLAB_CLIENT_AGENT,
   normalizeAcceleratorModel,
   parseColabJsonSafe,
+  parseColabJsonValueSafe,
   readFiniteNumber,
   stripXssiPrefix,
   type FetchLike,
 } from './colab-oauth.ts';
+
+export { parseColabJsonValueSafe };
 
 const COLAB_ASSIGN_URL = 'https://colab.research.google.com/tun/m/assign';
 const COLAB_ASSIGNMENTS_URL = 'https://colab.research.google.com/tun/m/assignments?authuser=0';
@@ -215,18 +218,6 @@ export function parseAccelerator(raw: unknown): string {
 export function normalizeTargetAccelerator(raw: unknown): string {
   const parsed = parseAccelerator(raw);
   return parsed === 'CPU' ? 'NONE' : parsed;
-}
-
-/** Array-safe JSON parser that strips Colab's optional XSSI prefix first. */
-export async function parseColabJsonValueSafe(res: Response): Promise<unknown | null> {
-  try {
-    const raw = await res.text();
-    const cleaned = stripXssiPrefix(raw).trim();
-    if (!cleaned) return null;
-    return JSON.parse(cleaned) as unknown;
-  } catch {
-    return null;
-  }
 }
 
 export function redactSensitiveText(text: string, secrets?: readonly string[]): string {
@@ -1195,20 +1186,9 @@ export async function propagateColabCredentials(params: {
       signal: AbortSignal.timeout(timeoutMs),
     });
     const rawText = await postRes.text().catch(() => '');
-    let postData: Record<string, unknown> | null = null;
-    for (const candidate of [stripXssiPrefix(rawText), rawText.split('\n', 2)[1] ?? '']) {
-      const trimmed = candidate.trim();
-      if (!trimmed) continue;
-      try {
-        const parsed = JSON.parse(trimmed);
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          postData = parsed as Record<string, unknown>;
-          break;
-        }
-      } catch {
-        // Ignore non-JSON bodies (e.g. HTML error pages).
-      }
-    }
+    // Drive may put a status line before the JSON payload.
+    const postData = await parseColabJsonSafe(rawText)
+      ?? await parseColabJsonSafe(rawText.split('\n', 2)[1] ?? '');
 
     if (postRes.ok && postData?.success === true) {
       return { ok: true };
@@ -1630,22 +1610,23 @@ export function sanitizeColabFilePath(raw: unknown): string | null {
   return segments.join('/');
 }
 
-type PythonInvocation = { interpreter: 'python' | 'python3'; path: string; args: string[] };
+type PythonInvocation = { interpreter: string; unbuffered?: boolean; path: string; args: string[] };
 
 // Keep quoted fragments together and pass arguments directly to Popen without a shell.
-export function parsePythonCommand(command: unknown, source: 'local' | 'remote' = 'remote'): PythonInvocation | null {
+function splitPythonCommand(command: unknown) {
   if (typeof command !== 'string' || command.length > 2048 || /[\x00-\x1f\x7f]/.test(command)) return null;
   const line = command.trim();
+  const launcher = /^(python3?)(?: +(-u))?(?= |$) */.exec(line);
+  const prefixLength = launcher?.[0].length ?? 0;
   // Local cards keep the host path, including Windows drive letters and backslashes.
-  const match = /^(?:(python3?) +(?:-u +)?)?(?:"([^"]+)"|'([^']+)'|([^ "';&|<>]+))(?= |$)/.exec(line);
-  if (!match) return null;
-  const file = match[2] ?? match[3] ?? match[4];
-  if (!/\.py$/i.test(file) || file.startsWith('-')) return null;
-  const path = source === 'local' ? file : sanitizeColabFilePath(file.startsWith('/') ? file : 'content/' + file);
-  if (!path) return null;
+  const match = /^(?:"([^"]+)"|'([^']+)'|([^ "';&|<>]+))(?= |$)/.exec(line.slice(prefixLength));
+  if (!match && prefixLength !== line.length) return null;
+  const path = match?.[1] ?? match?.[2] ?? match?.[3] ?? '';
+  if (path.startsWith('-')) return null;
 
   const fragment = / +|"([^"]*)"|'([^']*)'|([^ "';&|<>]+)/y;
-  fragment.lastIndex = match[0].length;
+  const pathEnd = prefixLength + (match?.[0].length ?? 0);
+  fragment.lastIndex = pathEnd;
   const args: string[] = [];
   let separated = true;
   while (fragment.lastIndex < line.length) {
@@ -1659,7 +1640,32 @@ export function parsePythonCommand(command: unknown, source: 'local' | 'remote' 
     args[args.length - 1] += part[1] ?? part[2] ?? part[3];
     separated = false;
   }
-  return { interpreter: match[1] === 'python3' ? 'python3' : 'python', path, args };
+  const offset = command.length - command.trimStart().length;
+  return {
+    interpreter: launcher?.[1], unbuffered: launcher?.[2] === '-u', path, args,
+    pathStart: offset + prefixLength, pathEnd: offset + pathEnd,
+  };
+}
+
+export function parsePythonCommand(command: unknown, source: 'local' | 'remote' = 'remote'): PythonInvocation | null {
+  const parts = splitPythonCommand(command);
+  if (!parts || !/\.py$/i.test(parts.path)) return null;
+  const { interpreter = 'python', unbuffered, path: file, args } = parts;
+  const path = source === 'local' ? file : sanitizeColabFilePath(file.startsWith('/') ? file : 'content/' + file);
+  return path ? { interpreter, unbuffered, path, args } : null;
+}
+
+export function localScriptPickerCommand(command: string) {
+  const parts = splitPythonCommand(command);
+  if (!parts) return null;
+  const { interpreter, path, pathStart, pathEnd, args } = parts;
+  const scriptName = /\.p(?:y[a-z]*)?$/i;
+  if (path && !interpreter && !scriptName.test(path)) return null;
+  // In "python my job.py", the apparent argument may be the rest of the path.
+  const unquoted = command.slice(pathStart, pathEnd) === path;
+  if (unquoted && !/\.py$/i.test(path) && args.some(arg => scriptName.test(arg))) return null;
+  const prefix = path ? command.slice(0, pathStart) : interpreter ? command.trimEnd() + ' ' : 'python ';
+  return { path, prefix, suffix: path ? command.slice(pathEnd) : '' };
 }
 
 // The kernel only starts the child or collects a batch of output. Waiting for
@@ -1668,17 +1674,19 @@ export function pythonKernelProgram(path: string, invocation: PythonInvocation) 
   const id = randomUUID().replaceAll('-', '');
   const job = '_orca_job_' + id;
   const exitCodeVariable = '_orca_exit_' + id;
-  const argv = [invocation.interpreter, '-u', '/' + path, ...invocation.args];
+  const launcher = invocation.unbuffered ? [invocation.interpreter, '-u'] : [invocation.interpreter];
+  const argv = [...launcher, '/' + path, ...invocation.args];
   const pollCode = `${exitCodeVariable} = ${job}()
 if ${exitCodeVariable} != ${SCRIPT_PENDING}:
     del ${job}`;
   const code = `def ${job}():
     import codecs, os, queue, selectors, subprocess, sys, threading
     argv = ${JSON.stringify(argv)}
-    if not os.path.isfile(argv[2]) or not os.access(argv[2], os.R_OK):
+    script_path = argv[${launcher.length}]
+    if not os.path.isfile(script_path) or not os.access(script_path, os.R_OK):
         return lambda: -1
     try:
-        proc = subprocess.Popen(argv, cwd=os.path.dirname(argv[2]), stdin=subprocess.DEVNULL,
+        proc = subprocess.Popen(argv, cwd=os.path.dirname(script_path), stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except OSError:
         return lambda: -1
@@ -2125,14 +2133,11 @@ export async function readColabFile(params: FileTarget & {
         emitProgress(loaded);
       }
       try {
-        const cleaned = stripXssiPrefix(Buffer.concat(chunks).toString('utf8')).trim();
-        const parsed: unknown = cleaned ? JSON.parse(cleaned) : null;
-        data = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-          ? (parsed as Record<string, unknown>)
-          : null;
+        data = await parseColabJsonSafe(Buffer.concat(chunks).toString('utf8'));
       } catch {
         data = null;
       }
+      signal.throwIfAborted();
     } else {
       data = await parseColabJsonSafe(dataRes);
       if (params.signal?.aborted) return cancelledFailure();

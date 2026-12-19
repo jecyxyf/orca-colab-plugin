@@ -358,16 +358,18 @@ export function stripXssiPrefix(text: string): string {
   return text.replace(/^\)\]\}'[,\s]*/, '');
 }
 
-export async function parseColabJsonSafe(res: Response): Promise<Record<string, unknown> | null> {
+export async function parseColabJsonValueSafe(source: Response | string): Promise<unknown> {
   try {
-    const raw = await res.text();
-    const cleaned = stripXssiPrefix(raw).trim();
-    if (!cleaned) return null;
-    const data = JSON.parse(cleaned);
-    return data && typeof data === 'object' && !Array.isArray(data) ? (data as Record<string, unknown>) : null;
+    const text = typeof source === 'string' ? source : await source.text();
+    return JSON.parse(stripXssiPrefix(text).trim()) as unknown;
   } catch {
     return null;
   }
+}
+
+export async function parseColabJsonSafe(source: Response | string): Promise<Record<string, unknown> | null> {
+  const value = await parseColabJsonValueSafe(source);
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
 
 export function normalizeAcceleratorModel(raw: unknown): string | null {
@@ -406,6 +408,9 @@ export async function fetchColabAccountInfo(params: {
 }): Promise<ColabCcuInfo> {
   const fetchFn = params.fetchFn ?? fetch;
   const timeoutMs = params.timeoutMs ?? 8_000;
+  const failed = (error: string): ColabCcuInfo => ({
+    cuBalance: null, eligibleModels: null, consumptionRateHourly: null, assignmentsCount: null, error,
+  });
 
   try {
     const res = await fetchFn(COLAB_CCU_INFO_URL, {
@@ -417,25 +422,9 @@ export async function fetchColabAccountInfo(params: {
       },
       signal: AbortSignal.timeout(timeoutMs),
     });
-    if (!res.ok) {
-      return {
-        cuBalance: null,
-        eligibleModels: null,
-        consumptionRateHourly: null,
-        assignmentsCount: null,
-        error: `HTTP ${res.status}`,
-      };
-    }
+    if (!res.ok) return failed(`HTTP ${res.status}`);
     const json = await parseColabJsonSafe(res);
-    if (!json) {
-      return {
-        cuBalance: null,
-        eligibleModels: null,
-        consumptionRateHourly: null,
-        assignmentsCount: null,
-        error: 'Invalid JSON',
-      };
-    }
+    if (!json) return failed('Invalid JSON');
     return {
       cuBalance: readFiniteNumber(json.currentBalance),
       eligibleModels: collectModelArrays(json.eligibleGpus, json.eligibleTpus),
@@ -443,13 +432,7 @@ export async function fetchColabAccountInfo(params: {
       assignmentsCount: readFiniteNumber(json.assignmentsCount),
     };
   } catch (err) {
-    return {
-      cuBalance: null,
-      eligibleModels: null,
-      consumptionRateHourly: null,
-      assignmentsCount: null,
-      error: err instanceof Error ? err.message : String(err),
-    };
+    return failed(err instanceof Error ? err.message : String(err));
   }
 }
 

@@ -238,16 +238,17 @@ async function refreshOAuthToken(params) {
 function stripXssiPrefix(text) {
   return text.replace(/^\)\]\}'[,\s]*/, "");
 }
-async function parseColabJsonSafe(res) {
+async function parseColabJsonValueSafe(source) {
   try {
-    const raw = await res.text();
-    const cleaned = stripXssiPrefix(raw).trim();
-    if (!cleaned) return null;
-    const data = JSON.parse(cleaned);
-    return data && typeof data === "object" && !Array.isArray(data) ? data : null;
+    const text = typeof source === "string" ? source : await source.text();
+    return JSON.parse(stripXssiPrefix(text).trim());
   } catch {
     return null;
   }
+}
+async function parseColabJsonSafe(source) {
+  const value = await parseColabJsonValueSafe(source);
+  return value && typeof value === "object" && !Array.isArray(value) ? value : null;
 }
 function normalizeAcceleratorModel(raw) {
   if (typeof raw !== "string") return null;
@@ -549,16 +550,6 @@ function parseMachineShape(raw) {
 }
 function parseAccelerator(raw) {
   return normalizeAcceleratorModel(raw) ?? "NONE";
-}
-async function parseColabJsonValueSafe(res) {
-  try {
-    const raw = await res.text();
-    const cleaned = stripXssiPrefix(raw).trim();
-    if (!cleaned) return null;
-    return JSON.parse(cleaned);
-  } catch {
-    return null;
-  }
 }
 function redactSensitiveText(text, secrets) {
   let safe = text.replace(/\bBearer\s+\S+/gi, "Bearer [redacted]").replace(/\b(X-Goog-Colab-Token|X-Colab-Runtime-Proxy-Token|Authorization)\s*[:=]\s*\S+/gi, "$1: [redacted]").replace(/([?&](?:nbh|token|access_token|refresh_token|client_secret|code|key|colab-runtime-proxy-token)=)[^&\s#]+/gi, "$1[redacted]").replace(/(https?:\/\/)([^:@\s/]+):([^@\s/]+)@/gi, "$1[redacted]@");
@@ -1233,12 +1224,11 @@ async function readColabFile(params) {
         emitProgress(loaded);
       }
       try {
-        const cleaned = stripXssiPrefix(Buffer.concat(chunks).toString("utf8")).trim();
-        const parsed = cleaned ? JSON.parse(cleaned) : null;
-        data = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+        data = await parseColabJsonSafe(Buffer.concat(chunks).toString("utf8"));
       } catch {
         data = null;
       }
+      signal.throwIfAborted();
     } else {
       data = await parseColabJsonSafe(dataRes);
       if (params.signal?.aborted) return cancelledFailure();

@@ -55,6 +55,7 @@ import {
   isValidEndpoint,
   listAssignments,
   listColabFiles,
+  localScriptPickerCommand,
   parsePythonCommand,
   pythonKernelProgram,
   mkdirColab,
@@ -160,7 +161,6 @@ export type ScheduleNoticeKind =
   | 'release-not-found'
   | 'release-failed'
   | 'auto-apply-ok'
-  | 'auto-apply-stopped'
   | 'auto-apply-fatal'
   | 'auto-apply-exhausted'
   | 'auto-apply-expired';
@@ -746,9 +746,10 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     | { status: 'selected'; command: string }
     | { status: 'cancelled' | 'invalid' | 'too_large' };
 
-  async function pickLocalScript(orca: OrcaWorkerApi, previous: unknown, english: boolean): Promise<ScriptPickResult> {
-    const parsed = parsePythonCommand(previous, 'local');
-    const existing = parsed && localPath(parsed.path);
+  async function pickLocalScript(
+    orca: OrcaWorkerApi, english: boolean, previousPath: string, commandParts: { prefix: string; suffix: string },
+  ): Promise<ScriptPickResult> {
+    const existing = previousPath && localPath(previousPath);
     const directory = existing ? dirname(existing) : (await localWorkspaces(orca).catch(() => []))[0]?.path;
     const select = deps.pickLocalScript ?? openPythonDialog;
     const selected = await select(english ? 'Choose a local Python script' : '选择本地 Python 脚本', directory);
@@ -757,7 +758,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     // concatenate a basename with a workspace path or store a browser fakepath.
     const path = localPath(selected);
     if (!path) return { status: 'invalid' };
-    const command = 'python "' + path + '"';
+    const command = commandParts.prefix + '"' + path + '"' + commandParts.suffix;
     if (parsePythonCommand(command, 'local')?.path !== path) return { status: 'invalid' };
     const info = await lstat(path).catch(() => null);
     if (!info?.isFile() || !info.size) return { status: 'invalid' };
@@ -773,10 +774,13 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     const { requestId, command, lang } = asRecord(input);
     if (typeof requestId !== 'string' || !SCRIPT_ID.test(requestId)) return { ok: false };
     if (pickingScript) return { ok: false, code: 'busy' };
+    const parsed = localScriptPickerCommand(typeof command === 'string' ? command : '');
+    if (!parsed) return { ok: false, code: 'invalid_command' };
+    const { path, ...commandParts } = parsed;
     pickingScript = true;
     const gen = authGeneration;
-    void pickLocalScript(orca, command, lang === 'en')
-      .catch(() => ({ status: 'unavailable' }))
+    void pickLocalScript(orca, lang === 'en', path, commandParts)
+      .catch(() => ({ status: 'unavailable', commandParts }))
       .then(result => {
         pickingScript = false;
         if (disposed) return;

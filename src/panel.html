@@ -14,16 +14,13 @@
       --popover: var(--orca-popover, #ffffff);
       --secondary: var(--orca-secondary, #eceef2);
       --secondary-fg: var(--orca-secondary-foreground, var(--fg));
-      --muted-bg: var(--orca-muted, #eceef2);
       --muted: var(--orca-muted-foreground, #646a78);
       --border: var(--orca-border, #dfe3ea);
       --input-border: var(--orca-input, var(--border));
       --primary: var(--orca-primary, #18181b);
       --primary-fg: var(--orca-primary-foreground, #ffffff);
       --accent: var(--orca-accent, #e7eaf0);
-      --accent-fg: var(--orca-accent-foreground, var(--fg));
       --danger: var(--orca-destructive, #dc2626);
-      --danger-fg: var(--orca-destructive-foreground, #ffffff);
       --ring: var(--orca-ring, #d97706);
       --radius: var(--orca-radius, 10px);
       --font-sans: var(--orca-font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif);
@@ -40,7 +37,6 @@
       --warn-soft: rgb(217 119 6 / 14%);
       --danger-soft: rgb(220 38 38 / 12%);
       --info: #0369a1;
-      --info-soft: rgb(2 132 199 / 12%);
       --shadow: 0 2px 10px rgb(15 23 42 / 5%);
     }
 
@@ -53,16 +49,13 @@
       --popover: var(--orca-popover, #222630);
       --secondary: var(--orca-secondary, #252932);
       --secondary-fg: var(--orca-secondary-foreground, var(--fg));
-      --muted-bg: var(--orca-muted, #252932);
       --muted: var(--orca-muted-foreground, #98a1b2);
       --border: var(--orca-border, #2e3340);
       --input-border: var(--orca-input, #383e4d);
       --primary: var(--orca-primary, #f1f3f5);
       --primary-fg: var(--orca-primary-foreground, #14161a);
       --accent: var(--orca-accent, #2c313d);
-      --accent-fg: var(--orca-accent-foreground, var(--fg));
       --danger: var(--orca-destructive, #f87171);
-      --danger-fg: var(--orca-destructive-foreground, #1f0a0a);
       --ring: var(--orca-ring, #f9ab00);
 
       --colab-ink: #fbbf24;
@@ -74,7 +67,6 @@
       --warn-soft: rgb(251 191 36 / 15%);
       --danger-soft: rgb(248 113 113 / 16%);
       --info: #38bdf8;
-      --info-soft: rgb(56 189 248 / 15%);
       --shadow: 0 4px 14px rgb(0 0 0 / 24%);
     }
 
@@ -273,7 +265,10 @@
       background: linear-gradient(180deg, var(--colab-soft), transparent 58%), var(--card);
     }
 
-    .card-head {
+    .card-head,
+    .ping-row,
+    .account-row,
+    .active-summary-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -386,7 +381,10 @@
       border-top: 1px solid var(--border);
     }
 
-    .auto-apply-inputs {
+    .auto-apply-inputs,
+    .hw-grid,
+    .container-actions,
+    .container-metrics {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 6px;
@@ -451,14 +449,6 @@
     }
 
     .btn-secondary:hover:not(:disabled) { background: var(--accent); }
-
-    .btn-danger {
-      background: var(--danger-soft);
-      color: var(--danger);
-      border-color: color-mix(in srgb, var(--danger) 30%, transparent);
-    }
-
-    .btn-danger:hover:not(:disabled) { filter: brightness(1.05); }
 
     .btn-danger-solid {
       background: linear-gradient(135deg, #ef4444, #dc2626);
@@ -548,14 +538,6 @@
       min-width: 0;
     }
 
-    .ping-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      min-width: 0;
-    }
-
     .ping-info {
       display: flex;
       align-items: center;
@@ -587,14 +569,6 @@
     .env-dot.danger { background: var(--danger); }
 
     /* Account summary */
-    .account-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      min-width: 0;
-    }
-
     .account-user {
       display: flex;
       align-items: center;
@@ -650,12 +624,6 @@
     .meter-fill.info { background: var(--info); }
 
     /* Hardware Grid */
-    .hw-grid {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 6px;
-    }
-
     .hw-card {
       text-align: left;
       padding: 8px 8px;
@@ -851,14 +819,6 @@
       min-width: 0;
     }
 
-    .active-summary-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      min-width: 0;
-    }
-
     .container-card-head {
       display: flex;
       flex-direction: column;
@@ -867,7 +827,8 @@
     }
 
     .container-card-id,
-    .container-hardware {
+    .container-hardware,
+    .metric-top {
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -954,12 +915,6 @@
       outline: none;
     }
 
-    .container-actions {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 6px;
-    }
-
     .container-actions .btn {
       width: 100%;
       min-width: 0;
@@ -1014,12 +969,6 @@
       color: var(--colab-ink);
     }
 
-    .container-metrics {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 6px;
-    }
-
     .metric-box {
       padding: 6px 8px;
       border-radius: 7px;
@@ -1033,14 +982,6 @@
 
     .metric-box:last-child:nth-child(odd) {
       grid-column: 1 / -1;
-    }
-
-    .metric-top {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 6px;
-      min-width: 0;
     }
 
     .metric-label {
@@ -2072,7 +2013,6 @@
           'hw-unavailable': '不可订阅',
           'hw-unmeasured': '待实测',
           'hw-spec-pending': '启动后自动读取',
-          'opt-drive': '自动挂载 Google Drive',
           'btn-mount-drive': '挂载Drive',
           'btn-mounting-drive': '挂载中...',
           'btn-mounted-drive': '已挂载Drive',
@@ -2247,7 +2187,6 @@
           'hw-unavailable': 'Unavailable',
           'hw-unmeasured': 'Unmeasured',
           'hw-spec-pending': 'Detected on launch',
-          'opt-drive': 'Auto-mount Google Drive',
           'btn-mount-drive': 'Mount Drive',
           'btn-mounting-drive': 'Mounting...',
           'btn-mounted-drive': 'Drive Mounted',
@@ -2727,20 +2666,20 @@
         return clampPct(val <= 1 ? val * 100 : val);
       }
 
-      function formatDuration(ms) {
-        const totalSec = Math.max(0, Math.floor(ms / 1000));
+      function formatClock(seconds) {
+        const totalSec = Math.max(0, seconds);
         const h = String(Math.floor(totalSec / 3600)).padStart(2, '0');
         const m = String(Math.floor((totalSec % 3600) / 60)).padStart(2, '0');
         const s = String(totalSec % 60).padStart(2, '0');
         return `${h}:${m}:${s}`;
       }
 
+      function formatDuration(ms) {
+        return formatClock(Math.floor(ms / 1000));
+      }
+
       function formatCountdown(ms) {
-        const totalSec = Math.max(0, Math.ceil(ms / 1000));
-        const h = String(Math.floor(totalSec / 3600)).padStart(2, '0');
-        const m = String(Math.floor((totalSec % 3600) / 60)).padStart(2, '0');
-        const s = String(totalSec % 60).padStart(2, '0');
-        return `${h}:${m}:${s}`;
+        return formatClock(Math.ceil(ms / 1000));
       }
 
       function toDateTimeLocalValue(ms) {
@@ -3487,8 +3426,6 @@
           showToast(isZh
             ? `第 ${notice.attempt}/${notice.maxAttempts} 次申请成功`
             : `Succeeded on attempt ${notice.attempt}/${notice.maxAttempts}`);
-        } else if (notice.kind === 'auto-apply-stopped') {
-          showToast(t('toast-auto-apply-stopped'));
         } else if (notice.kind === 'auto-apply-expired') {
           showError(t('auto-apply-expired'));
         } else if (notice.kind === 'auto-apply-fatal') {
@@ -6380,7 +6317,7 @@
       function scriptConfig(row) {
         return {
           source: row.source,
-          command: row.source === 'local' ? row.command : row.command.replace(/^ *python3? +(?:-u +)?/, ''),
+          command: row.command,
           runtimeId: row.runtimeId || '', time: row.time || '', release: row.release === true,
         };
       }
@@ -6509,6 +6446,7 @@
         const { row, runAfter, runtimeId } = request;
         if (result.status === 'unavailable') {
           // Keep the legacy file input available on platforms without a native binding.
+          request.commandParts = result.commandParts;
           const input = $('script-file');
           input.value = '';
           try {
@@ -6527,6 +6465,7 @@
           const errors = {
             too_large: t('files-err-too-large'),
             invalid: scriptText('请选择可读取的非空 .py 文件', 'Choose a readable, non-empty .py file'),
+            invalid_command: scriptText('请检查脚本命令，路径含空格时请加引号', 'Check the command. Quote paths containing spaces.'),
             busy: scriptText('请先关闭已打开的文件选择窗口', 'Close the other file picker first'),
           };
           const error = errors[result.status] || scriptText('无法打开文件选择窗口，请输入脚本绝对路径', 'Cannot open the picker. Enter an absolute script path.');
@@ -6554,7 +6493,10 @@
         }
         if (file.size > FILE_MAX_BYTES) return finishScriptSelection({ requestId, status: 'too_large' });
         const name = /[\s';&|<>]/.test(file.name) ? '"' + file.name + '"' : file.name;
-        finishScriptSelection({ requestId, status: 'selected', file, command: 'python ' + name });
+        const { prefix, suffix } = scriptFileRequest?.commandParts ?? { prefix: 'python ', suffix: '' };
+        const command = prefix + name + suffix;
+        if (command.length > 2048) return finishScriptSelection({ requestId, status: 'invalid' });
+        finishScriptSelection({ requestId, status: 'selected', file, command });
       };
 
       async function changeScript(row, action) {

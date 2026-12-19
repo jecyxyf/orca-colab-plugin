@@ -14,6 +14,8 @@ import {
   fetchColabAccountInfo,
   generatePkcePair,
   getRequestedScopes,
+  parseColabJsonSafe,
+  parseColabJsonValueSafe,
   probeColabConnectivity,
   refreshOAuthToken,
   startLoopbackAuthServer,
@@ -32,6 +34,7 @@ import {
   isValidEndpoint,
   listAssignments,
   listKernels,
+  localScriptPickerCommand,
   readColabFile,
   restartRuntimeKernels,
   unassignRuntime,
@@ -249,6 +252,25 @@ describe('colab-oauth helpers', () => {
     assert.match(errResult.error ?? '', /ETIMEDOUT/);
   });
 
+  test('Colab JSON parsing keeps object-only and array-capable responses distinct', async () => {
+    for (const [body, value, object] of [
+      [")]}'\n{\"a\":1}", { a: 1 }, { a: 1 }],
+      [")]}'\n[1]", [1], null],
+      [' false ', false, null],
+      ['null', null, null],
+      [")]}'\n", null, null],
+      ['invalid', null, null],
+    ] as const) {
+      assert.deepEqual(await parseColabJsonValueSafe(new Response(body)), value);
+      assert.deepEqual(await parseColabJsonSafe(new Response(body)), object);
+      assert.deepEqual(await parseColabJsonSafe(body), object);
+    }
+    const consumed = new Response('{}');
+    await consumed.text();
+    assert.equal(await parseColabJsonValueSafe(consumed), null);
+    assert.equal(await parseColabJsonSafe(consumed), null);
+  });
+
   test('fetchColabAccountInfo parses ccu-info with XSSI prefix and burn-rate fields', async () => {
     assert.equal(stripXssiPrefix(")]}'\n{\"a\":1}"), '{"a":1}');
 
@@ -275,19 +297,27 @@ describe('colab-oauth helpers', () => {
     assert.deepEqual(okInfo.eligibleModels, ['T4', 'L4', 'A100', 'V5E1', 'V6E1']);
     assert.equal(okInfo.error, undefined);
 
-    const failed = await fetchColabAccountInfo({
-      accessToken: 'tok-2',
-      fetchFn: async () => new Response('unauthorized', { status: 401 }),
-    });
-    assert.equal(failed.cuBalance, null);
-    assert.equal(failed.eligibleModels, null);
-    assert.equal(failed.consumptionRateHourly, null);
-    assert.equal(failed.assignmentsCount, null);
-    assert.match(failed.error ?? '', /401/);
+    for (const [error, fetchFn] of [
+      ['HTTP 401', async () => new Response('unauthorized', { status: 401 })],
+      ['Invalid JSON', async () => new Response('not JSON')],
+      ['offline', async () => { throw new Error('offline'); }],
+    ] as const) {
+      assert.deepEqual(await fetchColabAccountInfo({ accessToken: 'tok-2', fetchFn }), {
+        cuBalance: null, eligibleModels: null, consumptionRateHourly: null, assignmentsCount: null, error,
+      });
+    }
   });
 });
 
 describe('colab-runtime helpers', () => {
+  test('the picker preserves Python filenames used as arguments after a clear script path', () => {
+    for (const file of ['train.py', '"my job.py"', '"my job.pyy"']) {
+      assert.deepEqual(localScriptPickerCommand('python3 -u ' + file + ' other.py --epochs 4'), {
+        path: file.replaceAll('"', ''), prefix: 'python3 -u ', suffix: ' other.py --epochs 4',
+      });
+    }
+  });
+
   test('Drive status requires the exact Drive mount and MyDrive metadata, never a directory listing', async () => {
     const root = 'overlay / overlay rw 0 0\n';
     const drive = 'drive /content/drive fuse.drive rw 0 0\n';
@@ -4997,7 +5027,7 @@ describe('colab worker handlers', () => {
       assert.equal(Buffer.from(f.uploads[0].content, 'base64').toString(), 'print(1)');
       assert.match(f.uploads[0].path, /^content\/orca-[a-f0-9]{16}-my job\.py$/);
       const first = await f.claim(0);
-      assert.deepEqual(first.argv, ['python', '-u', '/' + f.uploads[0].path]);
+      assert.deepEqual(first.argv, ['python', '/' + f.uploads[0].path]);
       await first.report(0);
       await writeFile(file, '');
       assert.deepEqual(await worker.request('colab.scripts.schedule', run), pickAgain);
@@ -5010,7 +5040,7 @@ describe('colab worker handlers', () => {
       await worker.request('colab.bootstrap', { fast: true });
       await f.advance(10_000);
       const scheduled = await f.claim(1);
-      assert.deepEqual(scheduled.argv, ['python', '-u', '/' + f.uploads[1].path]);
+      assert.deepEqual(scheduled.argv, ['python', '/' + f.uploads[1].path]);
       await scheduled.report(0);
       assert.deepEqual(await worker.request('colab.scripts.schedule', run), pickAgain);
       assert.equal(f.uploads.length, 2);
@@ -5030,7 +5060,7 @@ describe('colab worker handlers', () => {
     }
   });
 
-  test('native selection returns the original path only to its panel and rereads edits after restart', async () => {
+  test('native selection repairs a mistyped path, preserves arguments and rereads edits after restart', async () => {
     const root = await mkdtemp(join(tmpdir(), 'orca-picker-'));
     const folder = join(root, '训练 项目');
     const file = join(folder, 'my training.py');
@@ -5045,13 +5075,17 @@ describe('colab worker handlers', () => {
       await writeFile(file, 'print("initial")');
       await writeFile(join(root, 'my training.py'), 'print("wrong file")');
       await worker.request('colab.bootstrap');
+      const previousCommand = '  python3  -u  "my training.pyy" --name="run 2"  ';
+      assert.deepEqual(await worker.request('colab.scripts.schedule', {
+        ...f.remote, source: 'local', startAt: null, command: previousCommand,
+      }), { ok: false, code: 'needs_local_script' });
       const before = worker.posts.length;
       const reply = await worker.request('colab.scripts.pickLocal',
-        { requestId: 'pick-1', command: 'python "my training.py"', lang: 'zh' });
+        { requestId: 'pick-1', command: previousCommand, lang: 'zh' });
       assert.deepEqual(reply, { ok: true });
       await waitForPosts(worker, before + 1);
       const event = worker.posts.find(post => post.event === 'colab.scripts.picked');
-      const command = 'python "' + file + '"';
+      const command = '  python3  -u  "' + file + '" --name="run 2"  ';
       // Orca's test harness assigns this id to the requesting panel instance.
       assert.equal(event?.panel, 'test-panel');
       assert.deepEqual(event?.payload, { requestId: 'pick-1', status: 'selected', command });
@@ -5059,7 +5093,9 @@ describe('colab worker handlers', () => {
       const run = { ...f.remote, source: 'local', startAt: null, release: false, command };
       await worker.request('colab.scripts.schedule', run);
       assert.equal(Buffer.from(f.uploads[0].content, 'base64').toString(), 'print("initial")');
-      await (await f.claim(0)).report(0);
+      const first = await f.claim(0);
+      assert.deepEqual(first.argv, ['python3', '-u', '/' + f.uploads[0].path, '--name=run 2']);
+      await first.report(0);
       await worker.deactivate();
       worker = await f.mount();
       const restored = await worker.request('colab.bootstrap', { fast: true }) as { scriptTasks: { command: string }[] };
@@ -5087,6 +5123,15 @@ describe('colab worker handlers', () => {
     try {
       await worker.request('colab.bootstrap');
       const pick = (requestId: string) => worker.request('colab.scripts.pickLocal', { requestId });
+      for (const command of [
+        'python -c "print(1)"', '/opt/venv/bin/python3 /work/train.py --epochs 4', '/opt/venv/bin/python3',
+        'python3 /tmp/my job.py --epochs 4', 'python -u C:\\My Project\\train.py', '/tmp/my job.py',
+        'python3 /tmp/my.python project/train.py --epochs 4',
+      ]) {
+        assert.deepEqual(await worker.request('colab.scripts.pickLocal', {
+          requestId: 'bad-command', command,
+        }), { ok: false, code: 'invalid_command' }, command);
+      }
       for (const [index, value] of [null, 'train.py', join(tmpdir(), 'test.txt'), join(tmpdir(), 'orca-file-does-not-exist.py')].entries()) {
         const requestId = 'pick-' + index;
         const before = worker.posts.length;
@@ -5115,12 +5160,23 @@ describe('colab worker handlers', () => {
     const root = await mkdtemp(join(tmpdir(), 'orca-picker-'));
     const fileName = '本地 训练.py';
     const file = join(root, fileName);
-    const f = scriptFixture(0, root);
+    const f = scriptFixture(0, root, async () => { throw new Error('Native picker unavailable'); });
     const worker = await f.mount();
     try {
       await writeFile(file, 'print("wrong file")');
       await worker.request('colab.bootstrap');
-      const run = { ...f.remote, source: 'local', command: 'python "' + fileName + '"', startAt: null, release: false };
+      const before = worker.posts.length;
+      const requestId = 'browser-picker';
+      assert.deepEqual(await worker.request('colab.scripts.pickLocal', {
+        requestId, command: 'python3 "old name.pyy" --name="run 2"',
+      }), { ok: true });
+      await waitForPosts(worker, before + 1);
+      const event = worker.posts.slice(before).find(post => post.event === 'colab.scripts.picked');
+      assert.deepEqual(event?.payload, {
+        requestId, status: 'unavailable', commandParts: { prefix: 'python3 ', suffix: ' --name="run 2"' },
+      });
+      const run = { ...f.remote, source: 'local', command: 'python3 "' + fileName + '" --name="run 2"',
+        startAt: null, release: false };
       const content = Buffer.from('print("chosen file")').toString('base64');
       const invalidSelections: Array<Record<string, string>> = [
         {}, { fileName }, { content }, { fileName, content: '' },
@@ -5139,7 +5195,7 @@ describe('colab worker handlers', () => {
       assert.ok(f.uploads[0].path.endsWith('-' + fileName));
       assert.equal(JSON.stringify(result).includes(content), false);
       const script = await f.claim(0);
-      assert.deepEqual(script.argv, ['python', '-u', '/' + f.uploads[0].path]);
+      assert.deepEqual(script.argv, ['python3', '/' + f.uploads[0].path, '--name=run 2']);
       await script.report(0);
       assert.equal(f.commands.length, 1);
     } finally {
@@ -5196,7 +5252,7 @@ describe('colab worker handlers', () => {
       assert.equal(/script-proxy-secret|test_drive\.py/.test(f.sent[0].text), false);
       const second = await f.claim(1);
       assert.match(second.wsUrl, /^wss:\/\/8080-m-other\./);
-      assert.equal(second.argv[2], '/content/drive/MyDrive/test_drive.py');
+      assert.deepEqual(second.argv, ['python', '/content/drive/MyDrive/test_drive.py']);
       await second.report(0);
       f.live.delete('tty-1');
       await worker.request('colab.scripts.schedule', run);
@@ -5309,7 +5365,7 @@ describe('colab worker handlers', () => {
         assert.equal(f.terminals.length, 1);
         const { argv, report } = await f.claim(i);
         const path = i === 2 ? '/' + f.uploads[0].path : job.command.slice('python '.length);
-        assert.deepEqual(argv, ['python', '-u', path]);
+        assert.deepEqual(argv, ['python', path]);
         assert.deepEqual(f.released, []);
         await report(0);
       }
@@ -5477,7 +5533,7 @@ describe('colab worker handlers', () => {
       assert.equal(f.terminals.length, 1);
       assert.equal(f.terminals[0].includes('my job.py'), false);
       const { argv, base, ticket, report } = await f.claim(0);
-      assert.deepEqual(argv, ['python', '-u', '/' + f.uploads[0].path, 'x; echo $HOME']);
+      assert.deepEqual(argv, ['python', '/' + f.uploads[0].path, 'x; echo $HOME']);
       assert.equal((await worker.request('colab.scripts.cancel', { id: 'one' }) as { ok: boolean }).ok, false);
       const replay = await fetch(base + '/claim', { method: 'POST', body: JSON.stringify({ ticket }) });
       assert.equal(replay.status, 404);
@@ -5509,7 +5565,7 @@ describe('colab worker handlers', () => {
       }
       await f.advance(10_000);
       const first = await f.claim(0);
-      assert.deepEqual(first.argv, ['python', '-u', '/content/train.py']);
+      assert.deepEqual(first.argv, ['python', '/content/train.py']);
       await first.report(0);
       assert.deepEqual(f.released, []);
       await f.advance(11_000);
@@ -5558,11 +5614,11 @@ describe('colab worker handlers', () => {
       assert.equal(f.terminals.length, 1);
       const first = await f.claim(0);
       assert.match(first.wsUrl, /^wss:\/\/8080-m-python\./);
-      assert.deepEqual(first.argv, ['python', '-u', '/' + f.uploads[0].path, '--epochs', '100']);
+      assert.deepEqual(first.argv, ['python', '/' + f.uploads[0].path, '--epochs', '100']);
       await f.advance(20_000);
       const second = await f.claim(1);
       assert.match(second.wsUrl, /^wss:\/\/8080-m-other\./);
-      assert.deepEqual(second.argv, ['python', '-u', '/content/train.py', '--name=run 2']);
+      assert.deepEqual(second.argv, ['python', '/content/train.py', '--name=run 2']);
       await second.report(0);
       assert.deepEqual(f.released, ['m-other']);
       await first.report(0);
@@ -6579,7 +6635,8 @@ describe('colab worker handlers', () => {
               if (postMode === 'consent') {
                 return xssiJson({ success: false, unauthorized_redirect_uri: consentUrl });
               }
-              return xssiJson({ success: true });
+              // Some Drive responses have a non-XSSI status line before the JSON.
+              return dryRun ? xssiJson({ success: true }) : new Response('status\n{"success":true}');
             }
             if (url.endsWith('/api/kernels') && method === 'GET') {
               return new Response(JSON.stringify(kernelListEmpty ? [] : [{ id: 'k-drive-1', name: 'python3', execution_state: 'idle' }]), {
