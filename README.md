@@ -1,6 +1,6 @@
 # orca-colab-plugin
 
-**English** · **[简体中文](./README.zh-CN.md)** · **[CLI comparison (中文)](./docs/cli-comparison.md)**
+**English** · **[简体中文](./README.zh-CN.md)**
 
 [![Orca 1.4.291+](https://img.shields.io/badge/Orca-%3E%3D1.4.291-blue.svg)](https://github.com/stablyai/orca)
 [![MIT License](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
