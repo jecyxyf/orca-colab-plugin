@@ -1540,6 +1540,7 @@ describe('colab worker handlers', () => {
         settings: Record<string, unknown>;
       };
       assert.equal(initialBoot.settings.hw, 'L4');
+      assert.equal(initialBoot.settings.highRam, false);
       assert.equal(initialBoot.settings.allowSpecMismatch, false);
       assert.equal('allowedGpus' in initialBoot.settings, false);
       assert.equal('cuCap' in initialBoot.settings, false);
@@ -4532,7 +4533,7 @@ describe('colab worker handlers', () => {
       expiresAt: now + 3_600_000,
       storage: stored === undefined ? {} : { 'colab.scheduledAutoApply.v1': stored },
     });
-    type Pending = { nbh: string; signal: AbortSignal; reply: (response: Response) => void };
+    type Pending = { nbh: string; shape: string | null; signal: AbortSignal; reply: (response: Response) => void };
     const posts: Pending[] = [];
     const checks: Pending[] = [];
     const releases: string[] = [], releaseChecks: Pending[] = [];
@@ -4545,7 +4546,9 @@ describe('colab worker handlers', () => {
       const url = new URL(input instanceof Request ? input.url : String(input));
       // Deliberately let replies arrive after cancellation to test stale-result guards.
       const hold = (requests: Pending[]) => new Promise<Response>(reply => {
-        requests.push({ nbh: url.searchParams.get('nbh') ?? '', signal: init!.signal!, reply });
+        requests.push({
+          nbh: url.searchParams.get('nbh') ?? '', shape: url.searchParams.get('shape'), signal: init!.signal!, reply,
+        });
       });
       if (url.pathname.endsWith('/assign')) {
         if (init?.method === 'POST') return hold(posts);
@@ -4580,7 +4583,7 @@ describe('colab worker handlers', () => {
     const settle = () => new Promise<void>(resolve => setImmediate(resolve));
     const start = async (startAt: number | null = null) => {
       const res = await worker.request('colab.schedule.autoApply.start', {
-        hw: 'T4', highRam: false, intervalSec: 10, maxAttempts, startAt,
+        hw: 'T4', intervalSec: 10, maxAttempts, startAt,
       }) as { ok: boolean };
       await settle();
       return res.ok;
@@ -4719,6 +4722,27 @@ describe('colab worker handlers', () => {
         assert.equal(state.scheduleNotice?.released, !taken);
       } finally { await f.close(); }
     }
+  });
+
+  test('high RAM defaults off for immediate and scheduled starts and stays on after an explicit choice', async () => {
+    const f = await applyFixture();
+    try {
+      assert.equal(autoApplySnapshot(null).highRam, false);
+      assert.equal(await f.start(), true);
+      assert.equal(f.posts[0].shape, null);
+      await f.stop();
+
+      assert.equal(await f.start(f.now + 10_000), true);
+      await f.worker.request('colab.settings.save', { highRam: true });
+      await f.restart();
+      await f.tick(10_000);
+      assert.equal(f.posts[1].shape, null, 'the queued request keeps its original setting');
+      await f.stop();
+
+      assert.equal(await f.start(), true);
+      assert.equal(f.posts[2].shape, 'hm');
+      await f.stop();
+    } finally { await f.close(); }
   });
 
   test('one Start sends one assignment, rejects duplicate starts and stops on success', async () => {

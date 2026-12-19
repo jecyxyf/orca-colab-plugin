@@ -1834,7 +1834,7 @@
                   <span class="switch-title" id="opt-highram-label" data-i18n="opt-highram">High-RAM Runtime</span>
                   <span class="switch-desc" id="highram-limit" hidden></span>
                 </div>
-                <button class="switch" id="sw-highram" type="button" role="switch" aria-checked="true" aria-labelledby="opt-highram-label"></button>
+                <button class="switch" id="sw-highram" type="button" role="switch" aria-checked="false" aria-labelledby="opt-highram-label"></button>
               </div>
               <div class="switch-row" id="row-allow-mismatch">
                 <div class="switch-text">
@@ -2259,7 +2259,7 @@
           active: false,
           phase: 'idle', // 'idle' | 'scheduled' | 'requesting' | 'waiting'
           hw: 'T4',
-          highRam: true,
+          highRam: false,
           allowSpecMismatch: false,
           attempt: 0,
           maxAttempts: AUTO_APPLY_DEFAULT_MAX_ATTEMPTS,
@@ -2271,7 +2271,7 @@
         scheduledReleases: Object.create(null),
         releaseAtDraftById: Object.create(null),
         hw: 'T4',
-        highRam: true,
+        highRam: false,
         allowSpecMismatch: false,
         mountDrive: true,
         pingMs: hasWorkerBridge ? null : 142,
