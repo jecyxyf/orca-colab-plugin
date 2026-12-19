@@ -30,7 +30,8 @@ description: 准备或发布 orca-colab-plugin。核对版本、双语 README、
 
 | 目录 | 运行必需文件与许可 |
 |---|---|
-| 根目录 | `orca-plugin.json`、`package.json`、`LICENSE`、`assets/icon.png` |
+| 根目录 | `orca-plugin.json`、`package.json`、`LICENSE` |
+| `assets/` | `icon.png`、`panel-logo.png` |
 | `src/` | `{worker,auto-apply,colab-oauth,colab-runtime,colab-session,loopback,schedule-storage,script-picker}.ts`、`{locales,terminal-client}.mjs`、`panel.html`、`tps-logo.png` |
 | `src/locales/` | 只取 `src/locales.mjs` 中语言表对应的 `<语言>.json` 和 `flags/<国家>.png` |
 | `skills/colab-skill/` | `deploy.mjs`、`SKILL.md`、`scripts/colab.mjs`、`src/workdir.ts` |

@@ -118,7 +118,8 @@ orca plugin install jecyxyf/orca-colab-plugin@v0.0.4
 
 ### v0.0.4
 
-- Added an original cloud and terminal icon to the sidebar, panel and directory images. The listing and guides now identify the plugin as an unofficial community project.
+- The panel and plugin directory now use an original orca logo. Look for the cloud icon on the sidebar tab.
+- The plugin description and installation guides now make clear that this is an unofficial community project with no affiliation with Google.
 - When the terminal list is incomplete, the plugin no longer tries to read terminal output to find a previous session. If it cannot find a matching tab, it opens a new one.
 
 ### v0.0.3
