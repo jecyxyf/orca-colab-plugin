@@ -17,6 +17,7 @@ description: 准备或发布 orca-colab-plugin。核对版本、双语 README、
 
 - 按实际变化同步 `README.md` 和 `README.zh-CN.md`，保留项目描述、界面预览、功能描述、支持的 Harness、原理描述、安装指南、版本更新七章。核对清单简介、主页和配图。
 - 用真实面板和示例数据更新 `assets/readme/{en,zh-CN}/` 对应截图，隐藏真实账号、容器和凭据。PNG 原图 1080×1776，Sharp 压缩级别 9。WebP 缩略图 540×888，质量 92，effort 5。检查两种语言、宽窄屏、缩略图及原图链接。
+- 参照 TPS 更新 `assets/<version>/` 商店封面 800×500 和三张截图 1280×800。JPG 质量 82，4:4:4，mozjpeg。同步清单引用，核对双语 README 的[目录链接](https://api.onorca.dev/plugins/jecyxyf/orca-colab-plugin)，未收录时勿宣称已上架。
 
 ## 精简发布包
 
@@ -27,14 +28,14 @@ description: 准备或发布 orca-colab-plugin。核对版本、双语 README、
 | 目录 | 运行必需文件与许可 |
 |---|---|
 | 根目录 | `orca-plugin.json`、`package.json`、`LICENSE`、`assets/icon.png` |
-| `src/` | `{worker,auto-apply,colab-oauth,colab-runtime,colab-session,loopback,schedule-storage}.ts`、`{locales,terminal-client}.mjs`、`panel.html`、`tps-logo.png` |
+| `src/` | `{worker,auto-apply,colab-oauth,colab-runtime,colab-session,loopback,schedule-storage,script-picker}.ts`、`{locales,terminal-client}.mjs`、`panel.html`、`tps-logo.png` |
 | `src/locales/` | 只取 `src/locales.mjs` 中语言表对应的 `<语言>.json` 和 `flags/<国家>.png` |
 | `skills/colab-skill/` | `deploy.mjs`、`SKILL.md`、`scripts/colab.mjs`、`src/workdir.ts` |
-| `vendor/rfd/` | `LICENSE`、`package.json`、`index.js`、`index.{linux-x64-gnu,darwin-x64,win32-x64-msvc}.node` |
+| `assets/<version>/` | 仅清单引用的封面及截图，不含旧版配图 |
 
-- 缺项、多项或含测试、类型声明、构建源码时停止。解压后检查后台、终端、语言、文件选择器及技能部署。测试文件仅放在临时副本中。
+- 缺项、多项或含原生模块、可执行二进制、压缩包、测试、类型声明、构建源码时停止。解压后检查后台、终端、语言、文件选择器及技能部署。测试文件仅放在临时副本中。
 - 用 `git ls-tree -r -l release` 核对清单、文件数、总字节和最大文件。排除 `references/` 子模块、符号链接、开发技能和 README 截图。`export-ignore` 不改变 Git 文件树。
-- 逐项比较保留文件与已测提交的内容和权限。在精简提交目录运行 `orca plugin validate . --json` 和 `orca plugin release-entry . --json`，核对版本、提交和哈希。仓库已有 `orca-catalog.json` 时追加记录，保留旧版并校验目录。
+- 逐项比较保留文件与已测提交的内容和权限。在精简提交目录运行 `orca plugin validate . --json` 和 `orca plugin release-entry . --json`，核对版本、提交和哈希。将结果及更新说明写入 `main` 的 `orca-catalog.json`，来源指向 `release`，保留旧版。运行 `orca plugin validate orca-catalog.json`，通过后提交并推送目录。目录不进入发布包。
 
 ## 正式发布与核对
 

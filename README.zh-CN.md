@@ -1,6 +1,6 @@
 # orca-colab-plugin
 
-**[English](./README.md)** · **简体中文**
+**[English](./README.md)** · **简体中文** · **[Orca 插件目录](https://api.onorca.dev/plugins/jecyxyf/orca-colab-plugin)**
 
 [![Orca 1.4.291+](https://img.shields.io/badge/Orca-%3E%3D1.4.291-blue.svg)](https://github.com/stablyai/orca)
 [![MIT 许可](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
@@ -61,6 +61,8 @@
 - **本地脚本**　例如 `python "/home/demo/my job.py" --epochs 3`。插件只上传所选脚本的副本。
 - **远程脚本**　例如 `python3 -u /content/demo/train.py`。直接使用容器里的文件，脚本的相对路径从 `/content` 开始。
 
+点击电脑图标选择本地脚本。Linux 使用 Zenity，macOS 使用系统文件对话框，Windows 通过 PowerShell 打开系统文件对话框。如果面板只能获取文件名，输入完整路径后，下次打开面板就能复用脚本。
+
 插件保留输入的 `python` 或 `python3`、`-u` 和脚本参数。路径含空格时加引号。远端进程在脚本所在目录启动。若依赖同目录的模块或数据，请先把项目文件上传到容器，再运行远程脚本。
 
 - 可并行运行多个脚本，在终端查看输出。导入或导出 JSON 可复用配置，导入后需要手动启动任务。点击 **移除任务** 会保留脚本文件。
@@ -96,17 +98,26 @@
 
 **环境要求**　Orca 1.4.291 或更新版本，以及可使用 Colab 的 Google 账号。使用终端或运行脚本时，本地工作区需要能执行 Node.js 22+。Harness 技能需要 Node.js 22.18+，Linux 还需要 `secret-tool` 和已解锁的系统密钥库。
 
+**Orca 插件目录**　[查看 Colab Plugin 条目及收录状态](https://api.onorca.dev/plugins/jecyxyf/orca-colab-plugin)。收录后，可在 **设置 → 插件** 中搜索 **Colab Plugin**，选择发布者为 **jecyxyf** 的插件安装。
+
+**从 GitHub 安装**
+
 1. 打开[最新正式版](https://github.com/jecyxyf/orca-colab-plugin/releases/latest)，在 **Assets** 中下载 **Source code (zip)**，解压并找到包含 `orca-plugin.json` 的目录。
 2. 在 **Orca → 设置 → 插件 → 开发目录** 中添加该目录，核对权限并启用。开发目录会跟随本地文件变化重新加载，请使用可信源码。
-3. 打开本地工作区，在右侧栏选择 **orca-colab-plugin**，点击 **登录 Google**，在浏览器中完成授权。返回面板，确认能看到算力余额和容器列表。
+3. 打开本地工作区，在右侧栏选择 **Colab Plugin**，点击 **登录 Google**，在浏览器中完成授权。返回面板，确认能看到算力余额和容器列表。
 
-也可以用 Orca 命令行从 GitHub 直接安装 [v0.0.2](https://github.com/jecyxyf/orca-colab-plugin/releases/tag/v0.0.2)。核对所需权限后，按终端给出的授权命令继续。
+也可以用 Orca 命令行从 GitHub 直接安装 [v0.0.3](https://github.com/jecyxyf/orca-colab-plugin/releases/tag/v0.0.3)。核对所需权限后，按终端给出的授权命令继续。
 
 ```sh
-orca plugin install jecyxyf/orca-colab-plugin@v0.0.2
+orca plugin install jecyxyf/orca-colab-plugin@v0.0.3
 ```
 
 ## 7. 版本更新
+
+### v0.0.3
+
+- 本地脚本改用系统文件对话框，换选脚本时保留 Python 命令和参数。安装包已移除原生文件选择模块。
+- 新增商店封面和三张截图。Orca 中的显示名称改为 **Colab Plugin**，插件 ID 不变。
 
 ### v0.0.2（首个正式版）
 
@@ -116,4 +127,4 @@ orca plugin install jecyxyf/orca-colab-plugin@v0.0.2
 - 点击顶部插件名可打开本项目仓库，点击 TPS 图标可打开 TPS 仓库。
 - 发布包只包含运行文件和许可证。完整源码、测试和文档保留在 [main 分支](https://github.com/jecyxyf/orca-colab-plugin/tree/main)。
 
-[MIT 许可](./LICENSE) · [文件选择器许可](./vendor/rfd/LICENSE)
+[MIT 许可](./LICENSE)
