@@ -18,8 +18,8 @@
       "releases": [
         {
           "version": "0.0.4",
-          "commit": "ac84188bb849dc98e6e13e8fb5ff426f23f42ca9",
-          "contentHash": "35d9e1b8ff8481ba87dd881e3a45296a33f76190769cc451c9bc2c5b8a02482e",
+          "commit": "a8a13e4de41250b57bd15e37257d52b4b4b8885a",
+          "contentHash": "ab1ed73c60188f22c6d0e2715b7efbfd84ad110e9fbe52a3523020168ed80436",
           "execution": "trusted-worker",
           "minimumOrca": "1.4.291",
           "name": "Colab Plugin",
@@ -48,14 +48,14 @@
             "icon": {
               "path": "assets/icon.png",
               "alt": "Colab Plugin",
-              "sha256": "41f2619a99eba0d5318429308607e82e79eba9ee70274f5d81a83dfe5ea8af6a",
+              "sha256": "af63c321b9f079e6e077431cb91b49b5d73e43bb84831b424e46778c3fc91e91",
               "width": 600,
               "height": 600
             },
             "cover": {
               "path": "assets/0.0.4/cover.jpg",
               "alt": "Colab Plugin v0.0.4 showing GPU selection, a running T4 and two Python scripts in the Orca sidebar",
-              "sha256": "ea6fc7b1c28fb07626ec9e7d3454fd2516b5fed8e1086c606c1d8d71fa97bf63",
+              "sha256": "a64fda5813c4a87d213146aae71b534201c15106377a3c5f7d1404e480cc61fd",
               "width": 800,
               "height": 500
             },
@@ -63,27 +63,27 @@
               {
                 "path": "assets/0.0.4/request.jpg",
                 "alt": "Request a T4 GPU with a retry interval, a maximum number of attempts and an optional start time",
-                "sha256": "75e2f79704633cff3f53b64e031c081a7f13bc7f7497124436d5d66502d812df",
+                "sha256": "0bc0b506a186ae82ad7e72b1d29a1f2d29edfc3f405945293e910634bbaebc8a",
                 "width": 1280,
                 "height": 800
               },
               {
                 "path": "assets/0.0.4/runtime.jpg",
                 "alt": "An active T4 runtime with memory, disk and GPU meters, Drive mounted and a working directory for a coding agent",
-                "sha256": "b32f5dfbe7a08874df2effd6b2690d5a0dc146395d6eaf6dd966c2572e4e9170",
+                "sha256": "1ddbc0fc4a71fcc5794bf7a8cd261f95a28159698054e5d4dfe42475964a47ad",
                 "width": 1280,
                 "height": 800
               },
               {
                 "path": "assets/0.0.4/scripts.jpg",
                 "alt": "A remote training script runs while a local evaluation script waits for its scheduled start",
-                "sha256": "29eedd1c2b58128b5dd29b65aebd4c14dc1bf5198783b2d52b7b580616e8e072",
+                "sha256": "d516a1506506401fbea6827ba23e39959403d909a8755ffac6207a887218995d",
                 "width": 1280,
                 "height": 800
               }
             ]
           },
-          "changelog": "Introduced an original cloud and terminal icon and clarified that this is an unofficial community plugin. Removed the terminal output check when Orca returns a partial list of tabs."
+          "changelog": "The panel and listing now use original orca artwork. The sidebar tab uses a cloud icon. The description clarifies that this is an unofficial community plugin. The plugin no longer reads terminal output when the tab list is incomplete."
         },
         {
           "version": "0.0.3",
