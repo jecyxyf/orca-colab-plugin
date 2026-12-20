@@ -8,6 +8,7 @@
   "err-runtimes-title": "Gagal memuat runtime",
   "err-metrics-title": "Metrik runtime tidak tersedia",
   "err-desc": "Gagal menghubungi layanan Colab. Periksa koneksi jaringan dan coba lagi.",
+  "open-colab-panel": "Buka panel Colab di bilah sisi untuk melanjutkan.",
   "auth-loading": "Memuat…",
   "err-dismiss": "Tutup",
   "btn-check": "Periksa",

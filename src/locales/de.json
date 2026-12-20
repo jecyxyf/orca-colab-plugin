@@ -8,6 +8,7 @@
   "err-runtimes-title": "Runtimes konnten nicht geladen werden",
   "err-metrics-title": "Messwerte der Runtime nicht verfügbar",
   "err-desc": "Keine Verbindung zu Colab. Prüfen Sie die Netzwerkverbindung und versuchen Sie es erneut.",
+  "open-colab-panel": "Öffne zum Fortfahren das Colab-Panel in der Seitenleiste.",
   "auth-loading": "Laden…",
   "err-dismiss": "Schließen",
   "btn-check": "Prüfen",

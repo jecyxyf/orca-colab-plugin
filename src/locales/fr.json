@@ -8,6 +8,7 @@
   "err-runtimes-title": "Impossible de charger les environnements d’exécution",
   "err-metrics-title": "Mesures de l’environnement indisponibles",
   "err-desc": "Échec de la connexion au service Colab. Vérifiez votre connexion réseau et réessayez.",
+  "open-colab-panel": "Ouvrez le panneau Colab dans la barre latérale pour continuer.",
   "auth-loading": "Chargement…",
   "err-dismiss": "Fermer",
   "btn-check": "Vérifier",

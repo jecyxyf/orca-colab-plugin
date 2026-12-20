@@ -37,6 +37,19 @@ Click a card heading to expand or collapse it. The screenshots show sample data.
 
 ## 3. Features
 
+Open a workspace and search for **Colab** in Orca’s command palette. The plugin uses the Orca CLI to show its panel. If the CLI is unavailable, open the Colab panel in the right sidebar when prompted.
+
+| Command | What it opens |
+| --- | --- |
+| Request Colab Runtime | Hardware, retry and start time settings. Click **Start** to request a runtime. |
+| Open Colab Terminal | A new or existing terminal for the selected runtime. |
+| Manage Colab Files | The runtime’s file browser, where you can transfer and edit files. |
+| Schedule Python Scripts on Colab | A choice of local or remote scripts. Set the time and click **Run** to schedule a job. |
+| Monitor Colab Resources | A refreshed view of active runtimes with memory, disk and available GPU metrics. |
+| Connect Coding Agent to Colab | The working directory field and a button to copy connection instructions for your agent. |
+
+If several runtimes are active, you choose one before opening a terminal, browsing files or connecting a coding agent.
+
 ### 3.1 Request a runtime
 
 1. Sign in with Google and check your compute unit (CU) balance. Choose a CPU, GPU or TPU. Some configurations offer a high-RAM option.

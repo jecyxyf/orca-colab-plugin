@@ -8,6 +8,7 @@
   "err-runtimes-title": "Failed to load runtimes",
   "err-metrics-title": "Runtime metrics warning",
   "err-desc": "Could not connect to Colab. Check your network connection and try again.",
+  "open-colab-panel": "Open the Colab panel in the sidebar to continue.",
   "auth-loading": "Loading…",
   "err-dismiss": "Dismiss",
   "btn-check": "Check",

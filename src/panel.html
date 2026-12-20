@@ -1608,6 +1608,7 @@
     .files-question:not([open]) { display: none; }
     .files-question::backdrop { background: rgb(0 0 0 / 48%); }
     .files-question .files-editor-head { flex-wrap: wrap; justify-content: flex-end; }
+    #command-runtime .btn { flex-shrink: 0; }
     .files-loading-meta.is-error, #files-editor-notice { color: var(--danger); }
 
     .files-loading-view {
@@ -2304,7 +2305,7 @@
       let runtimeListPollTimer = null;
       let resourcesInFlight = false;
       let drivePollIds = null;
-      let runtimesListInFlight = false;
+      let runtimesListInFlight = null;
       let pendingRuntimesRefresh = null;
       let isRenderingContainers = false;
       let pendingContainersRender = false;
@@ -4332,23 +4333,28 @@
         }
       }
 
-      async function refreshRuntimes(options = {}) {
-        const includeResources = Boolean(options?.includeResources);
+      function refreshRuntimes(options = {}) {
         const periodic = Boolean(options?.periodic);
         if (!hasWorkerBridge || !isSignedIn()) return;
         if (periodic && hasActiveRuntimeMutation()) return;
         if (runtimesListInFlight) {
           if (options?.queueIfInFlight) {
             pendingRuntimesRefresh = {
-              includeResources: Boolean(pendingRuntimesRefresh?.includeResources || includeResources)
+              includeResources: Boolean(pendingRuntimesRefresh?.includeResources || options.includeResources)
             };
           }
-          return;
+          return runtimesListInFlight;
         }
+        runtimesListInFlight = loadRuntimeList(options);
+        return runtimesListInFlight;
+      }
+
+      async function loadRuntimeList(options) {
+        const includeResources = Boolean(options.includeResources);
         const epoch = authSessionEpoch;
         const mutEpoch = runtimeMutationEpoch;
         let stale = false;
-        runtimesListInFlight = true;
+        let loaded = false;
         state.runtimesLoading = true;
         renderRefreshButton();
         try {
@@ -4380,6 +4386,7 @@
             } else {
               state.runtimesError = null;
               syncRuntimes(Array.isArray(res?.runtimes) ? res.runtimes : []);
+              loaded = true;
             }
           }
         } catch (err) {
@@ -4389,7 +4396,7 @@
             setRuntimesError(formatRequestError(err), options.manual);
           }
         } finally {
-          runtimesListInFlight = false;
+          runtimesListInFlight = null;
           state.runtimesLoading = false;
           if (epoch === authSessionEpoch) {
             renderRefreshButton();
@@ -4405,15 +4412,16 @@
         if (pendingRuntimesRefresh && epoch === authSessionEpoch && isSignedIn()) {
           const nextRefresh = pendingRuntimesRefresh;
           pendingRuntimesRefresh = null;
-          void refreshRuntimes(nextRefresh);
-          return;
+          return refreshRuntimes(nextRefresh);
         }
         if (!stale && includeResources && epoch === authSessionEpoch && mutEpoch === runtimeMutationEpoch && isSignedIn() && state.containers.length > 0 && isVisible()) {
           await refreshResources();
         }
+        return loaded && epoch === authSessionEpoch && mutEpoch === runtimeMutationEpoch;
       }
 
       function resetRuntimeState() {
+        $('command-runtime')?.close();
         manualHarnessPrompt = null;
         harnessDirs.clear();
         authSessionEpoch += 1;
@@ -5925,8 +5933,8 @@
         renderAutoApplyControls(getDisplayHardware());
       });
 
-      bindCardToggle('btn-toggle-containers', 'colab.containersExpanded');
-      bindCardToggle('btn-toggle-active-containers', 'colab.activeContainersExpanded');
+      const setRequestExpanded = bindCardToggle('btn-toggle-containers', 'colab.containersExpanded');
+      const setActiveExpanded = bindCardToggle('btn-toggle-active-containers', 'colab.activeContainersExpanded');
       const setScriptsExpanded = bindCardToggle('btn-toggle-scripts', 'colab.scriptsExpanded', () => setScriptMenu(false));
 
       // Switches
@@ -6603,6 +6611,84 @@
         } catch { showError(t('script-invalid-json')); }
       };
 
+      // Palette commands reuse the panel controls, including their busy and permission checks.
+      let commandRevision = 0;
+      function revealControl(control) {
+        control?.scrollIntoView({ block: 'center', inline: 'nearest' });
+        control?.focus({ preventScroll: true });
+      }
+
+      function chooseRuntime(label) {
+        if (state.containers.length === 1) return state.containers[0].id;
+        const dialog = createEl('dialog', 'sheet files-question');
+        dialog.id = 'command-runtime';
+        dialog.setAttribute('aria-label', label);
+        dialog.append(createEl('h3', 'sheet-title', label), createEl('div', '', t('script-select')));
+        for (const { id, hwName } of state.containers) {
+          const name = getRuntimeDisplayName(id);
+          const btn = createEl('button', 'btn btn-secondary', [hwName, name !== id && name, id].filter(Boolean).join(' · '));
+          btn.onclick = () => dialog.close(id);
+          dialog.append(btn);
+        }
+        const cancel = createEl('button', 'btn btn-secondary', t('btn-cancel'));
+        cancel.onclick = () => dialog.close();
+        dialog.append(cancel);
+        document.body.append(dialog);
+        return new Promise(resolve => {
+          dialog.onclose = () => {
+            dialog.remove();
+            resolve(dialog.returnValue);
+          };
+          dialog.showModal();
+        });
+      }
+
+      async function takePanelCommand() {
+        const command = await orca.plugin.request('colab.command.take');
+        if (!command) return;
+        const revision = ++commandRevision;
+        const epoch = authSessionEpoch;
+        const current = () => revision === commandRevision && epoch === authSessionEpoch && isSignedIn();
+        $('command-runtime')?.close();
+        if (!isSignedIn()) {
+          revealControl($('btn-signin'));
+          return showToast(t('login-required'));
+        }
+        switchPanelTab(CONTAINERS_TAB_ID);
+        if (command === 'colab.requestRuntime') {
+          setRequestExpanded(true);
+          return revealControl($('hw-grid').querySelector('[aria-pressed="true"]') || $('btn-toggle-containers'));
+        }
+        if (command === 'colab.scheduleScript') {
+          setScriptsExpanded(true);
+          setScriptMenu(true);
+          return revealControl($('script-local'));
+        }
+
+        setActiveExpanded(true);
+        revealControl($('btn-refresh-runtimes'));
+        const loaded = await refreshRuntimes({ manual: true });
+        if (!current() || !loaded) return;
+        if (!state.containers.length) return showToast(t('script-no-runtime'));
+        if (command === 'colab.monitorResources') return refreshResources();
+
+        const actions = {
+          'colab.openTerminal': ['open-colab', 'btn-open-colab'],
+          'colab.manageFiles': ['open-files', 'btn-files'],
+          'colab.connectAgent': ['harness-cwd', 'btn-harness'],
+        };
+        if (!Object.hasOwn(actions, command)) return;
+        const [action, label] = actions[command];
+        const id = await chooseRuntime(t(label));
+        if (!id || !current()) return;
+        const card = [...$('active-container-list').children].find(el => el.dataset.containerId === id);
+        const control = card?.querySelector('[data-action="' + action + '"]');
+        if (!control) return showError(t('script-offline'));
+        if (control.disabled) return showError(t('job-busy'));
+        if (action === 'harness-cwd') return revealControl(control);
+        control.click();
+      }
+
       let hydratedFromCache = false;
 
       function applySignedInData(data) {
@@ -6663,6 +6749,9 @@
         }
 
         await restorePanelSession();
+        const receive = () => takePanelCommand().catch(error => showError(formatRequestError(error)));
+        orca.plugin.on?.('colab.command.ready', receive);
+        await receive();
       }
 
       async function restorePanelSession(saved) {

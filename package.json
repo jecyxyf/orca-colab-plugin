@@ -1,7 +1,7 @@
 {
   "name": "orca-colab-plugin",
   "version": "0.0.5",
-  "description": "This unofficial community plugin for Google Colab is not affiliated with or endorsed by Google. Choose a GPU or TPU, schedule Python scripts, monitor usage and manage remote files from Orca.",
+  "description": "Request a Google Colab GPU or TPU in Orca with automatic retries. Run or schedule Python scripts, watch terminal output, track GPU usage and compute units, mount Drive, transfer files, and connect your coding agent. This unofficial community plugin is not affiliated with or endorsed by Google.",
   "private": true,
   "type": "module",
   "author": {

@@ -8,6 +8,7 @@
   "err-runtimes-title": "Impossibile caricare i runtime",
   "err-metrics-title": "Metriche del runtime non disponibili",
   "err-desc": "Impossibile raggiungere il servizio Colab. Verifica la connessione di rete e riprova.",
+  "open-colab-panel": "Per continuare, apri il pannello Colab nella barra laterale.",
   "auth-loading": "Caricamento in corso…",
   "err-dismiss": "Chiudi",
   "btn-check": "Verifica",

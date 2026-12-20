@@ -1326,6 +1326,67 @@ describe('colab-runtime helpers', () => {
 });
 
 describe('colab worker handlers', () => {
+  test('every declared command navigates once without starting a Colab request', async () => {
+    const manifest = JSON.parse(await readFile(new URL('../orca-plugin.json', import.meta.url), 'utf8'));
+    const commands = manifest.contributes.commands.map(({ id }: { id: string }) => id);
+    assert.deepEqual(commands, [
+      'colab.requestRuntime', 'colab.openTerminal', 'colab.manageFiles',
+      'colab.scheduleScript', 'colab.monitorResources', 'colab.connectAgent',
+    ]);
+    let opens = 0;
+    let requests = 0;
+    const worker = await mountWorker({
+      default: createWorkerRuntime({
+        openPanel: async signal => { assert.equal(signal.aborted, false); opens++; },
+        fetchFn: async () => { requests++; throw new Error('Unexpected network request'); },
+      }), deactivate,
+    }, { host: mockHost() });
+    const take = (panel = 'colab') => worker.request('colab.command.take', undefined, { panel });
+    try {
+      assert.equal(await take(), null);
+      for (const id of commands) {
+        await worker.command(id, { id: 'ignored', run: true });
+        assert.equal(worker.posts.at(-1)?.event, 'colab.command.ready');
+        assert.equal(await take('other'), null);
+        assert.equal(await take(), id);
+        assert.equal(await take(), null);
+      }
+      assert.equal(opens, commands.length);
+      assert.equal(requests, 0);
+    } finally { await worker.deactivate(); }
+  });
+
+  test('only the latest command survives a slow panel open and manual navigation expires', async () => {
+    let now = 1_000;
+    let finish!: () => void;
+    let start!: () => void;
+    const started = new Promise<void>(resolve => { start = resolve; });
+    const worker = await mountWorker({
+      default: createWorkerRuntime({
+        nowFn: () => now,
+        openPanel: async () => {
+          if (now !== 1_000) throw new Error('CLI unavailable');
+          start();
+          await new Promise<void>(resolve => { finish = resolve; });
+        },
+      }), deactivate,
+    }, { host: mockHost({ storage: { 'panel-language': 'zh-CN' } }) });
+    const take = () => worker.request('colab.command.take', undefined, { panel: 'colab' });
+    try {
+      const first = worker.command('colab.openTerminal');
+      await started;
+      now++;
+      assert.equal(await worker.command('colab.manageFiles'), '请在侧栏打开 Colab 面板继续。');
+      finish();
+      await first;
+      assert.equal(await take(), 'colab.manageFiles');
+      assert.equal(await take(), null);
+      await worker.command('colab.openTerminal');
+      now += 31_000;
+      assert.equal(await take(), null);
+    } finally { await worker.deactivate(); }
+  });
+
   test('plugin credentials stay in Orca secrets across reload and are independent from CLI logout', async () => {
     const host = makeSignedInHost();
     let raw = String(host.data().secrets['colab.oauth.tokens']);

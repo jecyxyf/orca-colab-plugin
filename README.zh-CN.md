@@ -37,6 +37,19 @@
 
 ## 3. 功能描述
 
+在 Orca 中打开工作区，进入命令面板，搜索 **Colab**。插件会通过 Orca 命令行工具打开面板。如果工具不可用，按提示在右侧栏手动打开 Colab 面板即可。
+
+| 命令 | 功能 |
+| --- | --- |
+| Request Colab Runtime | 选择硬件，设置重试次数和开始时间。点击「开始」后才会申请容器。 |
+| Open Colab Terminal | 打开所选容器的终端，已有终端时直接复用。 |
+| Manage Colab Files | 打开容器的文件目录，上传、下载或编辑文件。 |
+| Schedule Python Scripts on Colab | 选择本地或远端脚本，设置时间，点击「运行」后才会安排任务。 |
+| Monitor Colab Resources | 刷新所有运行中容器的内存、磁盘和可用的 GPU 数据。 |
+| Connect Coding Agent to Colab | 定位到工作目录输入框，方便你设置目录并复制连接提示词给编程助手。 |
+
+如果有多个容器在运行，打开终端、管理文件或连接编程助手时，会先让你选择容器。
+
 ### 3.1 申请容器
 
 1. 登录 Google，查看剩余算力（CU）。按需要选择 CPU、GPU 或 TPU。部分机型可开启高内存模式。

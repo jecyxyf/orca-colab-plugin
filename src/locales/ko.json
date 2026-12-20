@@ -8,6 +8,7 @@
   "err-runtimes-title": "런타임 목록을 불러오지 못했습니다",
   "err-metrics-title": "런타임 사용량을 확인할 수 없습니다",
   "err-desc": "Colab 서비스에 연결할 수 없습니다. 네트워크 연결을 확인하고 다시 시도하세요.",
+  "open-colab-panel": "계속하려면 사이드바에서 Colab 패널을 여세요.",
   "auth-loading": "로딩 중…",
   "err-dismiss": "닫기",
   "btn-check": "확인",

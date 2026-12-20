@@ -8,6 +8,7 @@
   "err-runtimes-title": "Não foi possível carregar os ambientes de execução",
   "err-metrics-title": "Métricas do ambiente indisponíveis",
   "err-desc": "Não foi possível estabelecer ligação ao Colab. Verifique a rede e tente novamente.",
+  "open-colab-panel": "Para continuar, abra o painel do Colab na barra lateral.",
   "auth-loading": "A carregar…",
   "err-dismiss": "Fechar",
   "btn-check": "Verificar",

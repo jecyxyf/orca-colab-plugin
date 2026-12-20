@@ -8,6 +8,7 @@
   "err-runtimes-title": "Falha ao carregar os ambientes de execução",
   "err-metrics-title": "Métricas do ambiente indisponíveis",
   "err-desc": "Falha ao se conectar ao serviço Colab. Verifique a conexão de rede e tente novamente.",
+  "open-colab-panel": "Abra o painel do Colab na barra lateral para continuar.",
   "auth-loading": "Carregando…",
   "err-dismiss": "Fechar",
   "btn-check": "Verificar",

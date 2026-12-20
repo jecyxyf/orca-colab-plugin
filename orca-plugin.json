@@ -4,7 +4,7 @@
   "id": "colab-plugin",
   "name": "Colab Plugin",
   "version": "0.0.5",
-  "description": "This unofficial community plugin for Google Colab is not affiliated with or endorsed by Google. Choose a GPU or TPU, schedule Python scripts, monitor usage and manage remote files from Orca.",
+  "description": "Request a Google Colab GPU or TPU in Orca with automatic retries. Run or schedule Python scripts, watch terminal output, track GPU usage and compute units, mount Drive, transfer files, and connect your coding agent. This unofficial community plugin is not affiliated with or endorsed by Google.",
   "author": {
     "name": "jecyxyf",
     "url": "https://github.com/jecyxyf"
@@ -47,18 +47,50 @@
     "panels": [
       {
         "id": "colab",
-        "title": "Colab Plugin",
+        "title": "Colab · GPUs, Python & Files",
         "icon": "cloud",
         "entry": "src/panel.html",
         "ui": "html",
         "whenHidden": "keep"
       }
     ],
+    "commands": [
+      {
+        "id": "colab.requestRuntime",
+        "title": "Request Colab Runtime",
+        "when": "workspace"
+      },
+      {
+        "id": "colab.openTerminal",
+        "title": "Open Colab Terminal",
+        "when": "workspace"
+      },
+      {
+        "id": "colab.manageFiles",
+        "title": "Manage Colab Files",
+        "when": "workspace"
+      },
+      {
+        "id": "colab.scheduleScript",
+        "title": "Schedule Python Scripts on Colab",
+        "when": "workspace"
+      },
+      {
+        "id": "colab.monitorResources",
+        "title": "Monitor Colab Resources",
+        "when": "workspace"
+      },
+      {
+        "id": "colab.connectAgent",
+        "title": "Connect Coding Agent to Colab",
+        "when": "workspace"
+      }
+    ],
     "statusBarItems": [
       {
         "id": "colab-status",
         "icon": "cloud",
-        "text": ""
+        "text": "Active Colab runtimes"
       }
     ]
   },

@@ -8,6 +8,7 @@
   "err-runtimes-title": "無法取得容器清單",
   "err-metrics-title": "容器監控資料異常",
   "err-desc": "無法連線至 Colab，請檢查網路後再試一次。",
+  "open-colab-panel": "請在側邊欄開啟 Colab 面板以繼續。",
   "auth-loading": "載入中…",
   "err-dismiss": "關閉",
   "btn-check": "檢測",
