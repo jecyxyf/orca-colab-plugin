@@ -1,9 +1,11 @@
+import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { access, constants, lstat, readFile, unlink } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, resolve, sep } from 'node:path';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import type { JsonValue, OrcaWorkerApi } from 'orca/worker';
 import { listenLoopback } from './loopback.ts';
 import { scheduleWriter } from './schedule-storage.ts';
@@ -205,11 +207,34 @@ export type WorkerDeps = {
   clearTimeoutFn?: (handle: TimerHandle) => void;
   terminalClientPath?: string;
   terminalExitDir?: string;
+  openPanel?: (signal: AbortSignal) => Promise<void>;
   pickLocalScript?: (title: string, directory?: string) => Promise<string | null>;
   sessionStore?: (orca: OrcaWorkerApi) => SessionStore;
   installSkill?: (previous: Record<string, unknown>) => Promise<Record<string, string>>;
   WebSocketImpl?: KernelWebSocketCtor;
 };
+
+const PANEL_COMMANDS = [
+  'colab.requestRuntime', 'colab.openTerminal', 'colab.manageFiles',
+  'colab.scheduleScript', 'colab.monitorResources', 'colab.connectAgent',
+] as const;
+
+// panels.post reaches an existing frame but cannot show a closed sidebar.
+// Folder installs use local.*; catalog installs live in <publisher.id>/<hash>/src.
+async function openColabPanel(signal: AbortSignal) {
+  const folder = basename(fileURLToPath(new URL('../../', import.meta.url)));
+  const key = folder === 'jecyxyf.colab-plugin' ? folder : 'local.colab-plugin';
+  const args = ['plugin', 'open', key, '--panel', 'colab', '--environment', 'local', '--json'];
+  const options = { signal, timeout: 4000, windowsHide: true, cwd: homedir() };
+  const run = promisify(execFile);
+  // On Linux "orca" may be the desktop screen reader.
+  try {
+    await run(process.platform === 'linux' ? 'orca-ide' : 'orca', args, options);
+  } catch (err) {
+    if (process.platform !== 'linux' || (err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    await run(resolve(homedir(), '.local/bin/orca-ide'), args, options);
+  }
+}
 
 function roundRateHourly(value: number): number {
   return Math.round(value * 10_000) / 10_000;
@@ -2795,6 +2820,29 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
 
   return async function activate(orca: OrcaWorkerApi) {
     language = await createLocalePreferences(orca.storage);
+    // A cold panel pulls the last command after bootstrap. An already mounted
+    // panel uses the same one-shot read when notified, so it never runs twice.
+    let pending: { command: string; expiresAt: number } | null = null;
+    let commandSeq = 0;
+    orca.panels.handle('colab.command.take', (_, { panel }) => {
+      if (panel.contributionId !== 'colab' || !pending) return null;
+      const request = pending;
+      pending = null;
+      return request.expiresAt > nowFn() ? request.command : null;
+    });
+    for (const command of PANEL_COMMANDS) {
+      orca.commands.register(command, async (_, { signal }) => {
+        const seq = ++commandSeq;
+        pending = null;
+        let message = '';
+        try { await (deps.openPanel ?? openColabPanel)(signal); }
+        catch { message = t('open-colab-panel'); }
+        if (disposed || signal.aborted || seq !== commandSeq) return;
+        pending = { command, expiresAt: nowFn() + 30_000 };
+        orca.panels.post('colab.command.ready');
+        return message;
+      });
+    }
     orca.panels.handle('colab.locale', input => {
       const { code } = asRecord(input);
       if (code === undefined) return language.response(true);

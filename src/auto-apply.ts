@@ -2,7 +2,7 @@ import {
   generateNotebookHash, normalizeTargetAccelerator, type ListedAssignment,
 } from './colab-runtime.ts';
 
-export const DEFAULT_RUNTIME = { hw: 'T4', highRam: true, allowSpecMismatch: false };
+export const DEFAULT_RUNTIME = { hw: 'T4', highRam: false, allowSpecMismatch: false };
 
 export type AutoApplyPhase = 'idle' | 'scheduled' | 'requesting' | 'waiting';
 export type AutoApplyState = {
@@ -81,7 +81,7 @@ export function restoreAutoApply(raw: unknown): AutoApplyTask | null {
     if (obj.active !== true || (phase !== 'scheduled' && phase !== 'waiting')) continue;
     const at = phase === 'scheduled' ? obj.startAt : obj.nextAttemptAt;
     if (typeof at !== 'number' || !Number.isFinite(at) || at <= 0) continue;
-    const state = initialState(obj, { ...DEFAULT_RUNTIME, highRam: false });
+    const state = initialState(obj);
     if (phase === 'scheduled') state.startAt = Math.round(at);
     else {
       state.attempt = clampScheduleInt(obj.attempt, 0, state.maxAttempts, 0);
