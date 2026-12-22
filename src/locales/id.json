@@ -48,7 +48,7 @@
   "label-retry-max": "Maks. percobaan",
   "label-retry-start-at": "Waktu mulai",
   "btn-clear-retry-start-at": "Hapus waktu mulai",
-  "btn-auto-apply": "Mulai",
+  "btn-auto-apply": "Ucapkan harapan",
   "toast-auto-apply-stopped": "Permintaan otomatis dihentikan",
   "toast-auto-apply-scheduled": "Waktu mulai telah ditetapkan",
   "auto-apply-exhausted": "Batas percobaan tercapai tanpa mendapatkan runtime.",

@@ -48,7 +48,7 @@
   "label-retry-max": "Max tries",
   "label-retry-start-at": "Start time",
   "btn-clear-retry-start-at": "Clear start time",
-  "btn-auto-apply": "Start",
+  "btn-auto-apply": "Make a Wish",
   "toast-auto-apply-stopped": "Automatic requests stopped",
   "toast-auto-apply-scheduled": "Start time set",
   "auto-apply-exhausted": "No runtime was allocated after the maximum number of attempts.",

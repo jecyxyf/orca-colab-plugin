@@ -48,7 +48,7 @@
   "label-retry-max": "زیادہ سے زیادہ کوششیں",
   "label-retry-start-at": "آغاز کا وقت",
   "btn-clear-retry-start-at": "آغاز کا وقت صاف کریں",
-  "btn-auto-apply": "شروع کریں",
+  "btn-auto-apply": "مراد مانگیں",
   "toast-auto-apply-stopped": "خودکار درخواستیں روک دی گئی ہیں",
   "toast-auto-apply-scheduled": "آغاز کا وقت مقرر ہے",
   "auto-apply-exhausted": "تمام کوششوں کے باوجود رن ٹائم نہیں ملا۔",

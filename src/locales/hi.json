@@ -48,7 +48,7 @@
   "label-retry-max": "अधिकतम प्रयास",
   "label-retry-start-at": "शुरू होने का समय",
   "btn-clear-retry-start-at": "शुरू होने का समय हटाएँ",
-  "btn-auto-apply": "शुरू करें",
+  "btn-auto-apply": "मन्नत माँगें",
   "toast-auto-apply-stopped": "अपने आप अनुरोध भेजना बंद कर दिया गया है।",
   "toast-auto-apply-scheduled": "शुरू होने का समय सेट कर दिया गया",
   "auto-apply-exhausted": "सभी कोशिशों के बाद भी रनटाइम नहीं मिला।",

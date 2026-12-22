@@ -48,7 +48,7 @@
   "label-retry-max": "최대 시도 횟수",
   "label-retry-start-at": "시작 시간",
   "btn-clear-retry-start-at": "시작 시간 초기화",
-  "btn-auto-apply": "시작",
+  "btn-auto-apply": "소원 빌기",
   "toast-auto-apply-stopped": "자동 요청을 중지했습니다",
   "toast-auto-apply-scheduled": "시작 시간 설정됨",
   "auto-apply-exhausted": "최대 시도 횟수에 도달했지만 런타임을 할당받지 못했습니다.",

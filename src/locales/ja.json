@@ -48,7 +48,7 @@
   "label-retry-max": "最大試行回数",
   "label-retry-start-at": "開始時刻",
   "btn-clear-retry-start-at": "開始時刻をクリア",
-  "btn-auto-apply": "開始",
+  "btn-auto-apply": "願い事をする",
   "toast-auto-apply-stopped": "自動リクエストを停止しました",
   "toast-auto-apply-scheduled": "開始時刻を設定しました",
   "auto-apply-exhausted": "試行回数の上限に達しましたが、ランタイムを取得できませんでした。",

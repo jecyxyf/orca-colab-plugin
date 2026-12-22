@@ -48,7 +48,7 @@
   "label-retry-max": "Max. Versuche",
   "label-retry-start-at": "Startzeit",
   "btn-clear-retry-start-at": "Startzeit löschen",
-  "btn-auto-apply": "Starten",
+  "btn-auto-apply": "Sich etwas wünschen",
   "toast-auto-apply-stopped": "Automatische Anfragen gestoppt",
   "toast-auto-apply-scheduled": "Startzeit festgelegt",
   "auto-apply-exhausted": "Alle Versuche sind ausgeschöpft. Es wurde keine Runtime zugewiesen.",

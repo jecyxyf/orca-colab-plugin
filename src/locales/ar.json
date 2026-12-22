@@ -48,7 +48,7 @@
   "label-retry-max": "أقصى عدد للمحاولات",
   "label-retry-start-at": "وقت البدء",
   "btn-clear-retry-start-at": "مسح وقت البدء",
-  "btn-auto-apply": "بدء",
+  "btn-auto-apply": "تمنَّ أمنية",
   "toast-auto-apply-stopped": "توقفت الطلبات التلقائية",
   "toast-auto-apply-scheduled": "تم تعيين وقت البدء",
   "auto-apply-exhausted": "بلغت الحد الأقصى للمحاولات دون الحصول على بيئة تشغيل.",

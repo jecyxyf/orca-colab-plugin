@@ -48,7 +48,7 @@
   "label-retry-max": "Tentativi max",
   "label-retry-start-at": "Ora di inizio",
   "btn-clear-retry-start-at": "Cancella ora di inizio",
-  "btn-auto-apply": "Avvia",
+  "btn-auto-apply": "Esprimi un desiderio",
   "toast-auto-apply-stopped": "Richieste automatiche interrotte",
   "toast-auto-apply-scheduled": "Ora di inizio impostata",
   "auto-apply-exhausted": "Numero massimo di tentativi raggiunto. Nessun runtime assegnato.",

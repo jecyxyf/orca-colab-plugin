@@ -48,7 +48,7 @@
   "label-retry-max": "সর্বোচ্চ চেষ্টার সংখ্যা",
   "label-retry-start-at": "শুরুর সময়",
   "btn-clear-retry-start-at": "শুরুর সময় মুছে ফেলুন",
-  "btn-auto-apply": "শুরু করুন",
+  "btn-auto-apply": "মনের ইচ্ছা বলুন",
   "toast-auto-apply-stopped": "স্বয়ংক্রিয় অনুরোধ বন্ধ করা হয়েছে।",
   "toast-auto-apply-scheduled": "শুরুর সময় সেট হয়েছে",
   "auto-apply-exhausted": "সর্বোচ্চ সংখ্যক চেষ্টার পরও রানটাইম পাওয়া যায়নি।",

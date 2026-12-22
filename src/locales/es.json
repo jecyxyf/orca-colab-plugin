@@ -48,7 +48,7 @@
   "label-retry-max": "Intentos máx.",
   "label-retry-start-at": "Hora de inicio",
   "btn-clear-retry-start-at": "Borrar hora de inicio",
-  "btn-auto-apply": "Iniciar",
+  "btn-auto-apply": "Pedir un deseo",
   "toast-auto-apply-stopped": "Solicitudes automáticas detenidas",
   "toast-auto-apply-scheduled": "Hora de inicio establecida",
   "auto-apply-exhausted": "Se alcanzó el número máximo de intentos sin obtener un entorno de ejecución",

@@ -48,7 +48,7 @@
   "label-retry-max": "Макс. попыток",
   "label-retry-start-at": "Время запуска",
   "btn-clear-retry-start-at": "Очистить время запуска",
-  "btn-auto-apply": "Запустить",
+  "btn-auto-apply": "Загадать желание",
   "toast-auto-apply-stopped": "Автоматические запросы остановлены",
   "toast-auto-apply-scheduled": "Время запуска задано",
   "auto-apply-exhausted": "Попытки исчерпаны. Получить среду не удалось.",

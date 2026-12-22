@@ -48,7 +48,7 @@
   "label-retry-max": "最多嘗試次數",
   "label-retry-start-at": "開始時間",
   "btn-clear-retry-start-at": "清除開始時間",
-  "btn-auto-apply": "啟動",
+  "btn-auto-apply": "許願",
   "toast-auto-apply-stopped": "已停止自動申請",
   "toast-auto-apply-scheduled": "已設定開始時間",
   "auto-apply-exhausted": "已達到最大嘗試次數，仍未申請到容器",
