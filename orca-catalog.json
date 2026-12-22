@@ -17,6 +17,99 @@
       ],
       "releases": [
         {
+          "version": "0.0.6",
+          "commit": "d2cdf1699feac739654529f58706b70345ccad6b",
+          "contentHash": "123e766ab8dce52af2607be2649ac5453212f1871fa671629c32c677ff0a083d",
+          "execution": "trusted-worker",
+          "minimumOrca": "1.4.291",
+          "name": "Colab Plugin",
+          "license": "MIT",
+          "repository": "https://github.com/jecyxyf/orca-colab-plugin",
+          "homepage": "https://github.com/jecyxyf/orca-colab-plugin#readme",
+          "updatedAt": "2026-12-22",
+          "contributes": [
+            {
+              "kind": "panels",
+              "name": "Colab · GPUs, Python & Files"
+            },
+            {
+              "kind": "commands",
+              "name": "Request Colab Runtime"
+            },
+            {
+              "kind": "commands",
+              "name": "Open Colab Terminal"
+            },
+            {
+              "kind": "commands",
+              "name": "Manage Colab Files"
+            },
+            {
+              "kind": "commands",
+              "name": "Schedule Python Scripts on Colab"
+            },
+            {
+              "kind": "commands",
+              "name": "Monitor Colab Resources"
+            },
+            {
+              "kind": "commands",
+              "name": "Connect Coding Agent to Colab"
+            },
+            {
+              "kind": "statusBarItems",
+              "name": "Active Colab runtimes"
+            }
+          ],
+          "capabilities": [
+            "secrets:own",
+            "storage:own",
+            "workspace:read",
+            "workspace:write",
+            "terminal:send"
+          ],
+          "images": {
+            "icon": {
+              "path": "assets/icon.png",
+              "alt": "Colab Plugin",
+              "sha256": "af63c321b9f079e6e077431cb91b49b5d73e43bb84831b424e46778c3fc91e91",
+              "width": 600,
+              "height": 600
+            },
+            "cover": {
+              "path": "assets/0.0.6/cover.jpg",
+              "alt": "Colab Plugin v0.0.6 in Orca showing a T4 request, a running GPU and two Python scripts",
+              "sha256": "99a795fcfaf9942157ad95a103f92fc1b8a1fc1edacfc8cc120265f466b041c7",
+              "width": 800,
+              "height": 500
+            },
+            "screenshots": [
+              {
+                "path": "assets/0.0.6/request.jpg",
+                "alt": "A T4 GPU selected with high-RAM mode off, a retry interval of 180 seconds and the Make a Wish button",
+                "sha256": "03aae7b23b781309311f6515d39215d03387b7ac3cf3c3ff7caef9445f85a34b",
+                "width": 1280,
+                "height": 800
+              },
+              {
+                "path": "assets/0.0.6/runtime.jpg",
+                "alt": "An active T4 runtime with memory, disk and GPU meters, Drive mounted and a working directory for a coding agent",
+                "sha256": "8514aabbd1b9ce0950ff17dda1b378415deaba69c363dcf479f0e3a92d7763d2",
+                "width": 1280,
+                "height": 800
+              },
+              {
+                "path": "assets/0.0.6/scripts.jpg",
+                "alt": "A remote training script runs while a local evaluation script waits for its scheduled start",
+                "sha256": "9607843c76e5a5c30ea6fc517aaa4f25829fffc7a76c2d842b42403a5c2428bc",
+                "width": 1280,
+                "height": 800
+              }
+            ]
+          },
+          "changelog": "Six new commands let you request a runtime, open a terminal, manage files, schedule Python scripts, check resources and connect a coding agent. High-RAM mode is off by default. The request button is now “Make a Wish” in English, with matching labels in all 17 supported languages."
+        },
+        {
           "version": "0.0.5",
           "commit": "dc327754fb78e56217536b23fdc41d4128584c87",
           "contentHash": "5e1399a84a3af85f28f8418da456dee6a5d4853d95ea8a2778a2ba01af3e85c2",
