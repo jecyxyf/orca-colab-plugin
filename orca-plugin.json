@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "colab-plugin",
   "name": "Colab Plugin",
-  "version": "0.0.5",
+  "version": "0.0.6",
   "description": "Request a Google Colab GPU or TPU in Orca with automatic retries. Run or schedule Python scripts, watch terminal output, track GPU usage and compute units, mount Drive, transfer files, and connect your coding agent. This unofficial community plugin is not affiliated with or endorsed by Google.",
   "author": {
     "name": "jecyxyf",
@@ -14,26 +14,26 @@
   "homepage": "https://github.com/jecyxyf/orca-colab-plugin#readme",
   "icon": "assets/icon.png",
   "cover": {
-    "path": "assets/0.0.5/cover.jpg",
-    "alt": "Colab Plugin v0.0.5 showing GPU selection, a running T4 and two Python scripts in the Orca sidebar"
+    "path": "assets/0.0.6/cover.jpg",
+    "alt": "Colab Plugin v0.0.6 in Orca showing a T4 request, a running GPU and two Python scripts"
   },
   "screenshots": [
     {
-      "path": "assets/0.0.5/request.jpg",
-      "alt": "Request a T4 GPU with a retry interval, a maximum number of attempts and an optional start time",
-      "caption": "Request a runtime · Choose hardware and schedule a start",
+      "path": "assets/0.0.6/request.jpg",
+      "alt": "A T4 GPU selected with high-RAM mode off, a retry interval of 180 seconds and the Make a Wish button",
+      "caption": "Request a GPU or TPU now or later with automatic retries",
       "theme": "dark"
     },
     {
-      "path": "assets/0.0.5/runtime.jpg",
+      "path": "assets/0.0.6/runtime.jpg",
       "alt": "An active T4 runtime with memory, disk and GPU meters, Drive mounted and a working directory for a coding agent",
-      "caption": "Active runtimes · Monitor GPU use and connect a coding agent",
+      "caption": "Connect a coding agent and track GPU and compute unit usage",
       "theme": "dark"
     },
     {
-      "path": "assets/0.0.5/scripts.jpg",
+      "path": "assets/0.0.6/scripts.jpg",
       "alt": "A remote training script runs while a local evaluation script waits for its scheduled start",
-      "caption": "Python scripts · Run local or remote scripts on a schedule",
+      "caption": "Run a local or remote Python script now or on a schedule",
       "theme": "dark"
     }
   ],

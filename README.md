@@ -10,7 +10,7 @@
 
 **Colab Plugin is an unofficial community plugin for Google Colab.** It is not affiliated with or endorsed by Google.
 
-Request a Google Colab runtime from the [Orca](https://github.com/stablyai/orca) sidebar, run a local Python script on a cloud GPU, and watch the output in an Orca terminal. When training finishes, download the model and charts from the file browser.
+Request a Google Colab GPU or TPU from the [Orca](https://github.com/stablyai/orca) sidebar. If the hardware is busy, set how often to retry and when to stop. Run a Python script now or on a schedule, follow its output in the terminal, and download the results or save them to Google Drive.
 
 Already have a running Colab session? Select it in the sidebar. To let a coding agent work in the same session, choose a remote directory and paste the connection instructions into the agent’s chat.
 
@@ -41,7 +41,7 @@ Open a workspace and search for **Colab** in Orca’s command palette. The plugi
 
 | Command | What it opens |
 | --- | --- |
-| Request Colab Runtime | Hardware, retry and start time settings. Click **Start** to request a runtime. |
+| Request Colab Runtime | Hardware, retry and start time settings. Click **Make a Wish** to request or schedule a runtime. |
 | Open Colab Terminal | A new or existing terminal for the selected runtime. |
 | Manage Colab Files | The runtime’s file browser, where you can transfer and edit files. |
 | Schedule Python Scripts on Colab | A choice of local or remote scripts. Set the time and click **Run** to schedule a job. |
@@ -52,9 +52,9 @@ If several runtimes are active, you choose one before opening a terminal, browsi
 
 ### 3.1 Request a runtime
 
-1. Sign in with Google and check your compute unit (CU) balance. Choose a CPU, GPU or TPU. Some configurations offer a high-RAM option.
-2. Set the retry interval and maximum attempts, then click **Start**. Leave the start time blank to request a runtime now, or schedule it in local time. The minimum retry interval is 10 seconds.
-3. Each start requests one runtime. The plugin retries temporary failures at the interval you set and stops as soon as it succeeds. Click **Stop** to cancel further attempts. Check **Active runtimes** and release any runtimes you don’t need.
+1. Sign in with Google and check your compute unit (CU) balance. Choose a CPU, GPU or TPU. High-RAM mode is off by default. You can enable it on supported hardware.
+2. Set the retry interval (at least 10 seconds) and maximum attempts. Leave **Start time** blank to request a runtime now, or enter a future time in your local time zone.
+3. Click **Make a Wish** to submit the request. Each request is for one runtime. The plugin retries temporary failures until it succeeds or reaches your limit. Click **Stop** to cancel further attempts. Release any runtimes you no longer need under **Active runtimes**.
 
 ### 3.2 Manage runtimes and files
 
@@ -113,7 +113,7 @@ The prompt includes the runtime ID, working directory and local skill path. It c
 
 **Requirements.** Use Orca 1.4.291 or later and a Google account with Colab access. The terminal and script runner need Node.js 22+ in a local workspace. The Harness skill requires Node.js 22.18+ and, on Linux, `secret-tool` with an unlocked system keyring.
 
-**Orca plugin directory** · [View the Colab Plugin listing and its status](https://api.onorca.dev/plugins/jecyxyf/orca-colab-plugin). Once listed, search for **Colab Plugin** in **Settings → Plugins** and check that the publisher is **jecyxyf**.
+**Orca plugin directory** · In **Settings → Plugins**, search for [Colab Plugin](https://api.onorca.dev/plugins/jecyxyf/orca-colab-plugin) and install the entry published by **jecyxyf**.
 
 **Install from GitHub**
 
@@ -121,13 +121,19 @@ The prompt includes the runtime ID, working directory and local skill path. It c
 2. Add that folder in **Orca → Settings → Plugins → Development folders**. Review the requested permissions and enable the plugin. Use a trusted copy of the source because Orca reloads the folder when its files change.
 3. Open a local workspace, select **Colab Plugin** in the right sidebar and click **Sign in**. Authorize access in your browser, then check the sidebar for your CU balance and runtime list.
 
-Alternatively, install [v0.0.5](https://github.com/jecyxyf/orca-colab-plugin/releases/tag/v0.0.5) directly from GitHub with the Orca CLI. Review the requested permissions and follow the approval command Orca prints.
+To install a specific version with the Orca CLI, check the tag in [GitHub Releases](https://github.com/jecyxyf/orca-colab-plugin/releases) first. The example below uses **v0.0.6**. Review the requested permissions and follow the approval command Orca prints.
 
 ```sh
-orca plugin install jecyxyf/orca-colab-plugin@v0.0.5
+orca plugin install jecyxyf/orca-colab-plugin@v0.0.6
 ```
 
 ## 7. Version history
+
+### v0.0.6
+
+- Search for **Colab** in the command palette to request a runtime, open a terminal, manage files, schedule Python scripts, monitor resources or connect a coding agent.
+- High-RAM mode now defaults to off for both immediate and scheduled requests.
+- The request button is now **Make a Wish** in English, with the new label translated into all 17 supported languages. One click still requests one runtime.
 
 ### v0.0.5
 

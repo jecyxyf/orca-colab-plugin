@@ -10,7 +10,7 @@
 
 **Colab Plugin 是由社区独立开发的非官方 Google Colab 插件。** 本项目与 Google 无隶属关系，也未获 Google 官方认可。
 
-在 [Orca](https://github.com/stablyai/orca) 右侧栏里申请 Google Colab 容器，把本地 Python 脚本交给云端 GPU 运行，直接在 Orca 终端看输出。训练结束后，打开文件目录就能下载模型和图表。
+在 [Orca](https://github.com/stablyai/orca) 右侧栏申请 Google Colab GPU 或 TPU。资源紧张时，可以设置重试间隔和次数。Python 脚本可以立即运行，也可以定时运行。在终端查看输出，训练结束后把结果下载到本地或保存到 Google Drive。
 
 如果容器已在运行，可以直接使用。想让 AI 编程助手（Harness）接手时，选好远端工作目录，复制连接提示词发给它即可。
 
@@ -41,7 +41,7 @@
 
 | 命令 | 功能 |
 | --- | --- |
-| Request Colab Runtime | 选择硬件，设置重试次数和开始时间。点击「开始」后才会申请容器。 |
+| Request Colab Runtime | 选择硬件，设置重试次数和开始时间。点击「许愿」即可立即申请或预约容器。 |
 | Open Colab Terminal | 打开所选容器的终端，已有终端时直接复用。 |
 | Manage Colab Files | 打开容器的文件目录，上传、下载或编辑文件。 |
 | Schedule Python Scripts on Colab | 选择本地或远端脚本，设置时间，点击「运行」后才会安排任务。 |
@@ -52,9 +52,9 @@
 
 ### 3.1 申请容器
 
-1. 登录 Google，查看剩余算力（CU）。按需要选择 CPU、GPU 或 TPU。部分机型可开启高内存模式。
-2. 设置重试间隔和最大尝试次数，点击 **启动**。开始时间留空会立即申请，也可以按本机时间预约。重试间隔最短为 10 秒。
-3. 每次启动只申请一个容器。遇到临时错误时，插件会按设定的间隔重试，成功后立即停止。点击 **停止** 可取消后续尝试。请在「运行中容器」里及时释放用不到的容器。
+1. 登录 Google，查看剩余算力（CU）。选择 CPU、GPU 或 TPU。高内存模式默认关闭，支持该模式的机型可以手动开启。
+2. 设置重试间隔（最短 10 秒）和最大尝试次数。「开始时间」留空表示立即申请，填写未来的本机时间即可预约。
+3. 点击 **许愿** 提交申请。每次只申请一个容器。遇到临时错误时，插件会自动重试，直到成功或达到次数上限。点击 **停止** 可取消后续尝试。请在「运行中容器」里及时释放用不到的容器。
 
 ### 3.2 管理运行中的容器和文件
 
@@ -113,7 +113,7 @@
 
 **环境要求**　Orca 1.4.291 或更新版本，以及可使用 Colab 的 Google 账号。使用终端或运行脚本时，本地工作区需要能执行 Node.js 22+。Harness 技能需要 Node.js 22.18+，Linux 还需要 `secret-tool` 和已解锁的系统密钥库。
 
-**Orca 插件目录**　[查看 Colab Plugin 条目及收录状态](https://api.onorca.dev/plugins/jecyxyf/orca-colab-plugin)。收录后，可在 **设置 → 插件** 中搜索 **Colab Plugin**，选择发布者为 **jecyxyf** 的插件安装。
+**Orca 插件目录**　在 **设置 → 插件** 中搜索 [Colab Plugin](https://api.onorca.dev/plugins/jecyxyf/orca-colab-plugin)，选择发布者为 **jecyxyf** 的插件安装。
 
 **从 GitHub 安装**
 
@@ -121,13 +121,19 @@
 2. 在 **Orca → 设置 → 插件 → 开发目录** 中添加该目录，核对权限并启用。开发目录会跟随本地文件变化重新加载，请使用可信源码。
 3. 打开本地工作区，在右侧栏选择 **Colab Plugin**，点击 **登录 Google**，在浏览器中完成授权。返回面板，确认能看到算力余额和容器列表。
 
-也可以用 Orca 命令行从 GitHub 直接安装 [v0.0.5](https://github.com/jecyxyf/orca-colab-plugin/releases/tag/v0.0.5)。核对所需权限后，按终端给出的授权命令继续。
+也可以用 Orca 命令行安装指定版本。先在 [GitHub 发布页](https://github.com/jecyxyf/orca-colab-plugin/releases) 核对版本标签。下例使用 **v0.0.6**。核对所需权限后，按终端给出的授权命令继续。
 
 ```sh
-orca plugin install jecyxyf/orca-colab-plugin@v0.0.5
+orca plugin install jecyxyf/orca-colab-plugin@v0.0.6
 ```
 
 ## 7. 版本更新
+
+### v0.0.6
+
+- 新增 6 个命令。在命令面板搜索 **Colab**，即可申请容器、打开终端、管理文件、安排 Python 脚本、查看资源用量或连接 AI 编程助手。
+- 立即申请和定时申请都默认关闭高内存模式。
+- 「申请容器」的按钮从「启动」改为「许愿」，17 种语言同步更新。每次仍只申请一个容器。
 
 ### v0.0.5
 
