@@ -17,6 +17,99 @@
       ],
       "releases": [
         {
+          "version": "0.0.8",
+          "commit": "d27c92baac35580d02bb7f2f314f64c9f06181f8",
+          "contentHash": "91b2ef5095f9f34eb3be4d5fedce1df49aa4d5804aa13c215587f64ba1f47b9a",
+          "execution": "trusted-worker",
+          "minimumOrca": "1.4.291",
+          "name": "Colab Plugin",
+          "license": "MIT",
+          "repository": "https://github.com/jecyxyf/orca-colab-plugin",
+          "homepage": "https://github.com/jecyxyf/orca-colab-plugin#readme",
+          "updatedAt": "2026-12-30",
+          "contributes": [
+            {
+              "kind": "panels",
+              "name": "Colab · GPUs, Python & Files"
+            },
+            {
+              "kind": "commands",
+              "name": "Request Colab Runtime"
+            },
+            {
+              "kind": "commands",
+              "name": "Open Colab Terminal"
+            },
+            {
+              "kind": "commands",
+              "name": "Manage Colab Files"
+            },
+            {
+              "kind": "commands",
+              "name": "Schedule Python Scripts on Colab"
+            },
+            {
+              "kind": "commands",
+              "name": "Monitor Colab Resources"
+            },
+            {
+              "kind": "commands",
+              "name": "Connect Coding Agent to Colab"
+            },
+            {
+              "kind": "statusBarItems",
+              "name": "Active Colab runtimes"
+            }
+          ],
+          "capabilities": [
+            "secrets:own",
+            "storage:own",
+            "workspace:read",
+            "workspace:write",
+            "terminal:send"
+          ],
+          "images": {
+            "icon": {
+              "path": "assets/icon.png",
+              "alt": "Colab Plugin",
+              "sha256": "af63c321b9f079e6e077431cb91b49b5d73e43bb84831b424e46778c3fc91e91",
+              "width": 600,
+              "height": 600
+            },
+            "cover": {
+              "path": "assets/0.0.8/cover.jpg",
+              "alt": "Colab Plugin v0.0.8 in Orca showing GPU selection, separate GPU and VRAM meters and two Python scripts",
+              "sha256": "4a53fec181f943b565c10c45fd7b935d860fb0de7c517995646ffa1db9b33324",
+              "width": 800,
+              "height": 500
+            },
+            "screenshots": [
+              {
+                "path": "assets/0.0.8/request.jpg",
+                "alt": "H100 and G4 GPUs selected in that order, with a 60-second retry interval and 10 attempts in total",
+                "sha256": "c6119d3a9f13e3375cb1a0b911e4eb96a2af731a6f71820aa03c6cc2a07cd274",
+                "width": 1280,
+                "height": 800
+              },
+              {
+                "path": "assets/0.0.8/runtime.jpg",
+                "alt": "A T4 runtime showing 83% GPU utilization and 63% VRAM usage, with 9.4 of 15.0 GiB in use",
+                "sha256": "adbf87cef7f0552afb8f1d22ec9d4dd8b11ce09450a7ab13482351c0e280b3f0",
+                "width": 1280,
+                "height": 800
+              },
+              {
+                "path": "assets/0.0.8/scripts.jpg",
+                "alt": "A remote training script runs while a local evaluation script waits for its scheduled start",
+                "sha256": "a4fe2e015af07ccfecbd5f6415975ea0e953267a29b67f999f726114fce1b71e",
+                "width": 1280,
+                "height": 800
+              }
+            ]
+          },
+          "changelog": "GPU utilization and VRAM usage now have separate meters. Missing readings show a dash. Metrics keep updating while you edit the working directory or release time. The new labels are available in all 17 languages."
+        },
+        {
           "version": "0.0.7",
           "commit": "eda9eac7421e6abb522e19b9c643f6a1be20c189",
           "contentHash": "b5fe7d575c526ac66d07b8dc011263624b463385bcd3358851ffa986fe65f919",
