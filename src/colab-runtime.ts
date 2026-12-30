@@ -115,6 +115,7 @@ export type FetchSnapshotResult =
 
 export type RequestedAssignmentSpec = {
   accelerator: string;
+  targets?: readonly string[];
   variant?: RuntimeVariant | number | string;
   highRam?: boolean;
 };
@@ -218,6 +219,10 @@ export function parseAccelerator(raw: unknown): string {
 export function normalizeTargetAccelerator(raw: unknown): string {
   const parsed = parseAccelerator(raw);
   return parsed === 'CPU' ? 'NONE' : parsed;
+}
+
+export function isTpuAccelerator(model: string): boolean {
+  return /^(?:V\d|TPU)/i.test(model);
 }
 
 export function redactSensitiveText(text: string, secrets?: readonly string[]): string {
@@ -965,13 +970,13 @@ function extractActualSpec(src: AssignedRuntimeCandidate): VerifiedAssignmentSpe
 }
 
 function describeSpecMismatch(
-  reqAccelerator: string,
+  targets: readonly string[],
   reqVariant: RuntimeVariant | null,
   reqHighRam: boolean | null,
   actual: VerifiedAssignmentSpec
 ): string | null {
-  if (actual.accelerator !== null && actual.accelerator !== reqAccelerator) {
-    return `Accelerator mismatch: expected ${reqAccelerator}, got ${actual.accelerator}`;
+  if (actual.accelerator !== null && !targets.includes(actual.accelerator)) {
+    return `Accelerator mismatch: expected ${targets.join(', ')}, got ${actual.accelerator}`;
   }
   if (reqVariant !== null && actual.variant !== null && actual.variant !== reqVariant) {
     return `Variant mismatch: expected ${reqVariant}, got ${actual.variant}`;
@@ -992,12 +997,11 @@ function isSpecComplete(actual: VerifiedAssignmentSpec, needsVariant: boolean, n
  * Verifies an assigned runtime matches the requested accelerator, variant, and
  * (only for HIGH_MEM_MACHINES) high-RAM shape, consulting listAssignments with
  * one retry when required fields are omitted, and releasing on mismatch or
- * unverifiable spec when allowSpecMismatch is false (retrying release once on 404).
+ * unverifiable spec (retrying release once on 404).
  */
 export async function verifyOrReleaseAssignment(params: {
   requested: RequestedAssignmentSpec;
   assigned: AssignedRuntimeCandidate;
-  allowSpecMismatch: boolean;
   listAssignments: () => Promise<readonly AssignedRuntimeCandidate[]>;
   releaseRuntime: (endpoint: string) => Promise<UnassignResult>;
   canRelease?: () => boolean;
@@ -1005,27 +1009,18 @@ export async function verifyOrReleaseAssignment(params: {
   signal?: AbortSignal;
 }): Promise<VerifyAssignmentResult> {
   const retryDelayMs = params.delayMs ?? 500;
-  const reqAccelerator = parseAccelerator(params.requested.accelerator);
+  const targets = params.requested.targets ?? [parseAccelerator(params.requested.accelerator)];
   const reqVariant = params.requested.variant !== undefined ? parseVariant(params.requested.variant) : null;
-  const needsHighRam = HIGH_MEM_MACHINES.has(reqAccelerator) && typeof params.requested.highRam === 'boolean';
-  const reqHighRam = needsHighRam ? Boolean(params.requested.highRam) : null;
   const needsVariant = reqVariant !== null;
 
   let actual = extractActualSpec(params.assigned);
-  const initialMismatch = describeSpecMismatch(reqAccelerator, reqVariant, reqHighRam, actual);
-
-  if (params.allowSpecMismatch) {
-    const matched = initialMismatch === null && isSpecComplete(actual, needsVariant, needsHighRam);
-    return {
-      matched,
-      released: false,
-      reason: initialMismatch ? `Allowed mismatch: ${initialMismatch}` : 'Spec mismatch allowed by setting',
-      actual,
-    };
-  }
-
-  let failureReason = initialMismatch;
-  if (!failureReason && !isSpecComplete(actual, needsVariant, needsHighRam)) {
+  // A recovered assignment may be a different selected GPU. Check its own RAM options.
+  const requiredRam = () => actual.accelerator && HIGH_MEM_MACHINES.has(actual.accelerator)
+    ? params.requested.highRam ?? null : null;
+  const complete = () => isSpecComplete(actual, needsVariant, requiredRam() !== null);
+  const mismatch = () => describeSpecMismatch(targets, reqVariant, requiredRam(), actual);
+  let failureReason = mismatch();
+  if (!failureReason && !complete()) {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       params.signal?.throwIfAborted();
       if (attempt > 0) await delay(retryDelayMs, undefined, { signal: params.signal });
@@ -1040,7 +1035,7 @@ export async function verifyOrReleaseAssignment(params: {
             variant: fromList.variant ?? actual.variant,
             highRam: fromList.highRam ?? actual.highRam,
           };
-          if (isSpecComplete(actual, needsVariant, needsHighRam)) {
+          if (complete()) {
             break;
           }
         }
@@ -1048,8 +1043,8 @@ export async function verifyOrReleaseAssignment(params: {
         // Retry once on transient list failure; otherwise fail closed below.
       }
     }
-    failureReason = describeSpecMismatch(reqAccelerator, reqVariant, reqHighRam, actual);
-    if (!failureReason && !isSpecComplete(actual, needsVariant, needsHighRam)) {
+    failureReason = mismatch();
+    if (!failureReason && !complete()) {
       failureReason = 'Could not verify assigned runtime specification';
     }
   }

@@ -170,7 +170,6 @@ test('an existing runtime is protected before release and checked again before r
     const result = await verifyOrReleaseAssignment({
       requested: { accelerator: 'A100' },
       assigned: { endpoint: 'm-1', accelerator: 'T4' },
-      allowSpecMismatch: false,
       delayMs: 0,
       listAssignments: async () => [],
       canRelease: () => releases < allowed,

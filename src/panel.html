@@ -575,8 +575,12 @@
       display: flex;
       align-items: center;
       gap: 8px;
-      flex: none;
+      max-width: 100%;
+      min-width: 0;
     }
+    #btn-signin { min-width: 0; font-variant-numeric: tabular-nums; }
+    #btn-signin[aria-busy="true"] { opacity: .92; }
+    #btn-auth-cancel { flex: none; }
 
     .group-divider {
       border-top: 1px solid var(--border);
@@ -616,6 +620,16 @@
     .env-dot.ok { background: var(--ok); }
     .env-dot.warn { background: var(--warn); }
     .env-dot.danger { background: var(--danger); }
+
+    .login-diagnostics, #login-error {
+      font-size: 12px;
+      line-height: 1.5;
+      overflow-wrap: anywhere;
+    }
+    .login-diagnostics summary { cursor: pointer; font-weight: 600; }
+    #login-error, .login-diagnostics .failed { color: var(--danger); }
+    #login-error { margin-top: 8px; user-select: text; }
+    .login-diagnostics .ping-row { margin-top: 5px; }
 
     /* Account summary */
     .account-user {
@@ -699,6 +713,15 @@
     .hw-card[aria-pressed="true"] {
       border-color: var(--colab-amber);
       background: var(--colab-soft);
+      opacity: 1;
+    }
+
+    .hw-order {
+      margin-top: 6px;
+      color: var(--colab-ink);
+      font-size: 12px;
+      font-weight: 650;
+      overflow-wrap: anywhere;
     }
 
     .hw-card:last-child:nth-child(odd) {
@@ -1715,7 +1738,8 @@
     .btn, .seg-btn, .card-title, .switch-title { white-space: normal; overflow-wrap: anywhere; }
     .auto-apply-field-full .auto-apply-label { max-width: 40%; }
     @media (max-width: 390px) {
-      .auto-apply-inputs .auto-apply-field { flex-direction: column; align-items: stretch; gap: 2px; }
+      .auto-apply-inputs .auto-apply-field { flex-direction: column; align-items: stretch; justify-content: flex-end; gap: 2px; }
+      .auto-apply-inputs .auto-apply-input { flex: none; width: 100%; }
       .auto-apply-inputs .auto-apply-label { max-width: 100%; }
     }
     html[dir="rtl"] :is(input:not(.language-search), textarea, .account-email, .files-mono, .ft-row,
@@ -1776,6 +1800,7 @@
               <button class="btn btn-secondary btn-sm" id="btn-auth-cancel" type="button" data-i18n="btn-cancel" hidden>Cancel</button>
             </div>
           </div>
+          <div id="login-error" role="alert" hidden></div>
 
           <!-- Pre-bootstrap placeholder (worker mode only) -->
           <div class="auth-loading" id="ws-auth-loading" role="status" hidden data-i18n="auth-loading">Loading…</div>
@@ -1803,6 +1828,10 @@
               </div>
               <button class="btn btn-secondary btn-sm" id="btn-ws-recheck" type="button" data-i18n="btn-check">Check</button>
             </div>
+            <details class="login-diagnostics" id="login-diagnostics" hidden>
+              <summary id="login-network-summary"></summary>
+              <div id="login-network-checks"></div>
+            </details>
           </div>
         </article>
 
@@ -1828,7 +1857,9 @@
           </div>
 
           <div class="group-divider" id="containers-body">
-            <div class="hw-grid" id="hw-grid"></div>
+            <div class="hw-grid" id="hw-grid" role="group" aria-describedby="hw-hint"></div>
+            <div class="hw-order" id="hw-order" dir="ltr" aria-live="polite" hidden></div>
+            <div class="switch-desc" id="hw-hint" data-i18n="hw-multi-hint">Select multiple GPUs to try them in the order selected.</div>
             <div class="option-list">
               <div class="switch-row" id="row-highram">
                 <div class="switch-text">
@@ -1837,22 +1868,16 @@
                 </div>
                 <button class="switch" id="sw-highram" type="button" role="switch" aria-checked="false" aria-labelledby="opt-highram-label"></button>
               </div>
-              <div class="switch-row" id="row-allow-mismatch">
-                <div class="switch-text">
-                  <span class="switch-title" id="opt-allow-mismatch-label" data-i18n="opt-allow-mismatch">Allow spec mismatch</span>
-                </div>
-                <button class="switch" id="sw-allow-mismatch" type="button" role="switch" aria-checked="false" aria-labelledby="opt-allow-mismatch-label"></button>
-              </div>
             </div>
             <div class="auto-apply-box" id="auto-apply-box">
               <div class="auto-apply-inputs">
                 <label class="auto-apply-field">
                   <span class="auto-apply-label" data-i18n="label-retry-interval">Interval (s)</span>
-                  <input class="input auto-apply-input" id="input-retry-interval" type="number" min="10" max="3600" step="1" value="180" inputmode="numeric">
+                  <input class="input auto-apply-input" id="input-retry-interval" type="number" min="1" max="3600" step="1" value="60" inputmode="numeric">
                 </label>
                 <label class="auto-apply-field">
-                  <span class="auto-apply-label" data-i18n="label-retry-max">Max tries</span>
-                  <input class="input auto-apply-input" id="input-retry-max" type="number" min="1" max="100" step="1" value="10" inputmode="numeric">
+                  <span class="auto-apply-label" data-i18n="label-retry-max">Max tries (0 = unlimited)</span>
+                  <input class="input auto-apply-input" id="input-retry-max" type="number" min="0" step="1" value="10" inputmode="numeric">
                 </label>
               </div>
               <div class="auto-apply-schedule-row">
@@ -2208,12 +2233,10 @@
       const RESOURCE_POLL_MS = 3000;
       const RUNTIME_LIST_POLL_MS = 30000;
       const RUNTIME_ASSIGN_TIMEOUT_MS = 60_000;
-      const AUTO_APPLY_DEFAULT_INTERVAL_SEC = 180;
-      const AUTO_APPLY_MIN_INTERVAL_SEC = 10;
+      const AUTO_APPLY_DEFAULT_INTERVAL_SEC = 60;
+      const AUTO_APPLY_MIN_INTERVAL_SEC = 1;
       const AUTO_APPLY_MAX_INTERVAL_SEC = 3600;
       const AUTO_APPLY_DEFAULT_MAX_ATTEMPTS = 10;
-      const AUTO_APPLY_MIN_ATTEMPTS = 1;
-      const AUTO_APPLY_MAX_ATTEMPTS = 100;
       const PANEL_SNAPSHOT_KEY = 'colab.panelSnapshot.v1';
       const PANEL_SNAPSHOT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
       const COLAB_URL_PREFIX = 'https://colab.research.google.com/';
@@ -2248,10 +2271,12 @@
         bootstrapLoaded: !hasWorkerBridge,
         eligibleModels: hasWorkerBridge ? null : ['NONE', 'T4', 'L4', 'A100', 'V5E1'],
         userEmail: hasWorkerBridge ? '' : 'jecy.demo@gmail.com',
-        authPending: false,
+        authProgress: null,
+        openingAuth: false,
         pendingAuthUrl: null,
         connectivityOk: hasWorkerBridge ? null : true,
         connectivityChecking: false,
+        loginChecks: [],
         accountError: null,
         runtimesError: null,
         runtimesLoading: false,
@@ -2259,9 +2284,8 @@
           pending: false,
           active: false,
           phase: 'idle', // 'idle' | 'scheduled' | 'requesting' | 'waiting'
-          hw: 'T4',
+          targets: ['T4'],
           highRam: false,
-          allowSpecMismatch: false,
           attempt: 0,
           maxAttempts: AUTO_APPLY_DEFAULT_MAX_ATTEMPTS,
           intervalSec: AUTO_APPLY_DEFAULT_INTERVAL_SEC,
@@ -2271,9 +2295,8 @@
         },
         scheduledReleases: Object.create(null),
         releaseAtDraftById: Object.create(null),
-        hw: 'T4',
+        targets: ['T4'],
         highRam: false,
-        allowSpecMismatch: false,
         mountDrive: true,
         pingMs: hasWorkerBridge ? null : 142,
         cuRemaining: hasWorkerBridge ? null : 84.5,
@@ -2300,6 +2323,7 @@
 
       let settingsDraftAuthMode = state.authMode;
       let authSessionEpoch = 0;
+      let authTickTimer = null;
       let runtimeMutationEpoch = 0;
       let resourcePollTimer = null;
       let runtimeListPollTimer = null;
@@ -2664,13 +2688,47 @@
         renderPanelTabs();
       }
 
+      function clearAuthTick() {
+        clearTimeout(authTickTimer);
+        authTickTimer = null;
+      }
+
+      function setAuthProgress(progress, url = null) {
+        clearAuthTick();
+        state.authProgress = progress || (url ? { stage: 'callback', deadlineAt: null } : null);
+        state.pendingAuthUrl = state.authProgress?.stage === 'callback' ? url : null;
+      }
+
+      function renderSignInButton() {
+        clearAuthTick();
+        const btn = $('btn-signin');
+        const progress = isSignedIn() ? null : state.authProgress;
+        const stage = progress?.stage;
+        const remaining = Number.isFinite(progress?.deadlineAt) ? Math.max(0, progress.deadlineAt - Date.now()) : null;
+        const busy = Boolean(progress && (stage !== 'callback' || remaining === 0));
+        btn.disabled = state.openingAuth || busy;
+        btn.setAttribute('aria-busy', String(busy));
+        $('btn-auth-cancel').hidden = !progress;
+        const label = stage === 'callback' ? t('btn-signin-open')
+          : stage === 'token' ? t('btn-signin-verify')
+          : stage === 'profile' ? t('btn-signin-profile')
+          : stage === 'save' ? t('oauth-step-save')
+          : stage === 'sync' ? t('oauth-step-sync') : t('btn-signin');
+        btn.textContent = remaining === null ? label : t('auth-countdown', label, Math.ceil(remaining / 1000));
+        // Follow the worker's absolute deadline even after a hidden panel resumes.
+        // Expiry itself is handled by the worker, never by the display timer.
+        if (remaining > 0 && isVisible()) {
+          authTickTimer = setTimeout(renderSignInButton, remaining % 1000 || 1000);
+        }
+      }
+
       function renderAuthControls() {
+        if (isSignedIn() || state.authProgress) $('login-error').hidden = true;
         const email = hasWorkerBridge ? (state.userEmail || '') : (state.userEmail || 'jecy.demo@gmail.com');
         $('account-email').textContent = email;
         $('account-avatar').textContent = email.trim() ? email.trim()[0].toUpperCase() : '';
-        $('btn-signin').textContent = state.authPending ? t('btn-signin-open') : t('btn-signin');
+        renderSignInButton();
         $('btn-signout').title = t('signout-hint');
-        $('btn-auth-cancel').hidden = !state.authPending;
       }
 
       function applyAccountInfo(account) {
@@ -2830,8 +2888,8 @@
               customClientId: state.customClientId,
               mountDrive: Boolean(state.mountDrive),
               highRam: Boolean(state.highRam),
-              allowSpecMismatch: Boolean(state.allowSpecMismatch),
-              hw: state.hw,
+              targets: state.targets,
+              hw: state.targets[0],
               hasCustomSecret: Boolean(state.hasCustomSecret)
             },
             account: {
@@ -3108,46 +3166,35 @@
         return parts.length ? parts.join(' · ') : null;
       }
 
-      function getDisplayHardware() {
-        const catalog = getCatalogHardware();
-        const current = catalog.find(h => h.id === state.hw);
-        if (current && getHardwareStatus(current) === 'available') return current;
-        if (current && hasWorkerBridge && state.eligibleModels === null) return current;
-        return catalog.find(h => h.id === 'T4' && getHardwareStatus(h) === 'available')
-          || catalog.find(h => getHardwareStatus(h) === 'available')
-          || current
-          || catalog[0]
-          || HARDWARE[0];
+      function selectedHardware(catalog = getCatalogHardware()) {
+        const ids = state.autoApply.active ? state.autoApply.targets : state.targets;
+        return ids.map(id => catalog.find(item => item.id === id)).filter(Boolean);
       }
 
-      function isHighRamAllowed(hwObj) {
-        return Boolean(hwObj?.supportsHighRam) && hasPaidQuotaAccess();
+      function isHighRamAllowed(selected) {
+        return selected.some(item => item.supportsHighRam) && hasPaidQuotaAccess();
       }
 
-      function effectiveHighRam(hwObj) {
-        return isHighRamAllowed(hwObj) && state.highRam;
+      function selectionLocked() {
+        return state.autoApply.pending || state.autoApply.active;
       }
 
-      function renderHighRamControl(hwObj) {
+      function renderHighRamControl(selected) {
         const sw = $('sw-highram');
         const row = $('row-highram');
         const desc = $('highram-limit');
-        const allowed = isHighRamAllowed(hwObj);
-        sw.disabled = !allowed;
+        const allowed = isHighRamAllowed(selected);
+        sw.disabled = !allowed || selectionLocked();
         row.classList.toggle('is-disabled', !allowed);
-        sw.setAttribute('aria-checked', String(allowed && state.highRam));
+        sw.setAttribute('aria-checked', String(allowed && (state.autoApply.active ? state.autoApply.highRam : state.highRam)));
         desc.hidden = allowed;
-        if (!hwObj?.supportsHighRam) {
+        if (!selected.some(item => item.supportsHighRam)) {
           desc.textContent = t('opt-highram-fixed');
         } else if (!allowed) {
           desc.textContent = t('opt-highram-free');
         } else {
           desc.textContent = '';
         }
-      }
-
-      function renderAllowMismatchControl() {
-        $('sw-allow-mismatch').setAttribute('aria-checked', String(Boolean(state.allowSpecMismatch)));
       }
 
       function clampInt(raw, min, max, fallback) {
@@ -3208,9 +3255,8 @@
           const a = src.autoApply;
           state.autoApply.active = Boolean(a.active);
           state.autoApply.phase = typeof a.phase === 'string' ? a.phase : 'idle';
-          if (typeof a.hw === 'string' && a.hw) state.autoApply.hw = a.hw;
+          state.autoApply.targets = a.targets?.length ? a.targets : [a.hw || 'T4'];
           if (typeof a.highRam === 'boolean') state.autoApply.highRam = a.highRam;
-          if (typeof a.allowSpecMismatch === 'boolean') state.autoApply.allowSpecMismatch = a.allowSpecMismatch;
           state.autoApply.attempt = typeof a.attempt === 'number' ? a.attempt : 0;
           state.autoApply.maxAttempts = typeof a.maxAttempts === 'number' ? a.maxAttempts : AUTO_APPLY_DEFAULT_MAX_ATTEMPTS;
           state.autoApply.intervalSec = typeof a.intervalSec === 'number' ? a.intervalSec : AUTO_APPLY_DEFAULT_INTERVAL_SEC;
@@ -3249,7 +3295,9 @@
           if (isAbortOrTimeoutMessage(detail)) return;
           showError([t('release-failed', name), detail].filter(Boolean).join(' · '));
         } else if (notice.kind === 'auto-apply-ok') {
-          showToast(t('request-success', notice.attempt, notice.maxAttempts));
+          showToast(notice.maxAttempts === 0
+            ? t('request-success-unlimited', notice.attempt)
+            : t('request-success', notice.attempt, notice.maxAttempts));
         } else if (notice.kind === 'auto-apply-expired') {
           showError(t('auto-apply-expired'));
         } else if (notice.kind === 'auto-apply-fatal') {
@@ -3285,7 +3333,9 @@
           const rem = formatCountdown(aa.startAt - now);
           return t('stop-start', atText, rem);
         }
-        const progress = `${aa.attempt}/${aa.maxAttempts}`;
+        const index = aa.phase === 'waiting' ? aa.attempt : aa.attempt - 1;
+        const model = aa.targets.length > 1 ? aa.targets[index % aa.targets.length] + ' · ' : '';
+        const progress = `${model}${aa.attempt}/${aa.maxAttempts === 0 ? '∞' : aa.maxAttempts}`;
         if (aa.phase === 'requesting') {
           const rem = typeof aa.attemptDeadlineAt === 'number'
             ? Math.max(0, Math.ceil((aa.attemptDeadlineAt - Date.now()) / 1000))
@@ -3302,10 +3352,10 @@
         return t('stop', progress);
       }
 
-      function renderAutoApplyControls(displayHw) {
+      function renderAutoApplyControls(selected = selectedHardware()) {
         const aa = state.autoApply;
         const btn = $('btn-auto-apply');
-        const hwStatus = getHardwareStatus(displayHw);
+        const hwStatus = getHardwareStatus(selected[0]);
         const locked = aa.pending || aa.active || !isSignedIn();
         $('input-retry-interval').disabled = locked;
         $('input-retry-max').disabled = locked;
@@ -3328,17 +3378,39 @@
         }
       }
 
+      // A new user's preselected T4 must not silently join the first GPU choice.
+      let pickedHardware = false;
+      function selectHardware(item) {
+        if (selectionLocked()) return;
+        const selected = selectedHardware();
+        const ids = selected.map(h => h.id);
+        if (item.variant !== 'GPU' || selected[0]?.variant !== 'GPU'
+            || (!pickedHardware && ids.length === 1 && ids[0] === 'T4')) {
+          state.targets = [item.id];
+        } else if (!ids.includes(item.id)) {
+          state.targets = [...ids, item.id];
+        } else if (ids.length > 1) {
+          state.targets = ids.filter(id => id !== item.id);
+        }
+        pickedHardware = true;
+        renderHardware();
+        renderStatusAndCards();
+        persistUiSettings();
+      }
+
       function renderHardware() {
-        const displayHw = getDisplayHardware();
         const grid = $('hw-grid');
+        const focusedId = grid.contains(document.activeElement) ? document.activeElement.dataset.hwId : null;
         grid.replaceChildren();
         const paidAccess = hasPaidQuotaAccess();
 
         const catalog = getCatalogHardware();
+        const selected = selectedHardware(catalog);
+        const highRam = state.autoApply.active ? state.autoApply.highRam : state.highRam;
         for (const item of catalog) {
           const status = getHardwareStatus(item);
           const available = status === 'available';
-          const useHi = paidAccess && item.supportsHighRam && state.highRam;
+          const useHi = paidAccess && item.supportsHighRam && highRam;
           const profile = hasWorkerBridge ? getLearnedProfile(item.id, useHi) : null;
           let rate = '';
           let rateUnmeasured = false;
@@ -3370,8 +3442,8 @@
           btn.type = 'button';
           btn.className = 'hw-card';
           btn.dataset.hwId = item.id;
-          btn.disabled = !available;
-          btn.setAttribute('aria-pressed', String(available && displayHw.id === item.id));
+          btn.disabled = !available || selectionLocked();
+          btn.setAttribute('aria-pressed', String(selected.includes(item)));
 
           const top = createEl('div', 'hw-top');
           top.appendChild(createEl('span', 'hw-name', item.name));
@@ -3380,12 +3452,7 @@
             const rateEl = createEl('span', rateUnmeasured ? 'hw-rate is-unmeasured' : 'hw-rate', rate);
             if (rateTitle) rateEl.title = rateTitle;
             top.appendChild(rateEl);
-            btn.addEventListener('click', () => {
-              state.hw = item.id;
-              renderHardware();
-              renderStatusAndCards();
-              persistUiSettings();
-            });
+            btn.addEventListener('click', () => selectHardware(item));
           } else if (status === 'loading') {
             top.appendChild(createEl('span', 'hw-lock', t('hw-loading')));
             btn.title = t('loading-hardware');
@@ -3400,16 +3467,15 @@
           btn.appendChild(top);
           btn.appendChild(createEl('span', 'hw-spec', spec));
           grid.appendChild(btn);
+          if (item.id === focusedId) btn.focus({ preventScroll: true });
         }
 
-        renderHighRamControl(displayHw);
-        renderAllowMismatchControl();
-        const selectedBadge = $('selected-hw-badge');
-        if (selectedBadge) {
-          const hiLabel = effectiveHighRam(displayHw) ? ' · High-RAM' : '';
-          selectedBadge.textContent = `${displayHw.name}${hiLabel}`;
-        }
-        renderAutoApplyControls(displayHw);
+        const order = $('hw-order');
+        order.hidden = selected.length < 2;
+        order.textContent = selected.map(item => item.id).join(' → ');
+        $('hw-hint').hidden = !order.hidden;
+        renderHighRamControl(selected);
+        renderAutoApplyControls(selected);
       }
 
       function normalizeAccelerator(raw) {
@@ -4021,7 +4087,10 @@
         } else if (removeId) {
           state.containers = state.containers.filter(c => c.id !== removeId);
           state.preview = state.containers.length ? 'running' : 'idle';
-        } else if (!res?.account && !res?.hardwareProfiles && !res?.runtimeAliases) return;
+        } else if (!res?.account && !res?.hardwareProfiles && !res?.runtimeAliases) {
+          if (res?.autoApply) renderHardware();
+          return;
+        }
         syncPollingTimers();
         renderHardware();
         renderStatusAndCards();
@@ -4061,15 +4130,17 @@
         }
         const stop = aa.active;
         const wasRequesting = aa.phase === 'requesting';
-        const hwObj = getDisplayHardware();
         let payload;
         if (!stop) {
-          if (getHardwareStatus(hwObj) !== 'available') return;
+          const selected = selectedHardware();
+          if (!selected.length || selected.some(item => getHardwareStatus(item) !== 'available')) return;
           const intervalInput = $('input-retry-interval');
           const maxInput = $('input-retry-max');
           const startInput = $('input-retry-start-at');
           const intervalSec = clampInt(intervalInput.value, AUTO_APPLY_MIN_INTERVAL_SEC, AUTO_APPLY_MAX_INTERVAL_SEC, AUTO_APPLY_DEFAULT_INTERVAL_SEC);
-          const maxAttempts = clampInt(maxInput.value, AUTO_APPLY_MIN_ATTEMPTS, AUTO_APPLY_MAX_ATTEMPTS, AUTO_APPLY_DEFAULT_MAX_ATTEMPTS);
+          const requested = maxInput.valueAsNumber;
+          const maxAttempts = requested === 0 ? 0
+            : Number.isSafeInteger(requested) ? Math.max(1, requested) : AUTO_APPLY_DEFAULT_MAX_ATTEMPTS;
           intervalInput.value = String(intervalSec);
           maxInput.value = String(maxAttempts);
 
@@ -4081,9 +4152,9 @@
           }
           if (startAt !== null && startAt <= Date.now()) return;
           payload = {
-            hw: hwObj.id,
-            highRam: effectiveHighRam(hwObj),
-            allowSpecMismatch: Boolean(state.allowSpecMismatch),
+            hw: selected[0].id,
+            targets: selected.map(item => item.id),
+            highRam: isHighRamAllowed(selected) && state.highRam,
             intervalSec,
             maxAttempts,
             startAt
@@ -4092,7 +4163,7 @@
 
         const epoch = authSessionEpoch;
         aa.pending = true;
-        renderAutoApplyControls(hwObj);
+        renderHardware();
         try {
           const res = stop
             ? await orca.plugin.request('colab.schedule.autoApply.stop')
@@ -4113,7 +4184,7 @@
         } finally {
           if (epoch === authSessionEpoch) {
             aa.pending = false;
-            renderAutoApplyControls(getDisplayHardware());
+            renderHardware();
           }
         }
       }
@@ -4241,6 +4312,22 @@
       }
 
       function renderConnectivity() {
+        const details = $('login-diagnostics');
+        const summary = $('login-network-summary');
+        const checks = state.loginChecks;
+        details.hidden = checks.length === 0;
+        const failed = checks.some(check => !check.ok);
+        summary.textContent = 'Google OAuth · ' + t(state.connectivityChecking ? 'checking' : failed ? 'unreachable' : 'ok');
+        summary.classList.toggle('failed', failed && !state.connectivityChecking);
+        const rows = $('login-network-checks');
+        rows.replaceChildren();
+        for (const check of checks) {
+          const row = createEl('div', check.ok ? 'ping-row' : 'ping-row failed');
+          const result = check.ok ? check.pingMs + ' ms'
+            : check.error === 'timeout' ? t('err-request-timeout') : check.error || t('unreachable');
+          row.append(createEl('span', '', check.host), createEl('span', '', result));
+          rows.appendChild(row);
+        }
         const dot = $('colab-ping-dot');
         const badge = $('colab-ping-badge');
         if (state.connectivityChecking) {
@@ -4433,8 +4520,8 @@
         state.releaseAtDraftById = Object.create(null);
         pendingContainersRender = false;
         lastSeenScheduleNoticeKey = '';
-        state.authPending = false;
-        state.pendingAuthUrl = null;
+        state.openingAuth = false;
+        setAuthProgress(null);
         state.containers = [];
         state.runtimesError = null;
         state.runtimesLoading = false;
@@ -4482,8 +4569,8 @@
           customClientId: state.customClientId,
           mountDrive: state.mountDrive,
           highRam: state.highRam,
-          allowSpecMismatch: Boolean(state.allowSpecMismatch),
-          hw: state.hw
+          targets: state.targets,
+          hw: state.targets[0]
         }).catch(() => {});
       }
 
@@ -4494,8 +4581,8 @@
         state.hasCustomSecret = Boolean(settings.hasCustomSecret);
         if (typeof settings.mountDrive === 'boolean') state.mountDrive = settings.mountDrive;
         if (typeof settings.highRam === 'boolean') state.highRam = settings.highRam;
-        if (typeof settings.allowSpecMismatch === 'boolean') state.allowSpecMismatch = settings.allowSpecMismatch;
-        if (typeof settings.hw === 'string') state.hw = settings.hw;
+        if (Array.isArray(settings.targets) && settings.targets.length) state.targets = settings.targets;
+        else if (settings.hw) state.targets = [settings.hw];
       }
 
       // Manual account balance refresh
@@ -5848,7 +5935,10 @@
       }
 
       function showAuthError(message) {
-        if (typeof message === 'string' && message) showError(`${t('err-auth-title')}: ${message}`);
+        // Background polling timeouts are muted by the generic toast. Sign-in errors need to survive it.
+        const error = $('login-error');
+        error.hidden = typeof message !== 'string' || !message;
+        error.textContent = error.hidden ? '' : t('err-auth-title') + ' · ' + message;
       }
 
       $('btn-signin').addEventListener('click', async () => {
@@ -5856,16 +5946,19 @@
           setPreview('idle');
           return;
         }
-        if (state.authPending && state.pendingAuthUrl) {
-          await openPendingAuthInBrowser(state.pendingAuthUrl);
-          return;
-        }
+        if (state.openingAuth || (state.authProgress && !state.pendingAuthUrl)) return;
         const epoch = authSessionEpoch;
-        $('btn-signin').disabled = true;
+        showAuthError(null);
+        state.openingAuth = true;
+        renderSignInButton();
         try {
+          if (state.pendingAuthUrl) {
+            await openPendingAuthInBrowser(state.pendingAuthUrl);
+            return;
+          }
           const saved = await orca.plugin.request('colab.bootstrap', { fast: true });
           if (epoch !== authSessionEpoch) return;
-          if (saved?.signedIn || saved?.stale) {
+          if (saved?.signedIn || saved?.stale || saved?.pendingAuthProgress) {
             await restorePanelSession(saved);
             return;
           }
@@ -5874,8 +5967,7 @@
             lang: state.lang
           });
           if (epoch !== authSessionEpoch || res?.code === 'cancelled') return;
-          state.authPending = true;
-          state.pendingAuthUrl = res.authUrl;
+          setAuthProgress(res.pendingAuthProgress, res.authUrl);
           renderStatusAndCards();
           await openPendingAuthInBrowser(res.authUrl);
         } catch (err) {
@@ -5888,14 +5980,17 @@
           }
           showAuthError(formatRequestError(err));
         } finally {
-          $('btn-signin').disabled = false;
+          if (epoch === authSessionEpoch) {
+            state.openingAuth = false;
+            renderSignInButton();
+          }
         }
       });
 
       $('btn-auth-cancel').addEventListener('click', async () => {
         authSessionEpoch += 1;
-        state.authPending = false;
-        state.pendingAuthUrl = null;
+        state.openingAuth = false;
+        setAuthProgress(null);
         renderAuthControls();
         if (hasWorkerBridge) {
           await orca.plugin.request('colab.auth.cancel').catch(() => {});
@@ -5925,12 +6020,12 @@
         void handleAutoApplyClick();
       });
       $('input-retry-start-at').addEventListener('input', () => {
-        renderAutoApplyControls(getDisplayHardware());
+        renderAutoApplyControls();
       });
       $('btn-clear-retry-start-at').addEventListener('click', () => {
         const inp = $('input-retry-start-at');
         if (inp) inp.value = '';
-        renderAutoApplyControls(getDisplayHardware());
+        renderAutoApplyControls();
       });
 
       const setRequestExpanded = bindCardToggle('btn-toggle-containers', 'colab.containersExpanded');
@@ -5940,24 +6035,21 @@
       // Switches
 
       $('sw-highram').addEventListener('click', () => {
-        const hwObj = getDisplayHardware();
-        if (!isHighRamAllowed(hwObj)) return;
+        if (selectionLocked() || !isHighRamAllowed(selectedHardware())) return;
         state.highRam = !state.highRam;
         renderHardware();
         renderStatusAndCards();
         persistUiSettings();
       });
 
-      $('sw-allow-mismatch').addEventListener('click', () => {
-        state.allowSpecMismatch = !state.allowSpecMismatch;
-        renderAllowMismatchControl();
-        persistUiSettings();
-      });
-
       function applyConnectivityResult(res) {
-        state.connectivityOk = Boolean(res?.ok);
-        state.pingMs = typeof res?.pingMs === 'number' ? res.pingMs : null;
-        if (!state.connectivityOk) showError(res?.error || t('err-desc'));
+        const checks = Array.isArray(res?.checks) ? res.checks : [];
+        const colab = checks.find(check => check.target === 'colab') || res;
+        state.connectivityOk = Boolean(colab?.ok);
+        state.pingMs = typeof colab?.pingMs === 'number' ? colab.pingMs : null;
+        state.loginChecks = checks.filter(check => check.target !== 'colab');
+        if (state.loginChecks.some(check => !check.ok)) $('login-diagnostics').open = true;
+        if (!state.connectivityOk) showError(colab?.error || t('err-desc'));
       }
 
       async function runConnectivityRecheck() {
@@ -6108,6 +6200,7 @@
 
       document.addEventListener('visibilitychange', () => {
         if (!hasWorkerBridge) return;
+        renderSignInButton();
         if (isVisible() && isSignedIn()) {
           syncPollingTimers();
           syncAutoApplyTickTimer();
@@ -6120,6 +6213,7 @@
       });
 
       window.addEventListener('pagehide', () => {
+        clearAuthTick();
         stopPolling();
         clearAutoApplyTickTimer();
       });
@@ -6704,6 +6798,11 @@
       async function initWorkerBridge() {
         if (!hasWorkerBridge) return;
         if (typeof orca.plugin.on === 'function') {
+          orca.plugin.on('colab.auth.progress', progress => {
+            if (!state.authProgress || progress?.attempt !== state.authProgress.attempt) return;
+            setAuthProgress(progress.finished ? null : progress);
+            renderAuthControls();
+          });
           orca.plugin.on('colab.auth.changed', payload => {
             if (!payload || typeof payload !== 'object') return;
             state.bootstrapLoaded = true;
@@ -6731,7 +6830,6 @@
             const previousReleases = state.scheduledReleases;
             runtimeMutationEpoch += 1;
             applyRuntimeActionSync(payload);
-            renderAutoApplyControls(getDisplayHardware());
             // Keep the release button's action and color in sync while editing the work directory.
             const releaseChanged = state.containers.some(c => previousReleases[c.id] !== state.scheduledReleases[c.id]);
             renderContainers({ force: releaseChanged });
@@ -6760,7 +6858,7 @@
           let boot = saved ?? await orca.plugin.request('colab.bootstrap', { fast: true });
           if (epoch !== authSessionEpoch) return;
           if (boot?.signedIn === false && boot?.stale === true) {
-            boot = await orca.plugin.request('colab.bootstrap');
+            boot = await orca.plugin.request('colab.bootstrap', {}, { timeoutMs: LONG_REQUEST_TIMEOUT_MS });
             if (epoch !== authSessionEpoch) return;
           }
           epoch = null;
@@ -6793,8 +6891,7 @@
             resetSignedOutState();
             state.preview = 'signed-out';
           }
-          state.pendingAuthUrl = boot?.pendingAuthUrl || null;
-          state.authPending = Boolean(state.pendingAuthUrl);
+          setAuthProgress(boot?.pendingAuthProgress, boot?.pendingAuthUrl);
           showAuthError(boot?.authError);
           if (boot?.lastConnectivity) applyConnectivityResult(boot.lastConnectivity);
           renderAll();

@@ -11,7 +11,9 @@ import {
   BUILTIN_OAUTH_CONFIG,
   DRIVE_FILE_SCOPE,
   buildGoogleAuthUrl,
+  exchangeCodeForTokens,
   fetchColabAccountInfo,
+  fetchUserProfile,
   generatePkcePair,
   getRequestedScopes,
   parseColabJsonSafe,
@@ -133,6 +135,13 @@ async function waitForPosts(worker: { readonly posts: readonly unknown[] }, expe
   }
 }
 
+async function waitForAuthChanges(worker: Awaited<ReturnType<typeof mountWorker>>, count = 1) {
+  const events = { get posts() { return worker.posts.filter(post => post.event === 'colab.auth.changed'); } };
+  await waitForPosts(events, count);
+  assert.equal(events.posts.length, count);
+  return events.posts;
+}
+
 describe('colab-oauth helpers', () => {
   test('scopes include colaboratory always and drive.file only when requested', () => {
     const withDrive = getRequestedScopes(true);
@@ -170,6 +179,9 @@ describe('colab-oauth helpers', () => {
 
       const okRes = await fetch(`${server.redirectUri}/?state=expected-state&code=auth-code-123`);
       assert.equal(okRes.status, 200);
+      const page = await okRes.text();
+      assert.match(page, /返回 Orca 查看登录结果/);
+      assert.equal(/授权成功|登录成功|auth-code-123/.test(page), false);
       const result = await server.waitForCallback;
       assert.equal(result.code, 'auth-code-123');
     } finally {
@@ -218,6 +230,51 @@ describe('colab-oauth helpers', () => {
     assert.equal(kept.scope, 'openid');
   });
 
+  test('interactive token exchange and user profile requests each get a full minute', async () => {
+    const original = AbortSignal.timeout;
+    const durations: number[] = [];
+    AbortSignal.timeout = (ms: number) => {
+      durations.push(ms);
+      return new AbortController().signal;
+    };
+    try {
+      const fetchFn = async (url: string | URL | Request, init?: RequestInit) => {
+        assert.ok(init?.signal);
+        return Response.json(String(url).endsWith('/token')
+          ? { access_token: 'mock' } : { email: 'mock@example.invalid' });
+      };
+      const tokens = await exchangeCodeForTokens({
+        fetchFn, config: BUILTIN_OAUTH_CONFIG, authMode: 'builtin',
+        code: 'fake', codeVerifier: 'fake', redirectUri: 'http://127.0.0.1:43210',
+      });
+      await fetchUserProfile({ fetchFn, accessToken: tokens.accessToken });
+      assert.deepEqual(durations, [60_000, 60_000]);
+    } finally { AbortSignal.timeout = original; }
+  });
+
+  test('connectivity checks do not send credentials or submit login requests', async () => {
+    const result = await probeColabConnectivity({ fetchFn: async (url, init) => {
+      assert.equal(init?.method, 'GET');
+      assert.equal(init?.credentials, 'omit');
+      assert.equal(init?.redirect, 'manual');
+      assert.equal(init?.body, undefined);
+      assert.equal(new Headers(init?.headers).has('authorization'), false);
+      const host = new URL(String(url)).hostname;
+      return new Response(null, { status: host === 'oauth2.googleapis.com' ? 404
+        : host === 'www.googleapis.com' ? 401 : host === 'accounts.google.com' ? 302 : 200 });
+    } });
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.checks.map(check => check.status), [200, 302, 404, 401]);
+    const failed = await probeColabConnectivity({ fetchFn: async url => {
+      if (String(url).includes('userinfo')) throw new DOMException('The operation timed out.', 'TimeoutError');
+      return new Response(null, { status: 200 });
+    } });
+    assert.equal(failed.ok, false);
+    assert.equal(failed.checks[0].ok, true);
+    assert.equal(failed.checks[3].error, 'timeout');
+    assertNoUndefinedValues(failed);
+  });
+
   test('probeColabConnectivity accepts 200..399 and rejects 4xx/5xx/network errors', async () => {
     const requested: string[] = [];
     for (const status of [200, 204, 301, 302, 399]) {
@@ -249,7 +306,7 @@ describe('colab-oauth helpers', () => {
     });
     assert.equal(errResult.ok, false);
     assert.equal(errResult.pingMs, null);
-    assert.match(errResult.error ?? '', /ETIMEDOUT/);
+    assert.equal(errResult.error, 'timeout');
   });
 
   test('Colab JSON parsing keeps object-only and array-capable responses distinct', async () => {
@@ -606,7 +663,7 @@ describe('colab-runtime helpers', () => {
     }
   });
 
-  test('verifyOrReleaseAssignment covers match, mismatch, single-shape, list fallback retry, unverifiable, 404 release retry, and allowSpecMismatch', async () => {
+  test('verifyOrReleaseAssignment covers match, mismatch, single-shape, list fallback retry, unverifiable, 404 release retry, and selected GPU alternatives', async () => {
     assert.deepEqual(Array.from(HIGH_MEM_MACHINES).sort(), ['A100', 'NONE', 'T4']);
 
     // 1. Direct match skips listAssignments and releaseRuntime.
@@ -615,7 +672,6 @@ describe('colab-runtime helpers', () => {
     const matchRes = await verifyOrReleaseAssignment({
       requested: { accelerator: 'T4', variant: 'GPU', highRam: true },
       assigned: { endpoint: 'm-1', accelerator: 'T4', variant: 1, machineShape: 1 },
-      allowSpecMismatch: false,
       listAssignments: async () => {
         listCalls += 1;
         return [];
@@ -637,7 +693,6 @@ describe('colab-runtime helpers', () => {
       const singleRes = await verifyOrReleaseAssignment({
         requested: { accelerator: accel, variant, highRam: true },
         assigned: { endpoint: 'm-s', accelerator: accel, variant, machineShape: 0 },
-        allowSpecMismatch: false,
         listAssignments: async () => [],
         releaseRuntime: async () => {
           throw new Error('must not release single-shape');
@@ -653,7 +708,6 @@ describe('colab-runtime helpers', () => {
     const mismatchRes = await verifyOrReleaseAssignment({
       requested: { accelerator: 'A100', variant: 'GPU', highRam: true },
       assigned: { endpoint: 'm-2', accelerator: 'A100', variant: 1, machineShape: 0 },
-      allowSpecMismatch: false,
       listAssignments: async () => [],
       releaseRuntime: async ep => {
         assert.equal(ep, 'm-2');
@@ -671,7 +725,6 @@ describe('colab-runtime helpers', () => {
     const mismatch500 = await verifyOrReleaseAssignment({
       requested: { accelerator: 'A100' },
       assigned: { endpoint: 'm-3', accelerator: 'T4' },
-      allowSpecMismatch: false,
       listAssignments: async () => [],
       releaseRuntime: async () => {
         rel500Attempts += 1;
@@ -689,7 +742,6 @@ describe('colab-runtime helpers', () => {
     const fallbackRes = await verifyOrReleaseAssignment({
       requested: { accelerator: 'T4', variant: 'GPU', highRam: false },
       assigned: { endpoint: 'm-4' },
-      allowSpecMismatch: false,
       listAssignments: async () => {
         fallbackAttempts += 1;
         if (fallbackAttempts === 1) return [];
@@ -716,7 +768,6 @@ describe('colab-runtime helpers', () => {
     const unvRes = await verifyOrReleaseAssignment({
       requested: { accelerator: 'T4', highRam: true },
       assigned: { endpoint: 'm-5', accelerator: 'T4', variant: 1 },
-      allowSpecMismatch: false,
       listAssignments: async () => {
         unvList += 1;
         return [];
@@ -733,22 +784,28 @@ describe('colab-runtime helpers', () => {
     assert.equal(unvRes.released, true);
     assert.match(unvRes.reason, /verify/i);
 
-    // 7. allowSpecMismatch: true never releases even on mismatch.
-    let allowedRel = 0;
-    const allowedRes = await verifyOrReleaseAssignment({
-      requested: { accelerator: 'A100' },
-      assigned: { endpoint: 'm-6', accelerator: 'NONE' },
-      allowSpecMismatch: true,
-      listAssignments: async () => [],
-      releaseRuntime: async () => {
-        allowedRel += 1;
-        return { ok: true };
-      },
+    // A selected alternative is valid, even if only the follow-up list identifies it.
+    const alternative = await verifyOrReleaseAssignment({
+      requested: { accelerator: 'A100', targets: ['A100', 'G4'], highRam: true, variant: 'GPU' },
+      assigned: { endpoint: 'm-6' },
+      listAssignments: async () => [{ endpoint: 'm-6', accelerator: 'G4', variant: 'GPU' }],
+      releaseRuntime: async () => { throw new Error('should not release G4'); },
       delayMs: 0,
     });
-    assert.equal(allowedRel, 0);
-    assert.equal(allowedRes.released, false);
-    assert.equal(allowedRes.matched, false);
+    assert.equal(alternative.matched, true);
+    assert.equal(alternative.actual.accelerator, 'G4');
+    assert.equal(alternative.released, false);
+
+    // A selected model that supports High-RAM must still satisfy the RAM setting.
+    const wrongRam = await verifyOrReleaseAssignment({
+      requested: { accelerator: 'G4', targets: ['G4', 'A100'], highRam: true, variant: 'GPU' },
+      assigned: { endpoint: 'm-7', accelerator: 'A100', variant: 'GPU', highRam: false },
+      listAssignments: async () => [],
+      releaseRuntime: async () => ({ ok: true }),
+    });
+    assert.equal(wrongRam.matched, false);
+    assert.match(wrongRam.reason, /High-RAM mismatch/);
+    assert.equal(wrongRam.released, true);
   });
 
   test('generateNotebookHash generates unique 44-char Colab notebook hashes', () => {
@@ -1466,7 +1523,7 @@ describe('colab worker handlers', () => {
         const nonce = new URL(login.authUrl).searchParams.get('state')!;
         const reply = await fetch(login.redirectUri + '/?state=' + encodeURIComponent(nonce) + '&code=good-code');
         assert.equal(reply.status, 200);
-        await waitForPosts(worker, 1);
+        await waitForAuthChanges(worker);
         const after = await boot();
         assert.equal(after.signedIn, true);
         assert.equal(after.scriptTasks.length, email === 'owner@example.com' ? 1 : 0);
@@ -1581,6 +1638,7 @@ describe('colab worker handlers', () => {
       storage: {
         'colab.settings': {
           allowedGpus: ['A100'],
+          allowSpecMismatch: true,
           cuCap: 250,
           idleMinutes: 15,
           hw: 'L4',
@@ -1602,7 +1660,8 @@ describe('colab worker handlers', () => {
       };
       assert.equal(initialBoot.settings.hw, 'L4');
       assert.equal(initialBoot.settings.highRam, false);
-      assert.equal(initialBoot.settings.allowSpecMismatch, false);
+      assert.equal('allowSpecMismatch' in initialBoot.settings, false);
+      assert.deepEqual(initialBoot.settings.targets, ['L4']);
       assert.equal('allowedGpus' in initialBoot.settings, false);
       assert.equal('cuCap' in initialBoot.settings, false);
       assert.equal('idleMinutes' in initialBoot.settings, false);
@@ -1613,6 +1672,7 @@ describe('colab worker handlers', () => {
         customClientId: 'my-client.apps.googleusercontent.com',
         customClientSecret: 'my-secret',
         allowedGpus: ['NONE', 'T4'],
+        targets: ['H100', 'G4', 'nvidia_h100'],
         cuCap: 999,
         idleMinutes: 5,
         allowSpecMismatch: true,
@@ -1626,30 +1686,26 @@ describe('colab worker handlers', () => {
       assert.equal('allowedGpus' in stored, false);
       assert.equal('cuCap' in stored, false);
       assert.equal('idleMinutes' in stored, false);
-      assert.equal(stored.allowSpecMismatch, true);
-      assert.equal(stored.hw, 'L4');
+      assert.equal('allowSpecMismatch' in stored, false);
+      assert.equal(stored.hw, 'H100');
+      assert.deepEqual(stored.targets, ['H100', 'G4']);
       assertNoUndefinedValues(stored);
 
-      // Non-boolean allowSpecMismatch keeps the previous value.
-      const keep = (await worker.request('colab.settings.save', { allowSpecMismatch: 'yes' })) as {
-        settings: { allowSpecMismatch: boolean };
-      };
-      assert.equal(keep.settings.allowSpecMismatch, true);
-
+      await worker.request('colab.settings.save', { highRam: true });
       const boot = (await worker.request('colab.bootstrap')) as {
         signedIn: boolean;
         settings: {
           authMode: string;
           customClientId: string;
           hasCustomSecret: boolean;
-          allowSpecMismatch: boolean;
+          targets: string[];
         };
       };
       assert.equal(boot.signedIn, false);
       assert.equal(boot.settings.authMode, 'custom');
       assert.equal(boot.settings.customClientId, 'my-client.apps.googleusercontent.com');
       assert.equal(boot.settings.hasCustomSecret, true);
-      assert.equal(boot.settings.allowSpecMismatch, true);
+      assert.deepEqual(boot.settings.targets, ['H100', 'G4']);
       assert.equal(host.data().secrets['colab.oauth.customSecret'], 'my-secret');
 
       const conn = (await worker.request('colab.connectivity.check')) as { ok: boolean; pingMs: number };
@@ -1687,6 +1743,126 @@ describe('colab worker handlers', () => {
       const boot = await worker.request('colab.bootstrap', { fast: true }) as { pendingAuthUrl: string | null };
       assert.equal(boot.pendingAuthUrl, null);
       assert.equal(worker.posts.some(p => p.event === 'colab.auth.changed'), false);
+    } finally { await worker.deactivate(); }
+  });
+
+  test('OAuth errors distinguish callback, token and profile stages without leaking private details', async () => {
+    for (const step of ['callback', 'token', 'profile', 'denied']) {
+      const logs: string[] = [];
+      const runtime = createWorkerRuntime({
+        startLoopback: async () => ({
+          port: 43212, redirectUri: 'http://127.0.0.1:43212',
+          waitForCallback: step === 'callback' ? Promise.reject(new Error('OAuth sign-in timed out'))
+            : Promise.resolve({ code: 'private-code' }),
+          close: async () => {},
+        }),
+        fetchFn: async url => {
+          if (step === 'denied') return Response.json({
+            error: 'invalid_grant', error_description: 'private-error@example.invalid',
+          }, { status: 400 });
+          if (String(url).endsWith('/token') && step === 'profile') {
+            return Response.json({ access_token: 'private-token' });
+          }
+          throw new DOMException('The operation timed out. private-url', 'TimeoutError');
+        },
+      });
+      const worker = await mountWorker({
+        default: (orca: OrcaWorkerApi) => runtime(Object.create(orca, {
+          log: { value: (message: string) => logs.push(message) },
+        })), deactivate,
+      }, { host: mockHost() });
+      try {
+        await worker.request('colab.auth.start', { lang: 'zh-CN' });
+        const [event] = await waitForAuthChanges(worker);
+        const message = (event?.payload as { error: string }).error;
+        assert.ok(message.includes(step === 'callback' ? '等待浏览器授权'
+          : step === 'profile' ? '获取 Google 账号信息' : '换取登录凭证'));
+        assert.ok(message.includes(step === 'denied' ? 'invalid_grant' : '超时'));
+        const stage = step === 'denied' ? 'token' : step;
+        assert.ok(logs.some(line => line.includes('stage=' + stage + ' result=failed') && line.includes('elapsedMs=')));
+        assert.equal(/private-|code_verifier|access_token|client_secret/.test(JSON.stringify([message, logs])), false);
+      } finally { await worker.deactivate(); }
+    }
+  });
+
+  test('sign-in countdown follows the active stage across panel reopen and hides the callback URL after consent', async () => {
+    let now = 1_700_000_000_000;
+    let consent!: (result: { code: string }) => void;
+    let finishToken!: (value: Response) => void;
+    let finishProfile!: (value: Response) => void;
+    const worker = await mountWorker({
+      default: createWorkerRuntime({
+        nowFn: () => now,
+        startLoopback: async () => ({
+          port: 43214, redirectUri: 'http://127.0.0.1:43214',
+          waitForCallback: new Promise(resolve => { consent = resolve; }), close: async () => {},
+        }),
+        fetchFn: async url => {
+          if (String(url).endsWith('/token')) return new Promise(resolve => { finishToken = resolve; });
+          if (String(url).includes('userinfo')) return new Promise(resolve => { finishProfile = resolve; });
+          return xssiJson({ assignments: [] });
+        },
+      }), deactivate,
+    }, { host: mockHost() });
+    type Progress = { attempt: number; stage: string; deadlineAt: number | null };
+    const boot = () => worker.request('colab.bootstrap', { fast: true }) as Promise<{
+      pendingAuthUrl: string | null; pendingAuthProgress: Progress | null;
+    }>;
+    const settle = () => new Promise(resolve => setImmediate(resolve));
+    try {
+      const start = await worker.request('colab.auth.start') as { authUrl: string; pendingAuthProgress: Progress };
+      const { attempt } = start.pendingAuthProgress;
+      assert.deepEqual(start.pendingAuthProgress, { attempt, stage: 'callback', deadlineAt: now + 180_000 });
+      now += 25_000;
+      const waiting = await boot();
+      assert.equal(waiting.pendingAuthUrl, start.authUrl);
+      assert.deepEqual(waiting.pendingAuthProgress, start.pendingAuthProgress);
+      consent({ code: 'private-code' });
+      await settle();
+      const token = await boot();
+      assert.equal(token.pendingAuthUrl, null);
+      assert.deepEqual(token.pendingAuthProgress, { attempt, stage: 'token', deadlineAt: now + 60_000 });
+      now += 12_000;
+      finishToken(Response.json({ access_token: 'private-token' }));
+      await settle();
+      const profile = await boot();
+      assert.deepEqual(profile.pendingAuthProgress, { attempt, stage: 'profile', deadlineAt: now + 60_000 });
+      finishProfile(Response.json({ email: 'private-account@example.invalid' }));
+      await waitForAuthChanges(worker);
+      const updates = worker.posts.filter(p => p.event === 'colab.auth.progress').map(p => p.payload as Progress);
+      assert.deepEqual(updates.map(p => p.stage), ['token', 'profile', 'save', 'sync']);
+      assert.deepEqual(updates.map(p => p.deadlineAt), [now + 48_000, now + 60_000, null, null]);
+      assert.ok(updates.every(p => p.attempt === attempt));
+      assert.equal(/private-|https?:|code_verifier/.test(JSON.stringify(updates)), false);
+      assert.equal((await boot()).pendingAuthProgress, null);
+    } finally { await worker.deactivate(); }
+  });
+
+  test('cancelling sign-in aborts a pending Google request without a late error', async () => {
+    let pending: AbortSignal | undefined;
+    const worker = await mountWorker({
+      default: createWorkerRuntime({
+        startLoopback: async () => ({
+          port: 43213, redirectUri: 'http://127.0.0.1:43213',
+          waitForCallback: Promise.resolve({ code: 'test' }), close: async () => {},
+        }),
+        fetchFn: async (_url, init) => {
+          pending = init!.signal!;
+          return new Promise<Response>((_, reject) => pending!.addEventListener('abort', () => reject(pending!.reason)));
+        },
+      }), deactivate,
+    }, { host: mockHost() });
+    try {
+      await worker.request('colab.auth.start');
+      await new Promise(resolve => setImmediate(resolve));
+      assert.ok(pending);
+      await worker.request('colab.auth.cancel');
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(pending.aborted, true);
+      assert.equal((worker.posts.at(-1)?.payload as { finished: boolean }).finished, true);
+      const boot = await worker.request('colab.bootstrap', { fast: true }) as { pendingAuthProgress: unknown };
+      assert.equal(boot.pendingAuthProgress, null);
+      assert.equal(worker.posts.some(post => post.event === 'colab.auth.changed'), false);
     } finally { await worker.deactivate(); }
   });
 
@@ -1813,11 +1989,8 @@ describe('colab worker handlers', () => {
 
       const cbRes = await fetch(`${started.redirectUri}/?state=${encodeURIComponent(stateParam)}&code=good-code`);
       assert.equal(cbRes.status, 200);
-      await waitForPosts(worker, 1);
-
-      assert.equal(worker.posts.length, 1);
-      assert.equal(worker.posts[0].event, 'colab.auth.changed');
-      const postPayload = worker.posts[0].payload as {
+      const [signedIn] = await waitForAuthChanges(worker);
+      const postPayload = signedIn.payload as {
         signedIn: boolean;
         profile: { email: string };
         runtimes: Array<{ id: string; firstSeenAt: number }>;
@@ -1853,9 +2026,8 @@ describe('colab worker handlers', () => {
       const state2 = new URL(started2.authUrl).searchParams.get('state');
       assert.ok(state2);
       await fetch(`${started2.redirectUri}/?state=${encodeURIComponent(state2)}&code=good-code-2`);
-      await waitForPosts(worker, 3);
-
-      const post2 = worker.posts[2].payload as {
+      const changes = await waitForAuthChanges(worker, 3);
+      const post2 = changes[2].payload as {
         signedIn: boolean;
         account: { cuBalance: number | null; error?: string };
         runtimes: Array<{ id: string; firstSeenAt: number }>;
@@ -1890,7 +2062,7 @@ describe('colab worker handlers', () => {
       await fetch(`${started.redirectUri}/?state=${encodeURIComponent(stateParam)}&error=access_denied`);
       await new Promise(resolve => setTimeout(resolve, 60));
 
-      assert.equal(worker.posts.length, 0);
+      assert.equal(worker.posts.some(post => post.event === 'colab.auth.changed'), false);
       assert.ok(host.data().secrets['colab.oauth.session.v2']);
     } finally {
       await worker.request('colab.auth.cancel').catch(() => {});
@@ -2593,7 +2765,7 @@ describe('colab worker handlers', () => {
     const active: Array<{ endpoint: string; accelerator: string; variant: number; machineShape: number }> = [];
     const host1 = makeSignedInHost({
       expiresAt: now + 86_400_000,
-      storage: { 'colab.settings': { hw: 'T4', highRam: true, allowSpecMismatch: false } },
+      storage: { 'colab.settings': { hw: 'T4', highRam: true } },
     });
     const w1 = await mountWorker(
       {
@@ -2730,7 +2902,7 @@ describe('colab worker handlers', () => {
     const freeAssignUrls: URL[] = [];
     const hostFree = makeSignedInHost({
       expiresAt: now + 86_400_000,
-      storage: { 'colab.settings': { hw: 'T4', highRam: true, allowSpecMismatch: false } },
+      storage: { 'colab.settings': { hw: 'T4', highRam: true } },
     });
     const wFree = await mountWorker(
       {
@@ -2788,7 +2960,7 @@ describe('colab worker handlers', () => {
     }
   });
 
-  test('runtimes.start handles mismatch auto-release vs allowSpecMismatch:true and assign failure outcomes', async () => {
+  test('runtimes.start handles mismatch auto-release, ignores retired settings and propagates failure outcomes', async () => {
     const now = 1_700_000_000_000;
     let mode: 'mismatch_post' | 'mismatch_omitted_shape' | 'captcha' | 'too_many' | 'tos' | 'quota' | 'denylisted' = 'mismatch_post';
     let unassignCount = 0;
@@ -2855,12 +3027,11 @@ describe('colab worker handlers', () => {
     );
 
     try {
-      // 1. Mismatch auto-release when allowSpecMismatch is false.
+      // 1. A mismatched allocation is released.
       mode = 'mismatch_post';
       const mismatchRes = (await worker.request('colab.runtimes.start', {
         hw: 'A100',
         highRam: true,
-        allowSpecMismatch: false,
       })) as {
         ok: boolean;
         released: boolean;
@@ -2897,7 +3068,6 @@ describe('colab worker handlers', () => {
       const omittedMismatch = (await worker.request('colab.runtimes.start', {
         hw: 'T4',
         highRam: true,
-        allowSpecMismatch: false,
       })) as {
         ok: boolean;
         released: boolean;
@@ -2912,23 +3082,17 @@ describe('colab worker handlers', () => {
       assert.match(omittedMismatch.mismatchReason, /High-RAM mismatch/i);
       assert.equal(omittedMismatch.actualSpec.highRam, false);
 
-      // 3. allowSpecMismatch: true keeps runtime without calling unassign and returns notice.
+      // 3. Old clients cannot bypass a strict match.
       mode = 'mismatch_post';
-      const allowedRes = (await worker.request('colab.runtimes.start', {
+      const legacy = (await worker.request('colab.runtimes.start', {
         hw: 'A100',
         highRam: true,
         allowSpecMismatch: true,
-      })) as {
-        ok: boolean;
-        runtime: { id: string; accelerator: string; highRam: boolean };
-        notice?: string;
-      };
-      assert.equal(unassignCount, 2);
-      assert.equal(allowedRes.ok, true);
-      assert.equal(allowedRes.runtime.id, 'm-s-wrong');
-      assert.equal(allowedRes.runtime.accelerator, 'T4');
-      assert.match(allowedRes.notice ?? '', /Allowed mismatch:/);
-      assertNoUndefinedValues(allowedRes);
+      })) as { ok: boolean; outcome: string };
+      assert.equal(unassignCount, 3);
+      assert.equal(legacy.ok, false);
+      assert.equal(legacy.outcome, 'mismatch');
+      assertNoUndefinedValues(legacy);
 
       // 4. Error outcomes propagated cleanly.
       mode = 'captcha';
@@ -3105,7 +3269,7 @@ describe('colab worker handlers', () => {
     const host = makeSignedInHost({
       expiresAt: now + 86_400_000,
       // Settings differ from m-old (A100 + highRam:true) to verify restartContainer preserves existing runtime spec.
-      storage: { 'colab.settings': { hw: 'T4', highRam: false, allowSpecMismatch: false } },
+      storage: { 'colab.settings': { hw: 'T4', highRam: false } },
     });
 
     const worker = await mountWorker(
@@ -3448,7 +3612,6 @@ describe('colab worker handlers', () => {
       const mismatchListFail = (await worker.request('colab.runtimes.start', {
         hw: 'A100',
         highRam: true,
-        allowSpecMismatch: false,
       })) as Record<string, unknown>;
       assert.equal(mismatchListFail.ok, false);
       assert.equal(mismatchListFail.outcome, 'mismatch');
@@ -4316,18 +4479,39 @@ describe('colab worker handlers', () => {
   test('a restored application keeps its limits and private notebook ID', () => {
     const input = { intervalSec: '1', maxAttempts: 300, hw: 'CPU', highRam: false };
     const task = startAutoApply(input, DEFAULT_RUNTIME, 10_000);
+    assert.ok(task);
     const state = autoApplySnapshot(task);
     assert.equal(state.hw, 'NONE');
-    assert.equal(state.intervalSec, 10);
-    assert.equal(state.maxAttempts, 100);
+    assert.equal(state.intervalSec, 1);
+    assert.equal(state.maxAttempts, 300);
     assert.equal('nbh' in state, false);
     assert.deepEqual(autoApplySnapshot(restoreAutoApply({ ...state, ...input })), state);
     const waiting = { ...task.job, phase: 'waiting', attempt: 1, nextAttemptAt: 30_000 };
     const resumed = restoreAutoApply(waiting);
     assert.equal(resumed?.job.startAt, null);
     assert.equal(resumed?.job.nbh, task.job.nbh);
-    assert.equal(restoreAutoApply({ ...waiting, attempt: 100 }), null);
+    assert.equal(restoreAutoApply({ ...waiting, attempt: 299 })?.job.attempt, 299);
+    assert.equal(restoreAutoApply({ ...waiting, attempt: 300 }), null);
     assert.equal(restoreAutoApply({ ...waiting, phase: 'requesting' }), null);
+    const legacy = restoreAutoApply({
+      ...waiting, targets: undefined, hw: 'H100', allowSpecMismatch: true, intervalSec: 180,
+    });
+    assert.deepEqual(legacy?.job.targets, ['H100']);
+    assert.equal(legacy?.job.intervalSec, 180);
+    assert.equal('allowSpecMismatch' in autoApplySnapshot(legacy), false);
+  });
+
+  test('retry defaults stay finite and only explicit zero enables unlimited attempts', () => {
+    const job = (input: Record<string, unknown>) => startAutoApply(input, DEFAULT_RUNTIME, 10_000)!.job;
+    assert.equal(job({}).intervalSec, 60);
+    assert.equal(job({ intervalSec: 0 }).intervalSec, 1);
+    assert.equal(job({ intervalSec: 3601 }).intervalSec, 3600);
+    for (const maxAttempts of [null, undefined, '', ' ', 'bad', '0bad', 0.5, NaN, Infinity]) {
+      assert.equal(job({ maxAttempts }).maxAttempts, 10);
+    }
+    assert.equal(job({ maxAttempts: -1 }).maxAttempts, 1);
+    assert.equal(job({ maxAttempts: '0' }).maxAttempts, 0);
+    assert.equal(job({ maxAttempts: 1_000_000 }).maxAttempts, 1_000_000);
   });
 
   test('scheduled auto-apply supports immediate retry, scheduled start, grace catch-up, expiry >5m, stop, and signout clear', async () => {
@@ -4396,7 +4580,7 @@ describe('colab worker handlers', () => {
       assert.equal(past.ok, false);
       assert.equal(past.code, 'past_time');
 
-      // Schedule in future (+300s), clamp interval 9->10 and maxAttempts 200->100.
+      // A scheduled job keeps a sub-10s interval and a limit above 100 attempts.
       const sched = (await worker.request('colab.schedule.autoApply.start', {
         hw: 'T4',
         highRam: false,
@@ -4406,8 +4590,8 @@ describe('colab worker handlers', () => {
       })) as { ok: boolean; autoApply: { phase: string; intervalSec: number; maxAttempts: number } };
       assert.equal(sched.ok, true);
       assert.equal(sched.autoApply.phase, 'scheduled');
-      assert.equal(sched.autoApply.intervalSec, 10);
-      assert.equal(sched.autoApply.maxAttempts, 100);
+      assert.equal(sched.autoApply.intervalSec, 9);
+      assert.equal(sched.autoApply.maxAttempts, 200);
       assertNoUndefinedValues(sched);
 
       // Stop while scheduled stops immediately.
@@ -4594,7 +4778,7 @@ describe('colab worker handlers', () => {
       expiresAt: now + 3_600_000,
       storage: stored === undefined ? {} : { 'colab.scheduledAutoApply.v1': stored },
     });
-    type Pending = { nbh: string; shape: string | null; signal: AbortSignal; reply: (response: Response) => void };
+    type Pending = { nbh: string; accelerator: string | null; shape: string | null; signal: AbortSignal; reply: (response: Response) => void };
     const posts: Pending[] = [];
     const checks: Pending[] = [];
     const releases: string[] = [], releaseChecks: Pending[] = [];
@@ -4608,6 +4792,7 @@ describe('colab worker handlers', () => {
       // Deliberately let replies arrive after cancellation to test stale-result guards.
       const hold = (requests: Pending[]) => new Promise<Response>(reply => {
         requests.push({
+          accelerator: url.searchParams.get('accelerator'),
           nbh: url.searchParams.get('nbh') ?? '', shape: url.searchParams.get('shape'), signal: init!.signal!, reply,
         });
       });
@@ -4636,10 +4821,10 @@ describe('colab worker handlers', () => {
     }, { host });
     let worker = await mount();
     const snapshot = () => worker.request('colab.bootstrap', { fast: true }) as Promise<{
-      autoApply: { active: boolean; phase: string; attempt: number; nextAttemptAt: number | null };
+      autoApply: { active: boolean; phase: string; attempt: number; maxAttempts: number; nextAttemptAt: number | null; targets: string[] };
       runtimes: { id: string }[];
       scheduledReleases: Record<string, number>;
-      scheduleNotice?: { outcome: string; released?: boolean };
+      scheduleNotice?: { kind: string; outcome: string; released?: boolean };
     }>;
     const settle = () => new Promise<void>(resolve => setImmediate(resolve));
     const start = async (startAt: number | null = null) => {
@@ -4664,6 +4849,142 @@ describe('colab worker handlers', () => {
     await snapshot();
     return { get worker() { return worker; }, now, control, posts, checks, releaseChecks, releases, spec, start, stop, tick, settle, snapshot, restart, close: () => worker.deactivate() };
   }
+
+  test('unlimited attempts wait a full second, survive reload past 100 and stop on request', async () => {
+    const f = await applyFixture();
+    try {
+      await f.worker.request('colab.schedule.autoApply.start', {
+        targets: ['H100', 'G4'], intervalSec: 1, maxAttempts: 0,
+      });
+      await f.settle();
+      for (let i = 0; i < 101; i++) {
+        assert.equal(f.posts.length, i + 1);
+        assert.equal(f.posts[i].accelerator, i % 2 === 0 ? 'H100' : 'G4');
+        f.posts[i].reply(new Response('busy', { status: 503 }));
+        await f.settle();
+        if (i === 0) {
+          await f.tick(999);
+          assert.equal(f.posts.length, 1);
+        }
+        if (i < 100) await f.tick((i + 1) * 1000);
+      }
+      await f.restart();
+      const { autoApply } = await f.snapshot();
+      assert.equal(autoApply.maxAttempts, 0);
+      assert.equal(autoApply.attempt, 101);
+      assert.equal(autoApply.phase, 'waiting');
+      await f.tick(101_000);
+      assert.equal(f.posts[101].accelerator, 'G4');
+      assert.equal(f.posts[101].nbh, f.posts[0].nbh);
+      f.posts[101].reply(new Response('busy', { status: 503 }));
+      await f.settle();
+      await f.stop();
+      await f.restart();
+      await f.tick(110_000);
+      assert.equal((await f.snapshot()).autoApply.active, false);
+      assert.equal(f.posts.length, 102);
+    } finally { await f.close(); }
+  });
+
+  test('a finite limit above 100 still ends exactly at that limit and fatal errors stop unlimited mode', async () => {
+    for (const maxAttempts of [101, 0]) {
+      const f = await applyFixture(maxAttempts);
+      try {
+        await f.start();
+        const count = maxAttempts || 1;
+        for (let i = 0; i < count; i++) {
+          f.posts[i].reply(new Response('error', { status: maxAttempts ? 503 : 412 }));
+          await f.settle();
+          await f.tick((i + 1) * 10_000);
+        }
+        assert.equal(f.posts.length, count);
+        const done = await f.snapshot();
+        assert.equal(done.autoApply.active, false);
+        assert.equal(done.scheduleNotice?.kind, maxAttempts ? 'auto-apply-exhausted' : 'auto-apply-fatal');
+      } finally { await f.close(); }
+    }
+  });
+
+  test('ordered GPUs share one attempt limit and a 60s interval across reload', async () => {
+    const f = await applyFixture();
+    try {
+      const started = await f.worker.request('colab.schedule.autoApply.start', {
+        targets: ['H100', 'G4', 'nvidia_h100'], maxAttempts: 3,
+      }) as { ok: boolean };
+      assert.equal(started.ok, true);
+      await f.settle();
+      assert.deepEqual(f.posts.map(p => p.accelerator), ['H100']);
+      await f.tick(5_000);
+      f.posts[0].reply(new Response('busy', { status: 503 }));
+      await f.settle();
+      await f.restart();
+      const waiting = (await f.snapshot()).autoApply;
+      assert.deepEqual(waiting.targets, ['H100', 'G4']);
+      assert.equal(waiting.nextAttemptAt, f.now + 65_000);
+      await f.tick(64_999);
+      assert.equal(f.posts.length, 1);
+      await f.tick(65_000);
+      assert.equal(f.posts[1].accelerator, 'G4');
+      f.posts[1].reply(new Response('busy', { status: 503 }));
+      await f.settle();
+      await f.tick(125_000);
+      assert.deepEqual(f.posts.map(p => p.accelerator), ['H100', 'G4', 'H100']);
+      assert.equal(new Set(f.posts.map(p => p.nbh)).size, 1);
+      f.posts[2].reply(new Response('busy', { status: 503 }));
+      await f.settle();
+      await f.tick(185_000);
+      assert.equal(f.posts.length, 3);
+      assert.equal((await f.snapshot()).autoApply.active, false);
+    } finally { await f.close(); }
+  });
+
+  test('scheduled GPU rotation honors custom timing, per-model RAM and stops on any selected GPU', async () => {
+    const f = await applyFixture();
+    try {
+      await f.worker.request('colab.schedule.autoApply.start', {
+        targets: ['A100', 'G4'], startAt: f.now + 1_000, intervalSec: 17, highRam: true,
+      });
+      await f.restart();
+      assert.equal(f.posts.length, 0);
+      await f.tick(1_000);
+      assert.equal(f.posts[0].accelerator, 'A100');
+      assert.equal(f.posts[0].shape, 'hm');
+      f.posts[0].reply(new Response('busy', { status: 503 }));
+      await f.settle();
+      await f.tick(17_999);
+      assert.equal(f.posts.length, 1);
+      await f.tick(18_000);
+      assert.equal(f.posts[1].accelerator, 'G4');
+      assert.equal(f.posts[1].shape, null);
+      f.posts[1].reply(xssiJson({ ...f.spec('m-selected'), accelerator: 'A100', machineShape: 1 }));
+      await f.settle();
+      await f.tick(100_000);
+      assert.equal(f.posts.length, 2);
+      assert.deepEqual(f.releases, []);
+      const done = await f.snapshot();
+      assert.equal(done.autoApply.active, false);
+      assert.equal(done.runtimes[0].id, 'm-selected');
+    } finally { await f.close(); }
+  });
+
+  test('GPU selection rejects mixed types and cannot accept an unselected GPU via legacy settings', async () => {
+    const f = await applyFixture();
+    try {
+      for (const targets of [[], ['H100', 'cpu'], ['G4', 'v5e-1'], ['G4', '']]) {
+        const invalid = await f.worker.request('colab.schedule.autoApply.start', { targets }) as { ok: boolean };
+        assert.equal(invalid.ok, false);
+      }
+      assert.equal(f.posts.length, 0);
+      await f.worker.request('colab.schedule.autoApply.start', { targets: ['H100', 'G4'], allowSpecMismatch: true });
+      await f.settle();
+      f.posts[0].reply(xssiJson(f.spec('m-other-gpu')));
+      await f.settle();
+      assert.deepEqual(f.releases, ['GET', 'POST']);
+      const done = await f.snapshot();
+      assert.equal(done.scheduleNotice?.outcome, 'mismatch');
+      assert.equal(done.autoApply.active, false);
+    } finally { await f.close(); }
+  });
 
   test('a pending release timer cannot reappear after its runtime vanished during a write', async () => {
     let unblock!: () => void;
@@ -4807,7 +5128,7 @@ describe('colab worker handlers', () => {
   });
 
   test('one Start sends one assignment, rejects duplicate starts and stops on success', async () => {
-    for (const maxAttempts of [1, 10]) {
+    for (const maxAttempts of [0, 1, 10]) {
       const f = await applyFixture(maxAttempts);
       try {
         assert.equal(await f.start(), true);
@@ -4849,7 +5170,9 @@ describe('colab worker handlers', () => {
 
   test('old paired jobs resume at most one request and never follow a successful or interrupted one', async () => {
     const startAt = 1_700_000_010_000;
-    const first = startAutoApply({ highRam: false }, DEFAULT_RUNTIME, startAt).job;
+    const task = startAutoApply({ highRam: false }, DEFAULT_RUNTIME, startAt);
+    assert.ok(task);
+    const first = task.job;
     const second = { ...first, nbh: 'b'.repeat(44) };
     const waiting = { ...second, phase: 'waiting', attempt: 1, nextAttemptAt: startAt, startAt: null };
     const cases: [JsonValue, string | null][] = [

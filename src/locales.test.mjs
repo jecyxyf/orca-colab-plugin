@@ -38,10 +38,11 @@ test('panel and worker have messages for literal translation keys', () => {
       assert.ok(Object.hasOwn(en, key), file + ' ' + key);
     }
   }
-  for (const key of ['opt-highram', 'opt-allow-mismatch']) {
-    assert.ok(en[key]);
-    assert.equal(en[key + '-desc'], undefined);
-  }
+  assert.ok(en['opt-highram']);
+  assert.equal(en['opt-highram-desc'], undefined);
+  assert.ok(en['hw-multi-hint']);
+  assert.equal(en['opt-allow-mismatch'], undefined);
+  assert.doesNotMatch(read('./panel.html'), /allow-mismatch|allowSpecMismatch/);
 });
 
 test('old preferences, invalid languages and failed or overlapping writes', async () => {
