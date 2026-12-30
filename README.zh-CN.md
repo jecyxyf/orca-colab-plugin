@@ -10,7 +10,7 @@
 
 **Colab Plugin 是由社区独立开发的非官方 Google Colab 插件。** 本项目与 Google 无隶属关系，也未获 Google 官方认可。
 
-在 [Orca](https://github.com/stablyai/orca) 右侧栏申请 Google Colab GPU 或 TPU。资源紧张时，可以设置重试间隔和次数。Python 脚本可以立即运行，也可以定时运行。在终端查看输出，训练结束后把结果下载到本地或保存到 Google Drive。
+在 [Orca](https://github.com/stablyai/orca) 右侧栏申请 Google Colab GPU 或 TPU。可以同时选中多款 GPU，让插件按选择顺序逐个尝试，拿到一个符合要求的容器就停止。Python 脚本可以立即运行，也可以定时运行。在终端查看输出，训练结束后把结果下载到本地或保存到 Google Drive。
 
 如果容器已在运行，可以直接使用。想让 AI 编程助手（Harness）接手时，选好远端工作目录，复制连接提示词发给它即可。
 
@@ -21,7 +21,7 @@
 <table>
   <tr>
     <td width="33%" align="center" valign="top">
-      <a href="./assets/readme/zh-CN/request.png"><img src="./assets/readme/zh-CN/request.webp" width="100%" alt="申请容器，选中 T4 GPU，可设置重试间隔、最大次数和开始时间"></a><br>
+      <a href="./assets/readme/zh-CN/request.png"><img src="./assets/readme/zh-CN/request.webp" width="100%" alt="依次选中 H100 和 G4，重试间隔 60 秒，最多共尝试 10 次"></a><br>
       <sub><b>申请容器</b></sub>
     </td>
     <td width="33%" align="center" valign="top">
@@ -46,15 +46,18 @@
 | Manage Colab Files | 打开容器的文件目录，上传、下载或编辑文件。 |
 | Schedule Python Scripts on Colab | 选择本地或远端脚本，设置时间，点击「运行」后才会安排任务。 |
 | Monitor Colab Resources | 刷新所有运行中容器的内存、磁盘和可用的 GPU 数据。 |
-| Connect Coding Agent to Colab | 定位到工作目录输入框，方便你设置目录并复制连接提示词给编程助手。 |
+| Connect Coding Agent to Colab | 定位到 **Harness 工作目录** 输入框。设置目录后，点击 **复制 Harness 连接提示词**。 |
 
 如果有多个容器在运行，打开终端、管理文件或连接编程助手时，会先让你选择容器。
 
 ### 3.1 申请容器
 
-1. 登录 Google，查看剩余算力（CU）。选择 CPU、GPU 或 TPU。高内存模式默认关闭，支持该模式的机型可以手动开启。
-2. 设置重试间隔（最短 10 秒）和最大尝试次数。「开始时间」留空表示立即申请，填写未来的本机时间即可预约。
-3. 点击 **许愿** 提交申请。每次只申请一个容器。遇到临时错误时，插件会自动重试，直到成功或达到次数上限。点击 **停止** 可取消后续尝试。请在「运行中容器」里及时释放用不到的容器。
+1. 点击 **登录 Google**，在浏览器中完成授权。登录按钮会显示当前步骤和倒计时。如果登录超时，查看面板上的报错和各项网络检测结果。
+2. 查看剩余算力（CU），选择 CPU、GPU 或 TPU。GPU 可以多选，CPU 和 TPU 只能单选。高内存模式默认关闭，支持该模式的机型可以手动开启。
+3. 重试间隔默认 **60 秒**，可设为 **1 到 3600 秒**。最大次数默认 **10 次**，所有机型合计，填 **0** 表示不限次数。插件的间隔设置不改变 Colab 的用量和频率限制。
+4. 「开始时间」留空可立即申请，填写未来的本机时间即可预约。点击 **许愿** 后，每次只申请一个容器。先选 H100 再选 G4，遇到可重试的错误时，就按 H100 → G4 → H100 的顺序轮换。获得符合要求的容器后自动停止。
+
+点击 **停止** 可取消后续尝试。用完后，请在「运行中容器」里释放容器。
 
 ### 3.2 管理运行中的容器和文件
 
@@ -98,7 +101,7 @@
 本机编程助手只要能读取 [Colab 技能](./skills/colab-skill/SKILL.md) 并运行 Node.js 命令，就可以使用连接提示词。
 
 1. 在容器卡片的 **Harness 工作目录** 填入已有的远端绝对路径，例如 `/content/demo`。留空默认使用 `/content`。
-2. 点击黄色的 **复制 Harness 连接提示词**，粘贴到助手对话中。如果剪贴板不可用，可从卡片内的文本框手动复制。
+2. 点击黄色的 **复制 Harness 连接提示词**，将提示词粘贴到本地 Harness 的对话框中。如果剪贴板不可用，请从按钮下方的文本框手动复制。
 3. 追加具体任务，例如「先检查当前目录，运行 train.py，把输出保存在 outputs 下」。助手会先核对容器和目录。目标不可用时，按提示词要求停止。
 
 提示词包含容器 ID、工作目录和技能路径，不含登录凭据。**技能与插件分别登录和退出**。技能首次要求授权时，请选择拥有该容器的 Google 账号。
@@ -121,13 +124,20 @@
 2. 在 **Orca → 设置 → 插件 → 开发目录** 中添加该目录，核对权限并启用。开发目录会跟随本地文件变化重新加载，请使用可信源码。
 3. 打开本地工作区，在右侧栏选择 **Colab Plugin**，点击 **登录 Google**，在浏览器中完成授权。返回面板，确认能看到算力余额和容器列表。
 
-也可以用 Orca 命令行安装指定版本。先在 [GitHub 发布页](https://github.com/jecyxyf/orca-colab-plugin/releases) 核对版本标签。下例使用 **v0.0.6**。核对所需权限后，按终端给出的授权命令继续。
+也可以用 Orca 命令行安装指定版本。先在 [GitHub 发布页](https://github.com/jecyxyf/orca-colab-plugin/releases) 确认下列版本已发布。核对所需权限后，按终端给出的授权命令继续。
 
 ```sh
-orca plugin install jecyxyf/orca-colab-plugin@v0.0.6
+orca plugin install jecyxyf/orca-colab-plugin@v0.0.7
 ```
 
 ## 7. 版本更新
+
+### v0.0.7
+
+- 支持多选 GPU，按选择顺序轮流申请。移除「允许规格不匹配」选项，只接受符合所选规格的容器。
+- 重试间隔默认 60 秒，最短 1 秒。最大次数不再限于 100 次，填 0 即可不限次数。
+- Google 登录按钮显示当前步骤和倒计时。登录超时会提示卡在哪一步，并可分别查看 Google 和 Colab 的连接情况。
+- 工作目录、复制按钮和复制提示都标明了用途。简体和繁体中文保留 **Harness**，其余 15 种语言保留 **Agent**。
 
 ### v0.0.6
 

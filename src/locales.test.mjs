@@ -30,6 +30,16 @@ test('every menu option has a PNG flag and a complete dictionary with matching a
   }
 });
 
+test('the connection prompt controls and copy messages name the Harness or Agent in every language', () => {
+  for (const code of codes) {
+    const messages = dictionary(code);
+    const name = code.startsWith('zh-') ? /\bHarness\b/ : /\bAgent\b/;
+    for (const key of ['btn-harness', 'harness-cwd', 'harness-copied', 'harness-manual']) {
+      assert.match(messages[key], name, code + ' ' + key);
+    }
+  }
+});
+
 test('panel and worker have messages for literal translation keys', () => {
   const en = dictionary('en');
   for (const file of ['panel.html', 'worker.ts', 'terminal-client.mjs', 'colab-oauth.ts', 'colab-session.ts']) {

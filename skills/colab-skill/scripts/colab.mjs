@@ -51,6 +51,8 @@ var BUILTIN_OAUTH_CONFIG = {
 };
 var GOOGLE_AUTH_URI = "https://accounts.google.com/o/oauth2/v2/auth";
 var GOOGLE_TOKEN_URI = "https://oauth2.googleapis.com/token";
+var LOGIN_REQUEST_TIMEOUT_MS = 6e4;
+var LOGIN_CALLBACK_TIMEOUT_MS = 18e4;
 var COLAB_CLIENT_AGENT = "colab-cli";
 var BASE_COLAB_SCOPES = [
   "openid",
@@ -96,21 +98,21 @@ function escapeHtml(text) {
 async function startLoopbackAuthServer(options) {
   const lang = options.lang ?? "zh-CN";
   const t = options.translate ?? ((key, detail) => (lang === "en" ? {
-    "oauth-ok": "Google sign-in complete",
+    "oauth-ok": "Google authorization received",
     "oauth-fail": "Google sign-in failed",
-    "oauth-return": "Colab is authorized. Close this tab and return to Orca.",
+    "oauth-return": "Return to Orca to check the sign-in result. You can close this tab.",
     "oauth-denied": "Authorization failed: " + detail,
     "oauth-invalid": "Invalid OAuth state",
     "oauth-missing": "Missing authorization code"
   } : {
-    "oauth-ok": "Google \u6388\u6743\u6210\u529F",
+    "oauth-ok": "\u5DF2\u6536\u5230 Google \u6388\u6743",
     "oauth-fail": "Google \u6388\u6743\u672A\u5B8C\u6210",
-    "oauth-return": "\u5DF2\u5B8C\u6210 Colab \u6388\u6743\uFF0C\u53EF\u4EE5\u5173\u95ED\u5F53\u524D\u6807\u7B7E\u9875\u5E76\u8FD4\u56DE Orca\u3002",
+    "oauth-return": "\u8BF7\u8FD4\u56DE Orca \u67E5\u770B\u767B\u5F55\u7ED3\u679C\u3002\u53EF\u4EE5\u5173\u95ED\u6B64\u6807\u7B7E\u9875\u3002",
     "oauth-denied": "\u6388\u6743\u5931\u8D25\uFF1A" + detail,
     "oauth-invalid": "\u6388\u6743\u72B6\u6001\u65E0\u6548",
     "oauth-missing": "\u7F3A\u5C11\u6388\u6743\u7801"
   })[key] ?? key);
-  const timeoutMs = options.timeoutMs ?? 18e4;
+  const timeoutMs = options.timeoutMs ?? LOGIN_CALLBACK_TIMEOUT_MS;
   let settle;
   let settled = false;
   const waitForCallback = new Promise((resolve, reject) => {
@@ -140,7 +142,7 @@ async function startLoopbackAuthServer(options) {
       const desc = reqUrl.searchParams.get("error_description") || oauthError;
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
       res.end(callbackHtml(false, lang, t, desc));
-      settle({ ok: false, error: new Error(`OAuth denied: ${desc}`) });
+      settle({ ok: false, error: Object.assign(new Error(`OAuth denied: ${desc}`), { oauthCode: oauthError }) });
       void close();
       return;
     }
@@ -196,12 +198,12 @@ async function exchangeCodeForTokens(params) {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: body.toString(),
-    signal: AbortSignal.timeout(15e3)
+    signal: AbortSignal.timeout(LOGIN_REQUEST_TIMEOUT_MS)
   });
   const json = await parseJsonSafe(res);
   if (!res.ok || typeof json?.access_token !== "string") {
     const detail = formatOAuthError(json, res.status);
-    throw new Error(`Token exchange failed: ${detail}`);
+    throw Object.assign(new Error(`Token exchange failed: ${detail}`), { status: res.status, oauthCode: json?.error });
   }
   const expiresInSec = typeof json.expires_in === "number" ? json.expires_in : 3600;
   return {
@@ -281,7 +283,8 @@ async function parseJsonSafe(res) {
   try {
     const data = await res.json();
     return data && typeof data === "object" ? data : null;
-  } catch {
+  } catch (err) {
+    if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")) throw err;
     return null;
   }
 }
