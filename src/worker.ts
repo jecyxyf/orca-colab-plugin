@@ -11,7 +11,7 @@ import { listenLoopback } from './loopback.ts';
 import { scheduleWriter } from './schedule-storage.ts';
 import { openPythonDialog } from './script-picker.ts';
 import {
-  DEFAULT_RUNTIME, applyDueAt, autoApplySnapshot, restoreAutoApply, startAutoApply,
+  DEFAULT_RUNTIME, applyDueAt, autoApplySnapshot, hardwareSelection, hasAttemptsLeft, restoreAutoApply, startAutoApply,
   type AutoApplyTask,
 } from './auto-apply.ts';
 export type { AutoApplyPhase, AutoApplyState } from './auto-apply.ts';
@@ -25,12 +25,15 @@ import {
 } from './colab-session.ts';
 import {
   BUILTIN_OAUTH_CONFIG,
+  LOGIN_CALLBACK_TIMEOUT_MS,
+  LOGIN_REQUEST_TIMEOUT_MS,
   buildGoogleAuthUrl,
   exchangeCodeForTokens,
   fetchColabAccountInfo,
   fetchUserProfile,
   generatePkcePair,
   getRequestedScopes,
+  loginFailureReason,
   probeColabConnectivity,
   startLoopbackAuthServer,
   type AuthMode,
@@ -55,6 +58,7 @@ import {
   driveMountCode,
   fetchDriveMountStatus,
   fetchRuntimeResourceSnapshot,
+  isTpuAccelerator,
   isTrustedProxyUrl,
   isValidEndpoint,
   listAssignments,
@@ -136,12 +140,36 @@ const TERMINAL_BODY_MAX_BYTES = 4096;
 const PROXY_REFRESH_RETRY_MS = 30_000;
 const STATUS_BAR_ITEM_ID = 'colab-status';
 
+type LoginStage = 'callback' | 'token' | 'profile' | 'save' | 'sync';
+type LoginProgress = { attempt: number; stage: LoginStage; deadlineAt: number | null };
+
+function loginProgress(attempt: number, stage: LoginStage, startedAt: number): LoginProgress {
+  const duration = stage === 'callback' ? LOGIN_CALLBACK_TIMEOUT_MS
+    : stage === 'token' || stage === 'profile' ? LOGIN_REQUEST_TIMEOUT_MS : null;
+  return { attempt, stage, deadlineAt: duration === null ? null : startedAt + duration };
+}
+
+function loginErrorText(stage: LoginStage, reason: string, translate: (key: string) => string): string {
+  const labels = {
+    callback: translate('oauth-step-callback'),
+    token: translate('oauth-step-token'),
+    profile: translate('oauth-step-profile'),
+    save: translate('oauth-step-save'),
+    sync: translate('oauth-step-sync'),
+  };
+  const host = stage === 'token' ? 'oauth2.googleapis.com' : stage === 'profile' ? 'www.googleapis.com' : '';
+  const detail = reason === 'timeout' ? translate('err-request-timeout')
+    : reason === 'missing_code' ? translate('oauth-missing')
+    : reason === 'error' ? translate('oauth-fail') : reason;
+  return [labels[stage], host, detail].filter(Boolean).join(' · ');
+}
+
 export type StoredSettings = {
   authMode: AuthMode;
   customClientId: string;
   mountDrive: boolean;
   highRam: boolean;
-  allowSpecMismatch: boolean;
+  targets: string[];
   hw: string;
   lang: string;
 };
@@ -382,7 +410,6 @@ function scopesEqual(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((item, index) => item === b[index]);
 }
 
-const TPU_ACCELERATORS = new Set(['V5E1', 'V6E1', 'V28']);
 const PAID_ACCELERATORS = new Set(['L4', 'A100', 'G4', 'H100', 'V5E1', 'V6E1']);
 
 function asRecord(input: unknown): Record<string, unknown> {
@@ -393,7 +420,7 @@ function asRecord(input: unknown): Record<string, unknown> {
 
 function resolveVariantForAccelerator(accelerator: string, fallbackVariant?: unknown): RuntimeVariant {
   if (accelerator === 'NONE') return 'DEFAULT';
-  if (TPU_ACCELERATORS.has(accelerator)) return 'TPU';
+  if (isTpuAccelerator(accelerator)) return 'TPU';
   if (fallbackVariant !== undefined && parseVariant(fallbackVariant) === 'TPU') return 'TPU';
   return 'GPU';
 }
@@ -459,7 +486,9 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
   let lastConnectivity: ConnectivityResult | null = null;
   let lastAccountInfo: ColabAccountInfo | null = null;
   let authAttempt = 0;
-  let pendingAuth: { server: LoopbackAuthServer; authUrl: string } | null = null;
+  let pendingAuth: {
+    server: LoopbackAuthServer; authUrl: string; controller: AbortController; progress: LoginProgress;
+  } | null = null;
   let refreshPromise: Promise<{ tokens: TokenPayload | null; error?: string }> | null = null;
   let proxyRefreshPromise: Promise<{ ok: boolean; error?: string }> | null = null;
   let authGeneration = 0;
@@ -572,10 +601,20 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     }
   }
 
+  function postLoginProgress(progress: LoginProgress, finished = false) {
+    // Never broadcast the authorization URL, code or tokens. Reopened panels use bootstrap.
+    if (!activeOrca || disposed) return;
+    try {
+      activeOrca.panels.post('colab.auth.progress', { ...progress, finished });
+    } catch { /* The last panel may have closed. */ }
+  }
+
   const cancelPendingAuth = async () => {
     const attempt = ++authAttempt;
     const current = pendingAuth;
     pendingAuth = null;
+    current?.controller.abort();
+    if (current) postLoginProgress(current.progress, true);
     await current?.server.close().catch(() => {});
     return attempt;
   };
@@ -1590,7 +1629,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     let notice: ScheduleNotice | undefined;
     const fatal = !result.ok && (AUTO_APPLY_STOP_OUTCOMES.has(result.outcome)
       || ('shouldPromptRecaptcha' in result && result.shouldPromptRecaptcha) || ('fatal' in result && result.fatal));
-    if (!result.ok && !fatal && attempt < maxAttempts) {
+    if (!result.ok && !fatal && hasAttemptsLeft(job)) {
       job.phase = 'waiting';
       job.nextAttemptAt = Math.round(nowFn() + job.intervalSec * 1000);
       job.attemptDeadlineAt = null;
@@ -1629,8 +1668,9 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       } else {
         result = await provisionRuntime({
           orca, source: 'start', accessToken: auth.tokens.accessToken,
-          requestedHw: job.hw, requestedHighRam: job.highRam, usedSettingsDefaultHighRam: false,
-          allowSpecMismatch: job.allowSpecMismatch, accountInfo: lastAccountInfo, task,
+          requestedHw: job.targets[(job.attempt - 1) % job.targets.length],
+          requestedHighRam: job.highRam, usedSettingsDefaultHighRam: false,
+          accountInfo: lastAccountInfo, task,
         });
       }
     } catch (err) {
@@ -1954,10 +1994,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       customClientId: typeof obj.customClientId === 'string' ? obj.customClientId : '',
       mountDrive: typeof obj.mountDrive === 'boolean' ? obj.mountDrive : DEFAULT_SETTINGS.mountDrive,
       highRam: typeof obj.highRam === 'boolean' ? obj.highRam : DEFAULT_SETTINGS.highRam,
-      allowSpecMismatch: typeof obj.allowSpecMismatch === 'boolean'
-        ? obj.allowSpecMismatch
-        : DEFAULT_SETTINGS.allowSpecMismatch,
-      hw: typeof obj.hw === 'string' ? obj.hw : DEFAULT_SETTINGS.hw,
+      ...(hardwareSelection(obj) ?? { hw: DEFAULT_SETTINGS.hw, targets: DEFAULT_SETTINGS.targets }),
       lang: language.code,
     };
   }
@@ -2268,7 +2305,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         await orca.storage.set(STORAGE_PROFILE_KEY, profile as unknown as JsonValue);
       } catch (err) {
         // Keep tokens active on transient userinfo failure, but surface the error explicitly.
-        return { ...empty, error: err instanceof Error ? err.message : String(err) };
+        return { ...empty, error: loginErrorText('profile', loginFailureReason(err), t) };
       }
     } else if (tokenScopes.length > 0 && !scopesEqual(profile.scopes, tokenScopes)) {
       profile = {
@@ -2290,7 +2327,6 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     fallbackVariant?: unknown;
     requestedHighRam: boolean;
     usedSettingsDefaultHighRam: boolean;
-    allowSpecMismatch: boolean;
     accountInfo: ColabAccountInfo | null;
     task?: AutoApplyTask;
   };
@@ -2303,7 +2339,6 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         account: ColabAccountInfo;
         hardwareProfiles: HardwareProfilesMap;
         runtimeAliases: RuntimeAliasesMap;
-        notice?: string;
       }
     | {
         ok: false;
@@ -2332,17 +2367,15 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     }
     const accelerator = normalizeTargetAccelerator(params.requestedHw);
     const variant = resolveVariantForAccelerator(accelerator, params.fallbackVariant);
-    const supportsHighRam = HIGH_MEM_MACHINES.has(accelerator);
-    const effectiveHighRam = supportsHighRam
-      && Boolean(params.requestedHighRam)
+    const preferHighRam = Boolean(params.requestedHighRam)
       && !(params.usedSettingsDefaultHighRam && isFreeZeroCuAccount(params.accountInfo));
+    const effectiveHighRam = HIGH_MEM_MACHINES.has(accelerator) && preferHighRam;
 
     emitLog(params.orca, 'info', 'runtimes.provision.start', {
       source: params.source,
       accelerator,
       variant,
       highRam: effectiveHighRam,
-      allowSpecMismatch: params.allowSpecMismatch,
     });
 
     async function failed(details: Omit<Extract<ProvisionResult, { ok: false }>,
@@ -2394,15 +2427,15 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       requested: {
         accelerator,
         variant,
-        ...(supportsHighRam ? { highRam: effectiveHighRam } : {}),
+        highRam: preferHighRam,
+        ...(task ? { targets: task.job.targets } : {}),
       },
       assigned: assignRes.rawSpec,
-      allowSpecMismatch: params.allowSpecMismatch,
       listAssignments: async () => (await listAssignments({ fetchFn: request, accessToken: params.accessToken, nowFn })).assignments,
       releaseRuntime: endpoint => unassignRuntime({ fetchFn: request, accessToken: params.accessToken, endpoint, canRelease }),
     });
     checkSession();
-    if (!verifyRes.matched && !params.allowSpecMismatch) {
+    if (!verifyRes.matched) {
       return failed({
         outcome: 'mismatch', released: verifyRes.released, actualSpec: verifyRes.actual,
         mismatchReason: verifyRes.reason, error: verifyRes.reason,
@@ -2446,19 +2479,6 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
     checkSession();
     const hardwareProfiles = await recordBurnRateObservation(params.orca, gen, runtimes, account);
 
-    let notice: string | undefined;
-    if (params.allowSpecMismatch && !verifyRes.matched) {
-      if (verifyRes.reason.startsWith('Allowed mismatch:')) {
-        notice = verifyRes.reason;
-      } else if (runtime.accelerator !== accelerator) {
-        notice = `Allowed mismatch: Accelerator mismatch: expected ${accelerator}, got ${runtime.accelerator}`;
-      } else if (runtime.variant !== variant) {
-        notice = `Allowed mismatch: Variant mismatch: expected ${variant}, got ${runtime.variant}`;
-      } else if (supportsHighRam && runtime.highRam !== effectiveHighRam) {
-        notice = `Allowed mismatch: High-RAM mismatch: expected ${effectiveHighRam}, got ${runtime.highRam}`;
-      }
-    }
-
     emitLog(params.orca, 'info', 'runtimes.provision.ok', {
       source: params.source,
       id: runtime.id,
@@ -2467,7 +2487,6 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       highRam: runtime.highRam,
       outcome: 'ok',
       ...(assignRes.reused ? { reused: true } : {}),
-      ...(notice ? { notice } : {}),
       syncedRuntimeCount: runtimes.length,
     });
 
@@ -2479,7 +2498,6 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       account,
       hardwareProfiles,
       runtimeAliases,
-      ...(notice ? { notice } : {}),
     };
   }
 
@@ -2898,7 +2916,8 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         ...taskState(signedIn),
         scheduleNotice: signedIn ? lastScheduleNotice : null,
         authError: auth.signal.aborted ? null : auth.error,
-        pendingAuthUrl: pendingAuth?.authUrl ?? null,
+        pendingAuthUrl: pendingAuth?.progress.stage === 'callback' ? pendingAuth.authUrl : null,
+        pendingAuthProgress: pendingAuth?.progress ?? null,
         settings: { ...settings, hasCustomSecret: Boolean(storedSecret || memoryCustomSecret) },
         lastConnectivity,
         stale: !auth.signal.aborted && auth.stale,
@@ -3034,9 +3053,6 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       const requestedHw = typeof obj.hw === 'string' && obj.hw.trim() ? obj.hw.trim() : settings.hw;
       const hasExplicitHighRam = typeof obj.highRam === 'boolean';
       const requestedHighRam = hasExplicitHighRam ? (obj.highRam as boolean) : settings.highRam;
-      const allowSpecMismatch = typeof obj.allowSpecMismatch === 'boolean'
-        ? obj.allowSpecMismatch
-        : settings.allowSpecMismatch;
 
       return await provisionRuntime({
         orca,
@@ -3045,7 +3061,6 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         requestedHw,
         requestedHighRam,
         usedSettingsDefaultHighRam: !hasExplicitHighRam,
-        allowSpecMismatch,
         accountInfo,
       });
     });
@@ -3090,9 +3105,6 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         ? (obj.highRam as boolean)
         : (existingAssignment ? existingAssignment.highRam : settings.highRam);
       const usedSettingsDefaultHighRam = !hasInputHighRam && !existingAssignment;
-      const allowSpecMismatch = typeof obj.allowSpecMismatch === 'boolean'
-        ? obj.allowSpecMismatch
-        : settings.allowSpecMismatch;
 
       emitLog(orca, 'info', 'runtimes.restartContainer.start', {
         oldId: id,
@@ -3145,7 +3157,6 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         fallbackVariant,
         requestedHighRam,
         usedSettingsDefaultHighRam,
-        allowSpecMismatch,
         accountInfo,
       });
 
@@ -3319,7 +3330,8 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         startAt = Math.round(parsed);
       }
       const task = startAutoApply(obj, settings, startAt ?? nowFn());
-      const { hw, highRam, intervalSec, maxAttempts } = task.job;
+      if (!task) return { ok: false, error: t('unavailable-hardware') };
+      const { hw, targets, highRam, intervalSec, maxAttempts } = task.job;
       autoApply = task;
       try {
         if (startAt !== null) {
@@ -3339,7 +3351,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         if (schedulingApply === task) schedulingApply = null;
       }
       emitLog(orca, 'info', startAt === null ? 'schedule.autoApply.started' : 'schedule.autoApply.scheduled',
-        { hw, highRam, intervalSec, maxAttempts, startAt });
+        { hw, targets, highRam, intervalSec, maxAttempts, startAt });
       return { ok: true, ...scheduleState() };
     });
 
@@ -3451,6 +3463,9 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
 
     orca.panels.handle('colab.connectivity.check', async () => {
       lastConnectivity = await probeColabConnectivity({ fetchFn });
+      for (const check of lastConnectivity.checks) {
+        if (!check.ok) orca.log(`Connectivity failed host=${check.host} reason=${check.error}`);
+      }
       return lastConnectivity;
     });
 
@@ -3458,15 +3473,14 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       const obj = asRecord(input);
       if (localeCode(obj.lang)) await language.select(obj.lang);
       const prev = await loadSettings(orca);
+      const selection = hardwareSelection(obj, prev);
+      if (!selection) return { ok: false, error: t('unavailable-hardware') };
       const next: StoredSettings = {
         authMode: obj.authMode === 'custom' ? 'custom' : (obj.authMode === 'builtin' ? 'builtin' : prev.authMode),
         customClientId: typeof obj.customClientId === 'string' ? obj.customClientId.trim() : prev.customClientId,
         mountDrive: typeof obj.mountDrive === 'boolean' ? obj.mountDrive : prev.mountDrive,
         highRam: typeof obj.highRam === 'boolean' ? obj.highRam : prev.highRam,
-        allowSpecMismatch: typeof obj.allowSpecMismatch === 'boolean'
-          ? obj.allowSpecMismatch
-          : prev.allowSpecMismatch,
-        hw: typeof obj.hw === 'string' ? obj.hw : prev.hw,
+        ...selection,
         lang: language.code,
       };
       await saveSettings(orca, next);
@@ -3498,6 +3512,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
       if (stale()) return cancelled;
       const pkce = generatePkcePair();
       const server = await startLoopback({ expectedState: pkce.state, lang, translate: translator(lang) });
+      let began = nowFn();
       if (stale()) {
         void server.waitForCallback.catch(() => {});
         await server.close().catch(() => {});
@@ -3512,15 +3527,31 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         scopes,
       });
 
-      const currentSession = { server, authUrl };
+      const currentSession = {
+        server, authUrl, controller: new AbortController(),
+        progress: loginProgress(attempt, 'callback', began),
+      };
       pendingAuth = currentSession;
       const current = () => !disposed && pendingAuth === currentSession;
+      const authFetch = cancellableFetch(fetchFn, currentSession.controller.signal);
+      const logStage = (result: string) => {
+        orca.log(`OAuth stage=${currentSession.progress.stage} result=${result} elapsedMs=${Math.max(0, nowFn() - began)}`);
+      };
+      const advance = (next: LoginStage) => {
+        logStage('ok');
+        began = nowFn();
+        currentSession.progress = loginProgress(attempt, next, began);
+        postLoginProgress(currentSession.progress);
+        logStage('started');
+      };
+      logStage('started');
 
       void server.waitForCallback
         .then(async ({ code }) => {
           if (!current()) return;
+          advance('token');
           const tokens = await exchangeCodeForTokens({
-            fetchFn,
+            fetchFn: authFetch,
             config,
             authMode,
             code,
@@ -3529,7 +3560,8 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
             nowFn,
           });
           if (!current()) return;
-          const userInfo = await fetchUserProfile({ fetchFn, accessToken: tokens.accessToken });
+          advance('profile');
+          const userInfo = await fetchUserProfile({ fetchFn: authFetch, accessToken: tokens.accessToken });
           const profile: StoredProfile = {
             email: userInfo.email,
             authMode,
@@ -3537,6 +3569,7 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
             updatedAt: nowFn(),
           };
           if (!current()) return;
+          advance('save');
           const session = await sessions.signIn(tokens, authMode === 'custom' ? config.clientSecret : undefined);
           if (!current()) return;
           const resume = Boolean(pendingOrcaLoginEmail && pendingOrcaLoginEmail === profile.email);
@@ -3546,11 +3579,14 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
           await rememberSession(orca, session);
           if (!current()) return;
           await orca.storage.set(STORAGE_PROFILE_KEY, profile as unknown as JsonValue);
+          if (!current()) return;
+          advance('sync');
           if (resume) await restoreSchedulesIfSignedIn(orca);
           if (!current()) return;
           const gen = authGeneration;
           const { account, runtimeRes, hardwareProfiles, runtimeAliases } = await loadRuntimeView(orca, tokens.accessToken);
           if (!current() || gen !== authGeneration) return;
+          logStage('ok');
           pendingAuth = null;
           orca.panels.post('colab.auth.changed', {
             signedIn: true,
@@ -3566,20 +3602,23 @@ export function createWorkerRuntime(deps: WorkerDeps = {}) {
         })
         .catch(async err => {
           if (!current()) return;
-          const message = err instanceof Error ? err.message : String(err);
+          const reason = loginFailureReason(err);
+          logStage('failed reason=' + reason);
           const existing = await loadTokens(orca).catch(() => null);
           if (!current()) return;
           pendingAuth = null;
-          if (message === 'OAuth sign-in cancelled' || hasLogin(existing)) return;
-          orca.log(`OAuth flow error: ${message}`);
+          if (err?.message === 'OAuth sign-in cancelled' || hasLogin(existing)) {
+            postLoginProgress(currentSession.progress, true);
+            return;
+          }
           orca.panels.post('colab.auth.changed', {
             signedIn: false,
             profile: null,
-            error: message,
+            error: loginErrorText(currentSession.progress.stage, reason, translator(lang)),
           });
         });
 
-      return { authUrl, redirectUri: server.redirectUri };
+      return { authUrl, redirectUri: server.redirectUri, pendingAuthProgress: currentSession.progress };
     });
 
     orca.panels.handle('colab.auth.cancel', async () => {

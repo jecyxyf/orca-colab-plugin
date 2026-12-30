@@ -26,6 +26,14 @@ export type ConnectivityResult = {
   ok: boolean;
   pingMs: number | null;
   error?: string;
+  checks: Array<{
+    target: 'colab' | 'callback' | 'token' | 'profile';
+    host: string;
+    ok: boolean;
+    pingMs: number | null;
+    status?: number;
+    error?: string;
+  }>;
 };
 
 export type ColabCcuInfo = {
@@ -47,6 +55,8 @@ export const BUILTIN_OAUTH_CONFIG: OAuthClientConfig = {
 const GOOGLE_AUTH_URI = 'https://accounts.google.com/o/oauth2/v2/auth';
 const GOOGLE_TOKEN_URI = 'https://oauth2.googleapis.com/token';
 const GOOGLE_USERINFO_URI = 'https://www.googleapis.com/oauth2/v2/userinfo';
+export const LOGIN_REQUEST_TIMEOUT_MS = 60_000;
+export const LOGIN_CALLBACK_TIMEOUT_MS = 180_000;
 const COLAB_WEB_URL = 'https://colab.research.google.com/';
 const COLAB_CCU_INFO_URL = 'https://colab.research.google.com/tun/m/ccu-info?authuser=0';
 export const COLAB_CLIENT_AGENT = 'colab-cli';
@@ -130,21 +140,21 @@ export async function startLoopbackAuthServer(options: {
   const lang = options.lang ?? 'zh-CN';
   // The standalone CLI ships as one file, without the plugin dictionaries.
   const t: AuthText = options.translate ?? ((key, detail) => ((lang === 'en' ? {
-    'oauth-ok': 'Google sign-in complete',
+    'oauth-ok': 'Google authorization received',
     'oauth-fail': 'Google sign-in failed',
-    'oauth-return': 'Colab is authorized. Close this tab and return to Orca.',
+    'oauth-return': 'Return to Orca to check the sign-in result. You can close this tab.',
     'oauth-denied': 'Authorization failed: ' + detail,
     'oauth-invalid': 'Invalid OAuth state',
     'oauth-missing': 'Missing authorization code',
   } : {
-    'oauth-ok': 'Google 授权成功',
+    'oauth-ok': '已收到 Google 授权',
     'oauth-fail': 'Google 授权未完成',
-    'oauth-return': '已完成 Colab 授权，可以关闭当前标签页并返回 Orca。',
+    'oauth-return': '请返回 Orca 查看登录结果。可以关闭此标签页。',
     'oauth-denied': '授权失败：' + detail,
     'oauth-invalid': '授权状态无效',
     'oauth-missing': '缺少授权码',
   })[key] ?? key));
-  const timeoutMs = options.timeoutMs ?? 180_000;
+  const timeoutMs = options.timeoutMs ?? LOGIN_CALLBACK_TIMEOUT_MS;
 
   let settle!: (result: { ok: true; code: string } | { ok: false; error: Error }) => void;
   let settled = false;
@@ -178,7 +188,7 @@ export async function startLoopbackAuthServer(options: {
       const desc = reqUrl.searchParams.get('error_description') || oauthError;
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(callbackHtml(false, lang, t, desc));
-      settle({ ok: false, error: new Error(`OAuth denied: ${desc}`) });
+      settle({ ok: false, error: Object.assign(new Error(`OAuth denied: ${desc}`), { oauthCode: oauthError }) });
       void close();
       return;
     }
@@ -249,12 +259,12 @@ export async function exchangeCodeForTokens(params: {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: body.toString(),
-    signal: AbortSignal.timeout(15_000),
+    signal: AbortSignal.timeout(LOGIN_REQUEST_TIMEOUT_MS),
   });
   const json = await parseJsonSafe(res);
   if (!res.ok || typeof json?.access_token !== 'string') {
     const detail = formatOAuthError(json, res.status);
-    throw new Error(`Token exchange failed: ${detail}`);
+    throw Object.assign(new Error(`Token exchange failed: ${detail}`), { status: res.status, oauthCode: json?.error });
   }
 
   const expiresInSec = typeof json.expires_in === 'number' ? json.expires_in : 3600;
@@ -323,14 +333,32 @@ export async function fetchUserProfile(params: {
   const res = await fetchFn(GOOGLE_USERINFO_URI, {
     method: 'GET',
     headers: { Authorization: `Bearer ${params.accessToken}` },
-    signal: AbortSignal.timeout(10_000),
+    signal: AbortSignal.timeout(LOGIN_REQUEST_TIMEOUT_MS),
   });
   const json = await parseJsonSafe(res);
   if (!res.ok || typeof json?.email !== 'string') {
     const detail = formatOAuthError(json, res.status);
-    throw new Error(`Failed to fetch Google profile: ${detail}`);
+    throw Object.assign(new Error(`Failed to fetch Google profile: ${detail}`), { status: res.status });
   }
   return { email: json.email };
+}
+
+// Never put raw provider messages, callback URLs, request bodies or credentials in diagnostics.
+export function loginFailureReason(error: unknown): string {
+  const err = error as { name?: string; message?: string; status?: number; oauthCode?: unknown;
+    code?: unknown; cause?: { code?: unknown } } | null;
+  if (err?.name === 'TimeoutError' || /timed out|timeout|ETIMEDOUT/i.test(err?.message ?? '')) return 'timeout';
+  if (typeof err?.oauthCode === 'string' &&
+      /^(access_denied|invalid_grant|invalid_client|invalid_request|invalid_scope|unauthorized_client|server_error|temporarily_unavailable)$/.test(err.oauthCode)) {
+    return err.oauthCode;
+  }
+  if (typeof err?.status === 'number') return err.status >= 400 ? `HTTP ${err.status}` : 'invalid_response';
+  const code = err?.cause?.code ?? err?.code;
+  if (typeof code === 'string' &&
+      /^(ENOTFOUND|ECONNRESET|EAI_AGAIN|ECONNREFUSED|ENETUNREACH|ETIMEDOUT|EHOSTUNREACH|UND_ERR_CONNECT_TIMEOUT|CERT_HAS_EXPIRED|UNABLE_TO_VERIFY_LEAF_SIGNATURE)$/.test(code)) return code;
+  if (err?.message === 'OAuth callback missing code') return 'missing_code';
+  if (err?.name === 'TypeError') return 'network_error';
+  return 'error';
 }
 
 export async function probeColabConnectivity(params: {
@@ -339,30 +367,32 @@ export async function probeColabConnectivity(params: {
 } = {}): Promise<ConnectivityResult> {
   const fetchFn = params.fetchFn ?? fetch;
   const timeoutMs = params.timeoutMs ?? 8_000;
-  const startedAt = performance.now();
-
-  try {
-    const webRes = await fetchFn(COLAB_WEB_URL, {
-      method: 'GET',
-      redirect: 'manual',
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    await webRes.body?.cancel().catch(() => {});
-
-    const pingMs = Math.max(1, Math.round(performance.now() - startedAt));
-    const ok = webRes.status >= 200 && webRes.status < 400;
-    return {
-      ok,
-      pingMs,
-      ...(ok ? {} : { error: `HTTP ${webRes.status}` }),
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      pingMs: null,
-      error: err instanceof Error ? err.message : String(err),
-    };
+  type Check = ConnectivityResult['checks'][number];
+  async function probe(target: Check['target'], url: string, expected: number[] = []): Promise<Check> {
+    const host = new URL(url).hostname;
+    const startedAt = performance.now();
+    try {
+      const res = await fetchFn(url, {
+        method: 'GET', credentials: 'omit', redirect: 'manual', signal: AbortSignal.timeout(timeoutMs),
+      });
+      const pingMs = Math.max(1, Math.round(performance.now() - startedAt));
+      await res.body?.cancel().catch(() => {});
+      const ok = (res.status >= 200 && res.status < 400) || expected.includes(res.status);
+      return { target, host, ok, status: res.status, pingMs, ...(ok ? {} : { error: `HTTP ${res.status}` }) };
+    } catch (err) {
+      return { target, host, ok: false, pingMs: null, error: loginFailureReason(err) };
+    }
   }
+  // Only test reachability. A GET to the POST-only endpoint and an anonymous
+  // profile request normally return a method error and an auth challenge.
+  const checks = await Promise.all([
+    probe('colab', COLAB_WEB_URL),
+    probe('callback', new URL(GOOGLE_AUTH_URI).origin + '/'),
+    probe('token', GOOGLE_TOKEN_URI, [400, 404, 405]),
+    probe('profile', GOOGLE_USERINFO_URI, [400, 401]),
+  ]);
+  const failed = checks.find(check => !check.ok);
+  return { ok: !failed, pingMs: checks[0].pingMs, checks, ...(failed ? { error: failed.error } : {}) };
 }
 
 export function stripXssiPrefix(text: string): string {
@@ -451,7 +481,8 @@ async function parseJsonSafe(res: Response): Promise<Record<string, unknown> | n
   try {
     const data = await res.json();
     return data && typeof data === 'object' ? (data as Record<string, unknown>) : null;
-  } catch {
+  } catch (err) {
+    if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) throw err;
     return null;
   }
 }
