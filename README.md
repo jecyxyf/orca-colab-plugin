@@ -25,7 +25,7 @@ Click a card heading to expand or collapse it. The screenshots show sample data.
       <sub><b>Request a runtime</b></sub>
     </td>
     <td width="33%" align="center" valign="top">
-      <a href="./assets/readme/en/runtime.png"><img src="./assets/readme/en/runtime.webp" width="100%" alt="Running T4 showing RAM, disk and GPU usage, the Agent working directory and the Copy Agent connection prompt button"></a><br>
+      <a href="./assets/readme/en/runtime.png"><img src="./assets/readme/en/runtime.webp" width="100%" alt="Running T4 showing 83% GPU utilization and 63% VRAM usage above the Agent working directory and Copy Agent connection prompt button"></a><br>
       <sub><b>Active runtimes</b></sub>
     </td>
     <td width="33%" align="center" valign="top">
@@ -45,7 +45,7 @@ Open a workspace and search for **Colab** in Orca’s command palette. The plugi
 | Open Colab Terminal | A new or existing terminal for the selected runtime. |
 | Manage Colab Files | The runtime’s file browser, where you can transfer and edit files. |
 | Schedule Python Scripts on Colab | A choice of local or remote scripts. Set the time and click **Run** to schedule a job. |
-| Monitor Colab Resources | A refreshed view of active runtimes with memory, disk and available GPU metrics. |
+| Monitor Colab Resources | RAM, disk, GPU utilization and VRAM usage for active runtimes. |
 | Connect Coding Agent to Colab | The **Agent working directory** field and the **Copy Agent connection prompt** button. |
 
 If several runtimes are active, you choose one before opening a terminal, browsing files or connecting a coding agent.
@@ -61,7 +61,8 @@ Click **Stop** to cancel further attempts. Release runtimes you no longer need u
 
 ### 3.2 Manage runtimes and files
 
-- **Monitor usage.** Rename a runtime and check its uptime, hourly CU rate and estimated cost so far. The resource meters show RAM, disk and any GPU and VRAM data Colab reports.
+- **Monitor usage.** Rename a runtime and check its uptime, hourly CU rate, estimated cost, RAM and disk usage.
+- **Read the GPU meters.** GPU utilization shows how busy the GPU was during the sample. VRAM usage shows how much memory is occupied. A model can stay in memory while the GPU is idle. A dash means Colab did not report that reading. The visible panel checks for updates every three seconds, even while you edit the working directory or release time.
 - **Open terminal.** Open or reuse a remote terminal in a local Orca workspace. Click **Open in browser** to open Colab in your browser.
 - **Mount Drive.** Complete the browser authorization when prompted. The button turns green once your files are available under `/content/drive`.
 - **File browser.** Each runtime opens in its own tab. Upload, download, create, rename and delete files, edit text and preview images. Uploads, downloads and in-place edits have a 30 MiB limit per file.
@@ -127,10 +128,16 @@ The prompt includes the runtime ID, working directory and local skill path. It c
 To install a specific version with the Orca CLI, first confirm that the tag below is available in [GitHub Releases](https://github.com/jecyxyf/orca-colab-plugin/releases). Review the requested permissions and follow the approval command Orca prints.
 
 ```sh
-orca plugin install jecyxyf/orca-colab-plugin@v0.0.7
+orca plugin install jecyxyf/orca-colab-plugin@v0.0.8
 ```
 
 ## 7. Version history
+
+### v0.0.8
+
+- GPU utilization and VRAM usage now have separate meters for each GPU. Used and total VRAM are shown in GiB.
+- Missing readings show a dash. The panel no longer substitutes VRAM usage when GPU activity is unavailable.
+- Resource meters keep updating while you edit runtime settings. The new labels are available in all 17 languages.
 
 ### v0.0.7
 

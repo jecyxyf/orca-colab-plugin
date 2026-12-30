@@ -25,7 +25,7 @@
       <sub><b>申请容器</b></sub>
     </td>
     <td width="33%" align="center" valign="top">
-      <a href="./assets/readme/zh-CN/runtime.png"><img src="./assets/readme/zh-CN/runtime.webp" width="100%" alt="运行中容器，显示内存、硬盘和 GPU 用量，底部可复制 Harness 连接提示词"></a><br>
+      <a href="./assets/readme/zh-CN/runtime.png"><img src="./assets/readme/zh-CN/runtime.webp" width="100%" alt="运行中的 T4 容器，GPU 使用率 83%，显存占用率 63%，底部可复制 Harness 连接提示词"></a><br>
       <sub><b>运行中容器</b></sub>
     </td>
     <td width="33%" align="center" valign="top">
@@ -45,7 +45,7 @@
 | Open Colab Terminal | 打开所选容器的终端，已有终端时直接复用。 |
 | Manage Colab Files | 打开容器的文件目录，上传、下载或编辑文件。 |
 | Schedule Python Scripts on Colab | 选择本地或远端脚本，设置时间，点击「运行」后才会安排任务。 |
-| Monitor Colab Resources | 刷新所有运行中容器的内存、磁盘和可用的 GPU 数据。 |
+| Monitor Colab Resources | 查看运行中容器的内存、硬盘、GPU 使用率和显存占用率。 |
 | Connect Coding Agent to Colab | 定位到 **Harness 工作目录** 输入框。设置目录后，点击 **复制 Harness 连接提示词**。 |
 
 如果有多个容器在运行，打开终端、管理文件或连接编程助手时，会先让你选择容器。
@@ -61,7 +61,8 @@
 
 ### 3.2 管理运行中的容器和文件
 
-- **查看用量**　给容器改名，查看运行时间、每小时算力消耗和累计估算值。资源卡片显示内存、硬盘，以及 Colab 返回的 GPU 和显存数据。
+- **查看用量**　给容器改名，查看运行时间、每小时算力消耗、累计消耗估算值，以及内存和硬盘用量。
+- **查看 GPU 和显存**　GPU 使用率表示采样期间 GPU 有多忙，显存占用率表示已用显存占总显存的比例。模型留在显存里时，GPU 也可能处于空闲状态。Colab 没有上报的读数显示为「—」。面板可见时每 3 秒检查一次，编辑工作目录或定时释放时间时也会继续刷新。
 - **打开终端**　在 Orca 本地工作区打开或复用远程终端。也可以点击 **打开网页**，在浏览器中访问 Colab。
 - **挂载 Drive**　按提示在浏览器中授权。挂载成功后按钮变绿，文件可从 `/content/drive` 访问。
 - **文件目录**　每个容器有独立的文件标签页。可以上传、下载、新建、改名、删除、编辑文本和预览图片。单个文件上传、下载或在线编辑的上限为 30 MiB。
@@ -127,10 +128,16 @@
 也可以用 Orca 命令行安装指定版本。先在 [GitHub 发布页](https://github.com/jecyxyf/orca-colab-plugin/releases) 确认下列版本已发布。核对所需权限后，按终端给出的授权命令继续。
 
 ```sh
-orca plugin install jecyxyf/orca-colab-plugin@v0.0.7
+orca plugin install jecyxyf/orca-colab-plugin@v0.0.8
 ```
 
 ## 7. 版本更新
+
+### v0.0.8
+
+- 每块 GPU 分别显示 GPU 使用率和显存占用率，显存已用容量和总容量以 GiB 显示。
+- 缺失的读数显示为「—」。未收到 GPU 使用率时，不再用显存占用率代替。
+- 编辑容器设置时，监控数据继续刷新。新增标签已覆盖 17 种语言。
 
 ### v0.0.7
 
