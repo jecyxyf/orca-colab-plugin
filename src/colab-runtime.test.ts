@@ -5,6 +5,7 @@ import { setImmediate } from 'node:timers/promises';
 import {
   driveMountCode,
   executeKernelCode,
+  fetchRuntimeResourceSnapshot,
   mkdirColab,
   pythonKernelProgram,
   verifyOrReleaseAssignment,
@@ -12,6 +13,24 @@ import {
 } from './colab-runtime.ts';
 
 const proxy = { proxyUrl: 'https://8080-test.prod.colab.dev', proxyToken: 'test-proxy-token' };
+
+test('GPU telemetry distinguishes missing readings from zero and keeps VRAM separate from GPU activity', async () => {
+  const gpus = [
+    { name: 'G4', gpuUtilization: 0, memoryUtilization: 0.9, memoryUsedBytes: 45, memoryTotalBytes: 96 },
+    { name: 'T4', memoryUsedBytes: 0, memoryTotalBytes: 16 },
+    { name: 'L4', gpuUtilization: 0.01, memoryTotalBytes: 24 },
+    { name: 'H100', gpuUtilization: 1 },
+  ];
+  const result = await fetchRuntimeResourceSnapshot({
+    ...proxy, accessToken: 'test-token',
+    fetchFn: async input => Response.json(String(input).endsWith('/api/colab/resources') ? { gpus } : []),
+  });
+  assert.ok(result.ok);
+  assert.deepEqual(result.snapshot.gpus.map(g => [g.gpuUtilization, g.memoryUsedBytes, g.memoryTotalBytes]), [
+    [0, 45, 96], [null, 0, 16], [0.01, null, 24], [1, null, null],
+  ]);
+});
+
 const script = pythonKernelProgram('content/train.py', { interpreter: 'python', path: 'content/train.py', args: [] });
 
 function start(options: Partial<Parameters<typeof executeKernelCode>[0]>) {

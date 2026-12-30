@@ -25,6 +25,8 @@
   "stat-mem": "RAM",
   "stat-disk-usage": "ڈسک",
   "stat-gpu": "GPU",
+  "stat-gpu-usage": "GPU کا استعمال",
+  "stat-vram-usage": "VRAM کا استعمال",
   "stat-hbm": "HBM",
   "stat-vram": "VRAM",
   "stat-not-reported": "معلومات نہیں ملیں",

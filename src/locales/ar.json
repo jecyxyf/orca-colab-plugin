@@ -25,6 +25,8 @@
   "stat-mem": "RAM",
   "stat-disk-usage": "القرص",
   "stat-gpu": "GPU",
+  "stat-gpu-usage": "استخدام GPU",
+  "stat-vram-usage": "استهلاك ذاكرة الفيديو",
   "stat-hbm": "HBM",
   "stat-vram": "VRAM",
   "stat-not-reported": "لا تتوفر بيانات",

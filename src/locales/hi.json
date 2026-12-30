@@ -25,6 +25,8 @@
   "stat-mem": "RAM",
   "stat-disk-usage": "डिस्क",
   "stat-gpu": "GPU",
+  "stat-gpu-usage": "GPU का उपयोग",
+  "stat-vram-usage": "VRAM का उपयोग",
   "stat-hbm": "HBM",
   "stat-vram": "VRAM",
   "stat-not-reported": "डेटा उपलब्ध नहीं है",

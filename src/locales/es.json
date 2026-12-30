@@ -25,6 +25,8 @@
   "stat-mem": "RAM",
   "stat-disk-usage": "Disco",
   "stat-gpu": "GPU",
+  "stat-gpu-usage": "Uso de la GPU",
+  "stat-vram-usage": "Ocupación de VRAM",
   "stat-hbm": "HBM",
   "stat-vram": "VRAM",
   "stat-not-reported": "Sin datos",

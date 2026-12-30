@@ -56,8 +56,8 @@ export type RuntimeSummary = {
 
 export type GpuResourceSnapshot = {
   name: string;
-  memoryUsedBytes: number;
-  memoryTotalBytes: number;
+  memoryUsedBytes: number | null;
+  memoryTotalBytes: number | null;
   gpuUtilization: number | null;
   memoryUtilization: number | null;
 };
@@ -896,8 +896,8 @@ async function fetchRawResources(params: {
       const gpu = entry as Record<string, unknown>;
       gpus.push({
         name: typeof gpu.name === 'string' && gpu.name ? gpu.name : 'GPU',
-        memoryUsedBytes: Math.max(0, readFiniteNumber(gpu.memoryUsedBytes) ?? 0),
-        memoryTotalBytes: Math.max(0, readFiniteNumber(gpu.memoryTotalBytes) ?? 0),
+        memoryUsedBytes: readFiniteNumber(gpu.memoryUsedBytes),
+        memoryTotalBytes: readFiniteNumber(gpu.memoryTotalBytes),
         gpuUtilization: readFiniteNumber(gpu.gpuUtilization),
         memoryUtilization: readFiniteNumber(gpu.memoryUtilization),
       });
