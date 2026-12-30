@@ -25,6 +25,8 @@
   "stat-mem": "ОЗУ",
   "stat-disk-usage": "Диск",
   "stat-gpu": "GPU",
+  "stat-gpu-usage": "Загрузка GPU",
+  "stat-vram-usage": "Занято видеопамяти",
   "stat-hbm": "HBM",
   "stat-vram": "VRAM",
   "stat-not-reported": "Не указано",

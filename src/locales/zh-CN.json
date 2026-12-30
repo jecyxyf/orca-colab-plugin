@@ -25,6 +25,8 @@
   "stat-mem": "内存",
   "stat-disk-usage": "硬盘",
   "stat-gpu": "GPU",
+  "stat-gpu-usage": "GPU 使用率",
+  "stat-vram-usage": "显存占用率",
   "stat-hbm": "HBM",
   "stat-vram": "显存",
   "stat-not-reported": "Colab 未提供",

@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "colab-plugin",
   "name": "Colab Plugin",
-  "version": "0.0.7",
+  "version": "0.0.8",
   "description": "Request a Google Colab GPU or TPU in Orca. Try multiple GPUs in order and set the retry interval. Connect your coding Agent, schedule Python scripts, follow terminal output, track usage and compute units, mount Drive and transfer files. This unofficial community plugin is not affiliated with or endorsed by Google.",
   "author": {
     "name": "jecyxyf",
@@ -14,24 +14,24 @@
   "homepage": "https://github.com/jecyxyf/orca-colab-plugin#readme",
   "icon": "assets/icon.png",
   "cover": {
-    "path": "assets/0.0.7/cover.jpg",
-    "alt": "Colab Plugin v0.0.7 in Orca showing GPU selection, a running T4 and two Python scripts"
+    "path": "assets/0.0.8/cover.jpg",
+    "alt": "Colab Plugin v0.0.8 in Orca showing GPU selection, separate GPU and VRAM meters and two Python scripts"
   },
   "screenshots": [
     {
-      "path": "assets/0.0.7/request.jpg",
+      "path": "assets/0.0.8/request.jpg",
       "alt": "H100 and G4 GPUs selected in that order, with a 60-second retry interval and 10 attempts in total",
       "caption": "Choose multiple GPUs and try them in order, one request at a time",
       "theme": "dark"
     },
     {
-      "path": "assets/0.0.7/runtime.jpg",
-      "alt": "An active T4 runtime with memory, disk and GPU meters, Drive mounted and a working directory for a coding agent",
-      "caption": "Connect a coding agent and track GPU and compute unit usage",
+      "path": "assets/0.0.8/runtime.jpg",
+      "alt": "A T4 runtime showing 83% GPU utilization and 63% VRAM usage, with 9.4 of 15.0 GiB in use",
+      "caption": "Monitor GPU activity and VRAM on separate meters and connect a coding agent",
       "theme": "dark"
     },
     {
-      "path": "assets/0.0.7/scripts.jpg",
+      "path": "assets/0.0.8/scripts.jpg",
       "alt": "A remote training script runs while a local evaluation script waits for its scheduled start",
       "caption": "Run a local or remote Python script now or on a schedule",
       "theme": "dark"

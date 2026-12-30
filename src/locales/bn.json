@@ -25,6 +25,8 @@
   "stat-mem": "RAM",
   "stat-disk-usage": "ডিস্ক",
   "stat-gpu": "GPU",
+  "stat-gpu-usage": "GPU ব্যবহার",
+  "stat-vram-usage": "VRAM ব্যবহার",
   "stat-hbm": "HBM",
   "stat-vram": "VRAM",
   "stat-not-reported": "তথ্য পাওয়া যায়নি",

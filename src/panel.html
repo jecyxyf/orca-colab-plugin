@@ -1054,8 +1054,19 @@
       min-width: 0;
     }
 
-    .metric-box:last-child:nth-child(odd) {
+    .metric-box:last-child:nth-child(odd),
+    .gpu-metrics {
       grid-column: 1 / -1;
+    }
+
+    .gpu-name {
+      font-size: 12px;
+      font-weight: 600;
+      overflow-wrap: anywhere;
+    }
+
+    .gpu-metrics .meter-track + .metric-top {
+      margin-top: 4px;
     }
 
     .metric-label {
@@ -1072,6 +1083,12 @@
       font-weight: 700;
       font-variant-numeric: tabular-nums;
       white-space: nowrap;
+    }
+
+    .gpu-metrics .metric-label,
+    .gpu-metrics .metric-detail {
+      white-space: normal;
+      overflow-wrap: anywhere;
     }
 
     .metric-detail {
@@ -1761,7 +1778,7 @@
               <a class="repo-link" href="https://github.com/jecyxyf/orca-colab-plugin"
                  target="_blank" rel="noopener noreferrer" title="GitHub · orca-colab-plugin">orca-colab-plugin</a>
             </h1>
-            <span class="version-chip">v0.0.7</span>
+            <span class="version-chip">v0.0.8</span>
           </div>
         </div>
       </div>
@@ -3550,25 +3567,21 @@
         }
       }
 
-      function buildMetricBox({ label, valText, detailText, pct, fillCls, title }) {
-        const box = createEl('div', 'metric-box');
-        if (title) box.title = title;
+      function appendMetric(box, { label, pct, detailText, fillCls, title }) {
         const top = createEl('div', 'metric-top');
         const labelEl = createEl('span', 'metric-label', label);
         if (title) labelEl.title = title;
         top.appendChild(labelEl);
-        top.appendChild(createEl('span', 'metric-val', valText));
+        top.appendChild(createEl('span', 'metric-val', pct == null ? '—' : pct + '%'));
         box.appendChild(top);
         if (detailText) {
           box.appendChild(createEl('span', 'metric-detail', detailText));
         }
         const track = createEl('div', 'meter-track');
         const fill = createEl('div', fillCls ? `meter-fill ${fillCls}` : 'meter-fill');
-        const safePct = isFiniteNonNeg(pct) ? clampPct(pct) : 0;
-        fill.style.width = `${safePct}%`;
+        fill.style.width = `${pct ?? 0}%`;
         track.appendChild(fill);
         box.appendChild(track);
-        return box;
       }
 
       function renderRefreshButton() {
@@ -3590,47 +3603,44 @@
         const metricsEl = createEl('div', 'container-metrics');
         const entry = state.resourcesById[id];
         const snap = entry && !entry.error ? entry : null;
+        function newBox(className = 'metric-box') {
+          const box = createEl('div', className);
+          metricsEl.appendChild(box);
+          return box;
+        }
+        function usagePct(used, total) {
+          return isFinitePos(total) && isFiniteNonNeg(used) ? clampPct(used / total * 100) : null;
+        }
         function appendUsage(label, used, total, fillCls, title = '') {
-          const known = isFinitePos(total) && isFiniteNonNeg(used);
-          const pct = known ? clampPct(used / total * 100) : 0;
-          metricsEl.appendChild(buildMetricBox({
+          const pct = usagePct(used, total);
+          const box = newBox();
+          if (title) box.title = title;
+          appendMetric(box, {
             label: title ? label + ' (' + title + ')' : label,
-            valText: known ? pct + '%' : '—',
-            detailText: known ? formatGb(used) + ' / ' + formatGb(total) + ' GB' : '',
+            detailText: pct == null ? '' : formatGb(used) + ' / ' + formatGb(total) + ' GB',
             pct, fillCls, title
-          }));
+          });
         }
         const disk = typeof snap?.diskLabel === 'string' ? snap.diskLabel.trim() : '';
         appendUsage(t('stat-mem'), snap?.memoryUsedBytes, snap?.memoryTotalBytes, 'ok');
         appendUsage(t('stat-disk-usage'), snap?.diskUsedBytes, snap?.diskTotalBytes, '', disk);
-        if (snap && Array.isArray(snap.gpus) && snap.gpus.length > 0) {
-          for (const gpu of snap.gpus) {
-            if (!gpu || typeof gpu !== 'object') continue;
-            const gpuName = typeof gpu.name === 'string' && gpu.name.trim() ? gpu.name.trim() : t('stat-gpu');
-            const utilPct = formatUtilPct(gpu.gpuUtilization);
-            const hasVram = isFinitePos(gpu.memoryTotalBytes) && isFiniteNonNeg(gpu.memoryUsedBytes);
-            const vramPct = hasVram ? clampPct((gpu.memoryUsedBytes / gpu.memoryTotalBytes) * 100) : null;
-            const headlinePct = utilPct != null ? utilPct : vramPct;
-            const vramDetail = hasVram
-              ? `${formatGb(gpu.memoryUsedBytes)} / ${formatGb(gpu.memoryTotalBytes)} GB ${t('stat-vram')}`
-              : '';
-            metricsEl.appendChild(buildMetricBox({
-              label: gpuName,
-              valText: headlinePct != null ? `${headlinePct}%` : '—',
-              detailText: vramDetail,
-              pct: headlinePct != null ? headlinePct : 0,
-              fillCls: '',
-              title: gpuName
-            }));
+        const gpus = Array.isArray(snap?.gpus) ? snap.gpus.filter(g => g && typeof g === 'object') : [];
+        if (!gpus.length && memKind === 'gpu') gpus.push({});
+        for (const gpu of gpus) {
+          const box = newBox('metric-box gpu-metrics');
+          const name = typeof gpu.name === 'string' && gpu.name.trim() ? gpu.name.trim() : t('stat-gpu');
+          box.appendChild(createEl('bdi', 'gpu-name', name));
+          appendMetric(box, { label: t('stat-gpu-usage'), pct: formatUtilPct(gpu.gpuUtilization), fillCls: 'info' });
+          // Colab's memoryUtilization measures memory traffic, not allocated VRAM.
+          const vramPct = usagePct(gpu.memoryUsedBytes, gpu.memoryTotalBytes);
+          appendMetric(box, { label: t('stat-vram-usage'), pct: vramPct });
+          if (vramPct != null) {
+            const detail = `${formatGb(gpu.memoryUsedBytes)} / ${formatGb(gpu.memoryTotalBytes)} GiB`;
+            box.appendChild(createEl('span', 'metric-detail', detail));
           }
-        } else if (memKind != null) {
-          metricsEl.appendChild(buildMetricBox({
-            label: memKind === 'hbm' ? t('stat-hbm') : t('stat-gpu'),
-            valText: '—',
-            detailText: memKind === 'hbm' ? t('stat-not-reported') : '',
-            pct: 0,
-            fillCls: ''
-          }));
+        }
+        if (!gpus.length && memKind === 'hbm') {
+          appendMetric(newBox(), { label: t('stat-hbm'), pct: null, detailText: t('stat-not-reported') });
         }
         return metricsEl;
       }
@@ -3680,6 +3690,11 @@
           ['schedule-release-input', 'harness-text', 'harness-cwd'].includes(focusTarget?.action) &&
           state.containers.some(item => item.id === focusTarget.id)
         ) {
+          // Keep the focused controls and their selection, but refresh every runtime's meters.
+          for (const c of state.containers) {
+            const card = activeList.querySelector(`[data-container-id="${CSS.escape(c.id)}"]`);
+            card?.querySelector('.container-metrics')?.replaceWith(renderMetrics(c.id, c.memKind));
+          }
           pendingContainersRender = true;
           return;
         }

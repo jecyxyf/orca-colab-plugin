@@ -25,6 +25,8 @@
   "stat-mem": "RAM",
   "stat-disk-usage": "디스크",
   "stat-gpu": "GPU",
+  "stat-gpu-usage": "GPU 사용률",
+  "stat-vram-usage": "VRAM 사용량",
   "stat-hbm": "HBM",
   "stat-vram": "VRAM",
   "stat-not-reported": "정보 없음",
